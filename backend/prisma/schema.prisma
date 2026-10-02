@@ -1,0 +1,196 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  email     String   @unique
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  wallets   Wallet[]
+  agents    Agent[]
+}
+
+model Wallet {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId    String   @db.ObjectId
+  address   String   @unique
+  balance   Float    @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user      User     @relation(fields: [userId], references: [id])
+}
+
+model Agent {
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  name              String
+  slug              String   @unique
+  description       String
+  ownerId           String   @db.ObjectId
+  status            AgentStatus @default(DRAFT)
+  executionMode     ExecutionMode @default(PAPER)
+  
+  strategy          AgentStrategy?
+  riskConfig        AgentRiskConfig?
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  owner             User     @relation(fields: [ownerId], references: [id])
+  positions         Position[]
+  trades            Trade[]
+  reasoningEvents   ReasoningEvent[]
+}
+
+enum AgentStatus {
+  DRAFT
+  SIMULATION
+  PAPER_TRADING
+  ACTIVE
+  PAUSED
+  STOPPED
+  ERROR
+  ARCHIVED
+}
+
+enum ExecutionMode {
+  PAPER
+  LIVE
+}
+
+model AgentStrategy {
+  id                   String   @id @default(auto()) @map("_id") @db.ObjectId
+  agentId              String   @unique @db.ObjectId
+  marketCategories     String[]
+  minProbabilityEdge   Float
+  minConfidence        Float
+  liquidityPreference  String
+  
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  agent                Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+}
+
+model AgentRiskConfig {
+  id                   String   @id @default(auto()) @map("_id") @db.ObjectId
+  agentId              String   @unique @db.ObjectId
+  maxPositionSize      Float
+  maxDailyLoss         Float
+  maxDrawdown          Float
+  maxOpenPositions     Int
+  
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  agent                Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+}
+
+model Market {
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  title             String
+  description       String?
+  category          String
+  status            String
+  yesPrice          Float
+  noPrice           Float
+  volume            Float
+  liquidity         Float
+  endDate           DateTime?
+  source            String
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  
+  snapshots         MarketSnapshot[]
+  proposals         TradeProposal[]
+}
+
+model MarketSnapshot {
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  marketId          String   @db.ObjectId
+  yesPrice          Float
+  noPrice           Float
+  volume            Float
+  liquidity         Float
+  timestamp         DateTime @default(now())
+
+  market            Market   @relation(fields: [marketId], references: [id], onDelete: Cascade)
+}
+
+model TradeProposal {
+  id                   String   @id @default(auto()) @map("_id") @db.ObjectId
+  marketId             String   @db.ObjectId
+  agentId              String   @db.ObjectId
+  action               String   // BUY_YES, BUY_NO
+  estimatedProbability Float
+  marketProbability    Float
+  edge                 Float
+  confidence           Float
+  suggestedSize        Float
+  status               ProposalStatus @default(PENDING)
+  reasoning            String?
+  
+  createdAt            DateTime @default(now())
+
+  market               Market   @relation(fields: [marketId], references: [id])
+}
+
+enum ProposalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model Trade {
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  agentId           String   @db.ObjectId
+  marketId          String   @db.ObjectId
+  action            String
+  size              Float
+  price             Float
+  status            String   // EXECUTED, FAILED
+  executionMode     ExecutionMode
+  
+  createdAt         DateTime @default(now())
+
+  agent             Agent    @relation(fields: [agentId], references: [id])
+}
+
+model Position {
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  agentId           String   @db.ObjectId
+  marketId          String   @db.ObjectId
+  size              Float
+  averageEntryPrice Float
+  currentPrice      Float
+  unrealizedPnL     Float
+  realizedPnL       Float
+  status            String   // OPEN, CLOSED
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  agent             Agent    @relation(fields: [agentId], references: [id])
+}
+
+model ReasoningEvent {
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  agentId           String   @db.ObjectId
+  marketId          String?  @db.ObjectId
+  type              String   // MARKET_SCANNED, NO_TRADE, TRADE_PROPOSED, RISK_CHECK, etc.
+  message           String
+  metadata          Json?
+  
+  createdAt         DateTime @default(now())
+
+  agent             Agent    @relation(fields: [agentId], references: [id])
+}

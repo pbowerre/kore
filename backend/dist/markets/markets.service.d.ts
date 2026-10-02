@@ -1,0 +1,48 @@
+import { PrismaService } from '../prisma/prisma.service';
+export declare class MarketsService {
+    private prisma;
+    constructor(prisma: PrismaService);
+    findAll(): Promise<{
+        id: string;
+        title: string;
+        description: string | null;
+        category: string;
+        status: string;
+        yesPrice: number;
+        noPrice: number;
+        volume: number;
+        liquidity: number;
+        endDate: Date | null;
+        source: string;
+        createdAt: Date;
+        updatedAt: Date;
+    }[]>;
+    findOne(id: string): Promise<{
+        snapshots: {
+            id: string;
+            yesPrice: number;
+            noPrice: number;
+            volume: number;
+            liquidity: number;
+            timestamp: Date;
+            marketId: string;
+        }[];
+    } & {
+        id: string;
+        title: string;
+        description: string | null;
+        category: string;
+        status: string;
+        yesPrice: number;
+        noPrice: number;
+        volume: number;
+        liquidity: number;
+        endDate: Date | null;
+        source: string;
+        createdAt: Date;
+        updatedAt: Date;
+    }>;
+    seedMockMarkets(): Promise<{
+        message: string;
+    }>;
+}
