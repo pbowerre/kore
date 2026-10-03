@@ -14,6 +14,7 @@ export function Landing() {
         </div>
         <div className="topbar-right">
           <span className="badge badge-amber">PAPER ENVIRONMENT</span>
+          <Link to="/about" className="button button-ghost button-sm" style={{ padding: '0 8px' }}>About</Link>
           <Link to="/agents" className="button button-ghost button-sm" style={{ padding: '0 8px' }}>
             Go to app <ArrowRight size={14} />
           </Link>
@@ -156,6 +157,11 @@ export function Landing() {
       <footer style={{ borderTop: '1px solid rgba(255,255,255,0.05)', padding: '24px 28px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 16, fontSize: 11, fontFamily: 'var(--app-font-mono)', color: 'var(--muted-foreground)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Command size={14} /> KOREAI / 01
+        </div>
+        <div style={{ display: 'flex', gap: 20 }}>
+          <Link to="/about" style={{ color: 'var(--muted-foreground)', textDecoration: 'none' }}>About</Link>
+          <Link to="/sign-in" style={{ color: 'var(--muted-foreground)', textDecoration: 'none' }}>Sign In</Link>
+          <Link to="/sign-up" style={{ color: 'var(--muted-foreground)', textDecoration: 'none' }}>Sign Up</Link>
         </div>
         <span>DECISIONS VISIBLE. EXPOSURE CONTROLLED.</span>
       </footer>

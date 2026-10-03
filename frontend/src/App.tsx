@@ -12,6 +12,7 @@ import { Markets } from './pages/Markets';
 import { Portfolio } from './pages/Portfolio';
 import { Landing } from './pages/Landing';
 import { Auth } from './pages/Auth';
+import { About } from './pages/About';
 import koreLogo from './assets/kore-logo.jpg';
 
 // Mock Auth Context
@@ -152,6 +153,7 @@ function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Landing />} />
+          <Route path="/about" element={<About />} />
           <Route path="/sign-in" element={<Auth type="signin" />} />
           <Route path="/sign-up" element={<Auth type="signup" />} />
           
