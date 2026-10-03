@@ -1,114 +1,170 @@
-import React from 'react';
-import { Link, useLocation } from 'react-router-dom';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import React, { useState, createContext, useContext } from 'react';
+import { BrowserRouter, Routes, Route, Link, Navigate, useLocation } from 'react-router-dom';
 import { 
-  Activity, LayoutDashboard, BrainCircuit, 
-  BarChart3, Briefcase, Settings as SettingsIcon
+  Activity, LayoutDashboard, Cpu, Compass, BarChart3, 
+  Plus, Menu, X, Terminal, LogOut
 } from 'lucide-react';
 import { AgentsList } from './pages/agents/AgentsList';
 import { CreateAgent } from './pages/agents/CreateAgent';
 import { ActivityFeed } from './pages/ActivityFeed';
 import { Dashboard } from './pages/Dashboard';
 import { Markets } from './pages/Markets';
+import { Portfolio } from './pages/Portfolio';
+import { Landing } from './pages/Landing';
+import { Auth } from './pages/Auth';
+import koreLogo from './assets/kore-logo.jpg';
 
-const Portfolio = () => (
-  <div className="p-8 max-w-4xl mx-auto">
-    <h1 className="text-3xl font-bold mb-2">Portfolio</h1>
-    <p className="text-zinc-400 mb-8">Your capital, positions, and performance across all agents.</p>
-    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-      {[
-        { label: 'Total Balance', value: '$0.00' },
-        { label: 'Available Capital', value: '$0.00' },
-        { label: 'Invested Capital', value: '$0.00' },
-        { label: 'Total Return', value: '0.00%' },
-      ].map(m => (
-        <div key={m.label} className="bg-card border border-border rounded-xl p-5">
-          <div className="text-sm text-zinc-500 mb-1">{m.label}</div>
-          <div className="text-2xl font-bold text-zinc-100">{m.value}</div>
-        </div>
-      ))}
-    </div>
-    <div className="bg-card border border-border rounded-xl p-8 text-center">
-      <Briefcase className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
-      <p className="text-zinc-400 text-sm">No positions yet. Create an agent and run a simulation cycle to see trades here.</p>
-      <Link to="/agents/create" className="text-primary text-sm hover:underline mt-2 inline-block">Create an agent →</Link>
-    </div>
-  </div>
-);
+// Mock Auth Context
+export const AuthContext = createContext<{ isAuthenticated: boolean; login: () => void; logout: () => void; }>({
+  isAuthenticated: false,
+  login: () => {},
+  logout: () => {},
+});
+
+function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { isAuthenticated } = useContext(AuthContext);
+  if (!isAuthenticated) return <Navigate to="/sign-in" replace />;
+  return <>{children}</>;
+}
 
 const navItems = [
-  { to: '/',         icon: LayoutDashboard,  label: 'Dashboard'   },
-  { to: '/agents',   icon: BrainCircuit,     label: 'Agents'      },
-  { to: '/markets',  icon: BarChart3,        label: 'Markets'     },
-  { to: '/activity', icon: Activity,         label: 'Live Activity'},
-  { to: '/portfolio',icon: Briefcase,        label: 'Portfolio'   },
+  { to: '/dashboard', icon: LayoutDashboard, label: 'Overview' },
+  { to: '/agents',    icon: Cpu,             label: 'Agents'   },
+  { to: '/markets',   icon: Compass,         label: 'Markets'  },
+  { to: '/portfolio', icon: BarChart3,       label: 'Portfolio'},
+  { to: '/activity',  icon: Activity,        label: 'Activity' },
 ];
 
-function Sidebar() {
+function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const location = useLocation();
   return (
-    <aside className="w-60 border-r border-border bg-card flex flex-col shrink-0">
-      <div className="p-5 border-b border-border flex items-center gap-3">
-        <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center">
-          <BrainCircuit className="w-5 h-5 text-primary" />
-        </div>
-        <div>
-          <div className="font-bold text-sm tracking-tight leading-none">KoreAI</div>
-          <div className="text-xs text-zinc-500 mt-0.5">Trading Platform</div>
-        </div>
-      </div>
+    <>
+      {open && <div className="mobile-scrim" onClick={onClose} />}
+      <aside className={`sidebar${open ? ' open' : ''}`}>
+        <Link to="/dashboard" className="sidebar-logo" onClick={onClose}>
+          <img src={koreLogo} alt="KoreAI" style={{ width: 24, height: 24, borderRadius: 4, objectFit: 'cover' }} />
+          <div className="logo-text">
+            <strong>KoreAI</strong>
+            <span>Trading Platform</span>
+          </div>
+        </Link>
 
-      <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-        {navItems.map(({ to, icon: Icon, label }) => {
-          const active = to === '/' 
-            ? location.pathname === '/' 
-            : location.pathname.startsWith(to);
-          return (
-            <Link
-              key={to}
-              to={to}
-              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors
-                ${active 
-                  ? 'bg-primary/10 text-primary' 
-                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60'
-                }`}
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              {label}
-            </Link>
-          );
-        })}
-      </nav>
+        <nav className="sidebar-nav">
+          {navItems.map(({ to, icon: Icon, label }) => {
+            const active = location.pathname === to || 
+              (to === '/agents' && location.pathname.startsWith('/agents'));
+            return (
+              <Link
+                key={to}
+                to={to}
+                className={`nav-item${active ? ' active' : ''}`}
+                onClick={onClose}
+              >
+                <Icon size={16} />
+                {label}
+              </Link>
+            );
+          })}
+        </nav>
 
-      <div className="p-3 border-t border-border space-y-2">
-        <div className="px-3 py-2 rounded-lg bg-amber-500/5 border border-amber-500/15 text-xs text-amber-400">
-          Paper trading mode — no real funds
+        <div className="sidebar-footer">
+          <div className="paper-chip">
+            <span className="live-dot" />
+            PAPER MODE — NO REAL FUNDS
+          </div>
+          <Link to="/agents/create" className="button button-solid" style={{ width: '100%', justifyContent: 'center' }} onClick={onClose}>
+            <Plus size={14} /> New Agent
+          </Link>
+          <AuthContext.Consumer>
+            {({ logout }) => (
+              <button className="button button-ghost" style={{ width: '100%', justifyContent: 'center', marginTop: 8, color: 'var(--muted-foreground)' }} onClick={() => { logout(); onClose(); }}>
+                <LogOut size={14} style={{ marginRight: 6 }} /> Sign Out
+              </button>
+            )}
+          </AuthContext.Consumer>
         </div>
-        <button className="w-full bg-primary hover:bg-blue-600 text-primary-foreground font-medium py-2 px-3 rounded-lg text-sm transition-colors">
-          Connect Wallet
-        </button>
+      </aside>
+    </>
+  );
+}
+
+function Topbar({ onMenuClick, crumb }: { onMenuClick: () => void; crumb: string }) {
+  return (
+    <div className="topbar">
+      <button className="mobile-menu-btn button button-ghost button-icon" onClick={onMenuClick}>
+        <Menu size={18} />
+      </button>
+      <div className="crumb mono">
+        <span>KOREAI</span>
+        <span className="crumb-slash">/</span>
+        <span>{crumb}</span>
       </div>
-    </aside>
+      <div className="topbar-right">
+        <span className="badge badge-amber">PAPER</span>
+        <span className="badge badge-quiet mono" style={{ fontSize: 9 }}>
+          {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function crumbFor(path: string): string {
+  if (path.startsWith('/agents/create')) return 'AGENTS / CREATE';
+  if (path.startsWith('/agents/')) return 'AGENTS / DETAIL';
+  if (path.startsWith('/agents')) return 'AGENTS';
+  if (path.startsWith('/markets')) return 'MARKETS';
+  if (path.startsWith('/portfolio')) return 'PORTFOLIO';
+  if (path.startsWith('/activity')) return 'ACTIVITY';
+  return 'OVERVIEW';
+}
+
+function AppShell({ children }: { children: React.ReactNode }) {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const location = useLocation();
+
+  return (
+    <div className="app-shell">
+      <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+      <div className="main-column">
+        <Topbar onMenuClick={() => setSidebarOpen(v => !v)} crumb={crumbFor(location.pathname)} />
+        <div className="page-content">
+          {children}
+        </div>
+        <footer className="app-footer">
+          <span className="mono">KOREAI v0.1.0</span>
+          <span className="mono">PAPER TRADING ENVIRONMENT</span>
+          <span className="mono" style={{ marginLeft: 'auto' }}>AI proposals are validated by a deterministic risk engine before execution.</span>
+        </footer>
+      </div>
+    </div>
   );
 }
 
 function App() {
+  // Simple fake auth state for V1
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const login = () => setIsAuthenticated(true);
+  const logout = () => setIsAuthenticated(false);
+
   return (
-    <BrowserRouter>
-      <div className="flex h-screen bg-background text-foreground overflow-hidden">
-        <Sidebar />
-        <main className="flex-1 overflow-y-auto">
-          <Routes>
-            <Route path="/"               element={<Dashboard />} />
-            <Route path="/agents"         element={<AgentsList />} />
-            <Route path="/agents/create"  element={<CreateAgent />} />
-            <Route path="/markets"        element={<Markets />} />
-            <Route path="/activity"       element={<ActivityFeed />} />
-            <Route path="/portfolio"      element={<Portfolio />} />
-          </Routes>
-        </main>
-      </div>
-    </BrowserRouter>
+    <AuthContext.Provider value={{ isAuthenticated, login, logout }}>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<Landing />} />
+          <Route path="/sign-in" element={<Auth type="signin" />} />
+          <Route path="/sign-up" element={<Auth type="signup" />} />
+          
+          <Route path="/dashboard" element={<ProtectedRoute><AppShell><Dashboard /></AppShell></ProtectedRoute>} />
+          <Route path="/agents" element={<ProtectedRoute><AppShell><AgentsList /></AppShell></ProtectedRoute>} />
+          <Route path="/agents/create" element={<ProtectedRoute><AppShell><CreateAgent /></AppShell></ProtectedRoute>} />
+          <Route path="/markets" element={<ProtectedRoute><AppShell><Markets /></AppShell></ProtectedRoute>} />
+          <Route path="/portfolio" element={<ProtectedRoute><AppShell><Portfolio /></AppShell></ProtectedRoute>} />
+          <Route path="/activity" element={<ProtectedRoute><AppShell><ActivityFeed /></AppShell></ProtectedRoute>} />
+          <Route path="*" element={<Navigate to="/" />} />
+        </Routes>
+      </BrowserRouter>
+    </AuthContext.Provider>
   );
 }
 

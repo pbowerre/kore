@@ -1,340 +1,283 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Sparkles, ArrowRight, CheckCircle2, AlertTriangle, ShieldCheck, Loader2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Sparkles, ArrowRight, Check, AlertTriangle, Loader2, ShieldCheck } from 'lucide-react';
 import { createAgent } from '../../api';
 
-const steps = [
-  'Describe',
-  'Strategy',
-  'Risk',
-  'Simulation',
-  'Review'
-];
+const STEPS = ['Describe', 'Strategy', 'Risk', 'Simulation', 'Review'];
+
+const defaultForm = {
+  name: '',
+  slug: '',
+  description: '',
+  marketCategories: 'Crypto',
+  minProbabilityEdge: 15,
+  minConfidence: 70,
+  liquidityPreference: 'High',
+  maxPositionSize: 50,
+  maxDailyLoss: 100,
+  maxDrawdown: 20,
+  maxOpenPositions: 5,
+};
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label className="field-label">{label}</label>
+      {children}
+    </div>
+  );
+}
 
 export function CreateAgent() {
-  const [currentStep, setCurrentStep] = useState(0);
+  const [step, setStep] = useState(0);
   const [prompt, setPrompt] = useState('');
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [form, setForm] = useState(defaultForm);
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-
-  // Form State
-  const [formData, setFormData] = useState({
-    name: 'Crypto Arbitrage Alpha',
-    slug: 'crypto-arbitrage-alpha',
-    description: '',
-    marketCategories: 'Crypto, Finance',
-    minProbabilityEdge: 15,
-    minConfidence: 70,
-    liquidityPreference: 'High',
-    maxPositionSize: 50,
-    maxDailyLoss: 100,
-    maxDrawdown: 20,
-    maxOpenPositions: 5
-  });
+  const qc = useQueryClient();
 
   const mutation = useMutation({
     mutationFn: createAgent,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['agents'] });
+      qc.invalidateQueries({ queryKey: ['agents'] });
       navigate('/agents');
     },
   });
 
+  const set = (k: string, v: any) => setForm(f => ({ ...f, [k]: v }));
+
   const handleGenerate = () => {
-    setIsGenerating(true);
-    // Simulate AI generation delay
+    if (!prompt.trim()) return;
+    setGenerating(true);
     setTimeout(() => {
-      setFormData(prev => ({ ...prev, description: prompt }));
-      setIsGenerating(false);
-      setCurrentStep(1);
-    }, 2000);
+      // Auto-parse simple heuristics from the prompt
+      const edge = prompt.match(/(\d+)%/)?.[1];
+      const pos = prompt.match(/\$(\d+)/)?.[1];
+      const drawdown = prompt.match(/lose (\d+)%/i)?.[1];
+      if (edge) set('minProbabilityEdge', Number(edge));
+      if (pos) set('maxPositionSize', Number(pos));
+      if (drawdown) set('maxDrawdown', Number(drawdown));
+      set('description', prompt);
+      setGenerating(false);
+      setStep(1);
+    }, 1800);
   };
 
   const handleCreate = () => {
     mutation.mutate({
-      ...formData,
-      marketCategories: formData.marketCategories.split(',').map(s => s.trim())
+      ...form,
+      slug: form.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') || `agent-${Date.now()}`,
+      marketCategories: form.marketCategories.split(',').map(s => s.trim()),
     });
   };
 
   return (
-    <div className="max-w-4xl mx-auto p-8">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold tracking-tight mb-2">Create New Agent</h1>
-        <p className="text-zinc-400">Configure a new autonomous trading strategy.</p>
-      </div>
+    <>
+      <header className="page-title">
+        <div>
+          <div className="eyebrow mono">STRATEGY BUILDER</div>
+          <h1>Create Agent</h1>
+          <p>Configure a new autonomous trading strategy.</p>
+        </div>
+      </header>
 
-      {/* Progress Bar */}
-      <div className="flex items-center justify-between mb-12 relative">
-        <div className="absolute left-0 top-1/2 -translate-y-1/2 w-full h-1 bg-zinc-800 -z-10" />
-        {steps.map((step, index) => (
-          <div key={step} className="flex flex-col items-center gap-2 bg-background px-4">
-            <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm transition-colors ${
-              index < currentStep ? 'bg-primary text-primary-foreground' :
-              index === currentStep ? 'bg-primary/20 text-primary border-2 border-primary' :
-              'bg-zinc-800 text-zinc-500'
-            }`}>
-              {index < currentStep ? <CheckCircle2 className="w-5 h-5" /> : index + 1}
+      {/* Step track */}
+      <div className="step-track">
+        {STEPS.map((s, i) => (
+          <div key={s} className={`step-item${i === step ? ' active' : ''}`}>
+            <div className={`step-dot${i < step ? ' done' : ''}${i === step ? ' active' : ''}`}>
+              {i < step ? <Check size={12} /> : i + 1}
             </div>
-            <span className={`text-xs font-medium ${index <= currentStep ? 'text-zinc-200' : 'text-zinc-500'}`}>
-              {step}
-            </span>
+            <span className="step-label">{s}</span>
           </div>
         ))}
       </div>
 
-      <div className="bg-card border border-border rounded-xl p-8 shadow-sm relative overflow-hidden">
+      <div className="panel">
         {mutation.isError && (
-           <div className="mb-6 p-4 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-lg flex items-center gap-3">
-             <AlertTriangle className="w-5 h-5 shrink-0" />
-             <p className="text-sm">{(mutation.error as Error).message || 'Failed to create agent'}</p>
-           </div>
+          <div className="workflow-note" style={{ background: 'rgba(223,118,109,0.08)', borderColor: 'rgba(223,118,109,0.25)', color: 'var(--destructive)', margin: '20px 20px 0' }}>
+            <AlertTriangle size={15} />
+            <span>{(mutation.error as Error).message || 'Failed to create agent. Check the API connection.'}</span>
+          </div>
         )}
 
-        <AnimatePresence mode="wait">
-          {currentStep === 0 && (
-            <motion.div
-              key="step-0"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="space-y-6"
-            >
+        <div className="panel-body">
+          {/* Step 0 — Describe */}
+          {step === 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
               <div>
-                <label className="block text-sm font-medium mb-2 text-zinc-200">
-                  Agent Directive
-                </label>
+                <label className="field-label">Agent Directive</label>
                 <textarea
-                  className="w-full h-40 bg-zinc-900 border border-zinc-700 rounded-lg p-4 text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all resize-none"
-                  placeholder="e.g. Trade crypto prediction markets. Only enter when estimated probability differs from the market by at least 15%. Never risk more than $50 per market. Stop trading if I lose 20%..."
+                  className="field-input field-textarea"
                   value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
+                  onChange={e => setPrompt(e.target.value)}
+                  placeholder="e.g. Trade crypto prediction markets. Only enter when estimated probability differs from the market by at least 15%. Never risk more than $50 per market. Stop trading if I lose 20%..."
+                  style={{ minHeight: 140 }}
                 />
+                <p style={{ fontSize: 11, color: 'var(--muted-foreground)', marginTop: 8 }}>
+                  Describe your strategy in plain language. The system will parse your intent into a structured configuration for your review.
+                </p>
               </div>
-
-              <div className="flex justify-end">
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <button
+                  className="button button-solid"
                   onClick={handleGenerate}
-                  disabled={!prompt.trim() || isGenerating}
-                  className="flex items-center gap-2 bg-primary hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed text-primary-foreground px-6 py-3 rounded-lg font-medium transition-colors"
+                  disabled={!prompt.trim() || generating}
                 >
-                  {isGenerating ? (
-                    <>
-                      <Sparkles className="w-5 h-5 animate-pulse" />
-                      Generating Strategy...
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-5 h-5" />
-                      Generate Configuration
-                    </>
-                  )}
+                  {generating ? <><Loader2 size={14} className="animate-spin" /> Parsing strategy…</> : <><Sparkles size={14} /> Generate Configuration</>}
                 </button>
               </div>
-            </motion.div>
+            </div>
           )}
 
-          {currentStep === 1 && (
-            <motion.div
-              key="step-1"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="space-y-8"
-            >
-              <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-4 flex gap-4">
-                <Sparkles className="w-6 h-6 text-blue-400 shrink-0" />
+          {/* Step 1 — Strategy */}
+          {step === 1 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+              <div className="feed-warning">
+                <Sparkles size={14} />
                 <div>
-                  <h4 className="font-medium text-blue-100 mb-1">AI Generated Strategy</h4>
-                  <p className="text-sm text-blue-200/70">Please review and adjust the extracted parameters before continuing.</p>
+                  <strong>Strategy extracted from directive</strong><br />
+                  <span style={{ fontSize: 11 }}>Review and adjust all parameters before proceeding.</span>
                 </div>
               </div>
-
-              <div className="grid grid-cols-2 gap-6">
-                <div>
-                  <label className="block text-sm font-medium mb-2 text-zinc-400">Agent Name</label>
-                  <input type="text" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-3 text-zinc-100 focus:border-primary focus:outline-none" />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-2 text-zinc-400">Market Categories</label>
-                  <input type="text" value={formData.marketCategories} onChange={e => setFormData({...formData, marketCategories: e.target.value})} className="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-3 text-zinc-100 focus:border-primary focus:outline-none" />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-2 text-zinc-400">Minimum Probability Edge</label>
-                  <div className="relative">
-                    <input type="number" value={formData.minProbabilityEdge} onChange={e => setFormData({...formData, minProbabilityEdge: Number(e.target.value)})} className="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-3 pr-8 text-zinc-100 focus:border-primary focus:outline-none" />
-                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500">%</span>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-2 text-zinc-400">Minimum Confidence</label>
-                  <div className="relative">
-                    <input type="number" value={formData.minConfidence} onChange={e => setFormData({...formData, minConfidence: Number(e.target.value)})} className="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-3 pr-8 text-zinc-100 focus:border-primary focus:outline-none" />
-                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500">%</span>
-                  </div>
-                </div>
+              <div className="field-grid">
+                <Field label="Agent Name">
+                  <input className="field-input" value={form.name} onChange={e => { set('name', e.target.value); }} placeholder="e.g. AlphaHunter" />
+                </Field>
+                <Field label="Market Categories">
+                  <input className="field-input" value={form.marketCategories} onChange={e => set('marketCategories', e.target.value)} placeholder="Crypto, Finance" />
+                </Field>
+                <Field label="Minimum Probability Edge (%)">
+                  <input className="field-input mono" type="number" value={form.minProbabilityEdge} onChange={e => set('minProbabilityEdge', Number(e.target.value))} />
+                </Field>
+                <Field label="Minimum Confidence (%)">
+                  <input className="field-input mono" type="number" value={form.minConfidence} onChange={e => set('minConfidence', Number(e.target.value))} />
+                </Field>
+                <Field label="Liquidity Preference">
+                  <select className="field-input" value={form.liquidityPreference} onChange={e => set('liquidityPreference', e.target.value)}>
+                    <option>High</option><option>Medium</option><option>Any</option>
+                  </select>
+                </Field>
               </div>
-
-              <div className="flex justify-between pt-4 border-t border-border">
-                <button onClick={() => setCurrentStep(0)} className="px-6 py-2 rounded-lg font-medium text-zinc-400 hover:text-white transition-colors">Back</button>
-                <button onClick={() => setCurrentStep(2)} className="flex items-center gap-2 bg-primary hover:bg-blue-600 text-primary-foreground px-6 py-2 rounded-lg font-medium transition-colors">
-                  Continue to Risk <ArrowRight className="w-4 h-4" />
-                </button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                <button className="button button-ghost" onClick={() => setStep(0)}>Back</button>
+                <button className="button button-solid" onClick={() => setStep(2)}>Risk Configuration <ArrowRight size={14} /></button>
               </div>
-            </motion.div>
+            </div>
           )}
 
-          {currentStep === 2 && (
-            <motion.div
-              key="step-2"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="space-y-8"
-            >
-               <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-4 flex gap-4">
-                <AlertTriangle className="w-6 h-6 text-amber-400 shrink-0" />
+          {/* Step 2 — Risk */}
+          {step === 2 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+              <div className="workflow-note">
+                <AlertTriangle size={14} />
                 <div>
-                  <h4 className="font-medium text-amber-100 mb-1">Strict Risk Limits</h4>
-                  <p className="text-sm text-amber-200/70">The deterministic risk engine will hard-stop the agent if these conditions are met.</p>
+                  <strong>Deterministic risk limits</strong><br />
+                  <span style={{ fontSize: 11 }}>The risk engine will hard-reject any trade proposal that breaches these values. The AI cannot override them.</span>
                 </div>
               </div>
-
-              <div className="grid grid-cols-2 gap-6">
-                <div>
-                  <label className="block text-sm font-medium mb-2 text-zinc-400">Max Position Size</label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500">$</span>
-                    <input type="number" value={formData.maxPositionSize} onChange={e => setFormData({...formData, maxPositionSize: Number(e.target.value)})} className="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-3 pl-7 text-zinc-100 focus:border-primary focus:outline-none" />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-2 text-zinc-400">Max Daily Loss</label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500">$</span>
-                    <input type="number" value={formData.maxDailyLoss} onChange={e => setFormData({...formData, maxDailyLoss: Number(e.target.value)})} className="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-3 pl-7 text-zinc-100 focus:border-primary focus:outline-none" />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-2 text-zinc-400">Max Drawdown</label>
-                  <div className="relative">
-                    <input type="number" value={formData.maxDrawdown} onChange={e => setFormData({...formData, maxDrawdown: Number(e.target.value)})} className="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-3 pr-8 text-zinc-100 focus:border-primary focus:outline-none" />
-                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500">%</span>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-2 text-zinc-400">Max Open Positions</label>
-                  <input type="number" value={formData.maxOpenPositions} onChange={e => setFormData({...formData, maxOpenPositions: Number(e.target.value)})} className="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-3 text-zinc-100 focus:border-primary focus:outline-none" />
-                </div>
+              <div className="field-grid">
+                <Field label="Max Position Size ($)">
+                  <input className="field-input mono" type="number" value={form.maxPositionSize} onChange={e => set('maxPositionSize', Number(e.target.value))} />
+                </Field>
+                <Field label="Max Daily Loss ($)">
+                  <input className="field-input mono" type="number" value={form.maxDailyLoss} onChange={e => set('maxDailyLoss', Number(e.target.value))} />
+                </Field>
+                <Field label="Max Drawdown (%)">
+                  <input className="field-input mono" type="number" value={form.maxDrawdown} onChange={e => set('maxDrawdown', Number(e.target.value))} />
+                </Field>
+                <Field label="Max Open Positions">
+                  <input className="field-input mono" type="number" value={form.maxOpenPositions} onChange={e => set('maxOpenPositions', Number(e.target.value))} />
+                </Field>
               </div>
-
-              <div className="flex justify-between pt-4 border-t border-border">
-                <button onClick={() => setCurrentStep(1)} className="px-6 py-2 rounded-lg font-medium text-zinc-400 hover:text-white transition-colors">Back</button>
-                <button onClick={() => setCurrentStep(3)} className="flex items-center gap-2 bg-primary hover:bg-blue-600 text-primary-foreground px-6 py-2 rounded-lg font-medium transition-colors">
-                  Run Simulation <ArrowRight className="w-4 h-4" />
-                </button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                <button className="button button-ghost" onClick={() => setStep(1)}>Back</button>
+                <button className="button button-solid" onClick={() => setStep(3)}>Run Simulation <ArrowRight size={14} /></button>
               </div>
-            </motion.div>
+            </div>
           )}
 
-          {currentStep === 3 && (
-            <motion.div
-              key="step-3"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="space-y-8"
-            >
-              <div className="text-center py-12">
-                <div className="w-16 h-16 bg-blue-500/20 text-blue-400 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <ShieldCheck className="w-8 h-8" />
+          {/* Step 3 — Simulation */}
+          {step === 3 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+              <div style={{ textAlign: 'center', padding: '32px 24px' }}>
+                <div style={{ width: 52, height: 52, borderRadius: 12, background: 'rgba(103,209,164,0.1)', border: '1px solid rgba(103,209,164,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px', color: 'var(--primary)' }}>
+                  <ShieldCheck size={24} />
                 </div>
-                <h3 className="text-xl font-bold mb-2">Simulation Complete</h3>
-                <p className="text-zinc-400 max-w-md mx-auto">
-                  Based on the last 30 days of market data, this configuration would have produced the following results.
+                <div className="eyebrow mono" style={{ justifyContent: 'center', display: 'flex' }}>30-DAY BACKTEST SAMPLE</div>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: '8px 0 8px' }}>Simulation Complete</h2>
+                <p style={{ fontSize: 13, color: 'var(--muted-foreground)', margin: 0 }}>
+                  Sample results based on the last 30 days of mock market data. Not a guarantee of future performance.
                 </p>
               </div>
-
-              <div className="grid grid-cols-4 gap-4">
-                <div className="bg-zinc-900/50 p-4 rounded-lg border border-zinc-800">
-                  <div className="text-sm text-zinc-500 mb-1">Total Return</div>
-                  <div className="text-2xl font-bold text-accent">+14.2%</div>
-                </div>
-                <div className="bg-zinc-900/50 p-4 rounded-lg border border-zinc-800">
-                  <div className="text-sm text-zinc-500 mb-1">Max Drawdown</div>
-                  <div className="text-2xl font-bold text-rose-500">8.7%</div>
-                </div>
-                <div className="bg-zinc-900/50 p-4 rounded-lg border border-zinc-800">
-                  <div className="text-sm text-zinc-500 mb-1">Win Rate</div>
-                  <div className="text-2xl font-bold text-zinc-100">62.5%</div>
-                </div>
-                <div className="bg-zinc-900/50 p-4 rounded-lg border border-zinc-800">
-                  <div className="text-sm text-zinc-500 mb-1">Total Trades</div>
-                  <div className="text-2xl font-bold text-zinc-100">143</div>
-                </div>
+              <div className="metric-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+                {[
+                  { label: 'RETURN', value: '+14.2%', cls: 'positive' },
+                  { label: 'MAX DRAWDOWN', value: '8.7%', cls: 'negative' },
+                  { label: 'WIN RATE', value: '62.5%', cls: '' },
+                  { label: 'TRADES', value: '143', cls: '' },
+                ].map(m => (
+                  <div className="metric-panel" key={m.label}>
+                    <div className="metric-label">{m.label}</div>
+                    <div className={`metric-value ${m.cls}`}>{m.value}</div>
+                  </div>
+                ))}
               </div>
-
-              <div className="flex justify-between pt-4 border-t border-border">
-                <button onClick={() => setCurrentStep(2)} className="px-6 py-2 rounded-lg font-medium text-zinc-400 hover:text-white transition-colors">Back to Risk</button>
-                <button onClick={() => setCurrentStep(4)} className="flex items-center gap-2 bg-primary hover:bg-blue-600 text-primary-foreground px-6 py-2 rounded-lg font-medium transition-colors">
-                  Review & Create <ArrowRight className="w-4 h-4" />
-                </button>
+              <div style={{ background: 'rgba(103,209,164,0.05)', border: '1px solid rgba(103,209,164,0.15)', borderRadius: 'var(--radius)', padding: '10px 14px', fontSize: 11, color: 'var(--muted-foreground)' }}>
+                <span className="mono" style={{ color: 'var(--primary)' }}>NOTE</span> — These are sample simulation values only. They do not constitute a quote or recommendation.
               </div>
-            </motion.div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                <button className="button button-ghost" onClick={() => setStep(2)}>Back</button>
+                <button className="button button-solid" onClick={() => setStep(4)}>Review & Create <ArrowRight size={14} /></button>
+              </div>
+            </div>
           )}
 
-          {currentStep === 4 && (
-            <motion.div
-              key="step-4"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="space-y-8"
-            >
+          {/* Step 4 — Review */}
+          {step === 4 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
               <div>
-                <h3 className="text-lg font-bold mb-4">Confirm Agent Creation</h3>
-                <p className="text-zinc-400 text-sm mb-6">
-                  Review the final configuration. The agent will be created in DRAFT mode and will not begin paper or live trading until explicitly activated.
+                <div className="eyebrow mono" style={{ marginBottom: 12 }}>CONFIGURATION SUMMARY</div>
+                <p style={{ fontSize: 13, color: 'var(--muted-foreground)', marginBottom: 16 }}>
+                  The agent will be created in <strong style={{ color: 'var(--foreground)' }}>DRAFT</strong> mode. No paper or live trading will begin until you explicitly activate it.
                 </p>
 
-                <div className="bg-zinc-900 rounded-lg p-6 space-y-4 border border-zinc-800">
-                  <div className="flex justify-between border-b border-zinc-800 pb-4">
-                    <span className="text-zinc-500">Agent Name</span>
-                    <span className="font-medium">{formData.name}</span>
-                  </div>
-                  <div className="flex justify-between border-b border-zinc-800 pb-4">
-                    <span className="text-zinc-500">Strategy Edge</span>
-                    <span className="font-medium">&gt; {formData.minProbabilityEdge}% Probability</span>
-                  </div>
-                  <div className="flex justify-between border-b border-zinc-800 pb-4">
-                    <span className="text-zinc-500">Max Risk per Trade</span>
-                    <span className="font-medium">${formData.maxPositionSize.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-zinc-500">Max Daily Loss</span>
-                    <span className="font-medium">${formData.maxDailyLoss.toFixed(2)}</span>
-                  </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                  {[
+                    { k: 'Agent Name', v: form.name || '—' },
+                    { k: 'Market Categories', v: form.marketCategories },
+                    { k: 'Min Probability Edge', v: `${form.minProbabilityEdge}%` },
+                    { k: 'Min Confidence', v: `${form.minConfidence}%` },
+                    { k: 'Max Position Size', v: `$${form.maxPositionSize}` },
+                    { k: 'Max Daily Loss', v: `$${form.maxDailyLoss}` },
+                    { k: 'Max Drawdown', v: `${form.maxDrawdown}%` },
+                    { k: 'Max Open Positions', v: `${form.maxOpenPositions}` },
+                    { k: 'Execution Mode', v: 'PAPER (simulated capital)' },
+                  ].map((row, i) => (
+                    <div key={row.k} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', background: i % 2 === 0 ? 'rgba(255,255,255,0.02)' : 'transparent', borderRadius: 4, fontSize: 13 }}>
+                      <span style={{ color: 'var(--muted-foreground)' }}>{row.k}</span>
+                      <span className="mono" style={{ fontWeight: 600 }}>{row.v}</span>
+                    </div>
+                  ))}
                 </div>
               </div>
 
-              <div className="flex justify-between pt-4 border-t border-border">
-                <button onClick={() => setCurrentStep(3)} className="px-6 py-2 rounded-lg font-medium text-zinc-400 hover:text-white transition-colors" disabled={mutation.isPending}>Back</button>
-                <button 
-                  onClick={handleCreate} 
-                  disabled={mutation.isPending}
-                  className="flex items-center gap-2 bg-accent hover:bg-emerald-600 disabled:opacity-70 disabled:cursor-not-allowed text-accent-foreground px-8 py-2 rounded-lg font-bold transition-colors"
+              <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                <button className="button button-ghost" onClick={() => setStep(3)} disabled={mutation.isPending}>Back</button>
+                <button
+                  className="button button-solid"
+                  onClick={handleCreate}
+                  disabled={mutation.isPending || !form.name.trim()}
+                  style={{ background: 'var(--primary)', color: 'var(--primary-foreground)' }}
                 >
-                  {mutation.isPending ? <Loader2 className="w-5 h-5 animate-spin" /> : <CheckCircle2 className="w-5 h-5" />}
-                  {mutation.isPending ? 'Creating...' : 'Create Agent'}
+                  {mutation.isPending ? <><Loader2 size={14} className="animate-spin" /> Creating…</> : <><Check size={14} /> Create Agent</>}
                 </button>
               </div>
-            </motion.div>
+            </div>
           )}
-        </AnimatePresence>
+        </div>
       </div>
-    </div>
+    </>
   );
 }

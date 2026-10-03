@@ -1,246 +1,222 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { 
-  Activity, BrainCircuit, TrendingUp, TrendingDown, 
-  Loader2, AlertTriangle, Zap, Play, Pause, Square,
-  Search, ShieldCheck, XCircle
-} from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { BarChart3, Activity, Cpu, ArrowRight, Play, Pause, Square, Loader2, CircleAlert } from 'lucide-react';
 import { fetchAgents, fetchGlobalReasoningFeed } from '../api';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
 
-async function simulateAgent(id: string) {
+async function triggerSimulate(id: string) {
   const res = await fetch(`${API_URL}/agents/${id}/simulate`, { method: 'POST' });
   if (!res.ok) throw new Error('Simulation failed');
   return res.json();
 }
-
 async function agentAction(id: string, action: 'pause' | 'stop') {
   const res = await fetch(`${API_URL}/agents/${id}/${action}`, { method: 'POST' });
   if (!res.ok) throw new Error('Action failed');
   return res.json();
 }
 
-const MetricCard = ({ label, value, sub, positive }: { label: string, value: string, sub?: string, positive?: boolean }) => (
-  <div className="bg-card border border-border rounded-xl p-5">
-    <div className="text-sm text-zinc-500 mb-1">{label}</div>
-    <div className={`text-2xl font-bold tabular-nums ${positive === true ? 'text-emerald-400' : positive === false ? 'text-rose-400' : 'text-zinc-100'}`}>
-      {value}
-    </div>
-    {sub && <div className="text-xs text-zinc-500 mt-1">{sub}</div>}
-  </div>
-);
+const money = (n?: number | null) =>
+  n == null ? '—' : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
 
-const EventIcon = ({ type }: { type: string }) => {
-  switch (type) {
-    case 'MARKET_SCANNED': return <Search className="w-4 h-4 text-blue-400" />;
-    case 'NO_TRADE':       return <XCircle className="w-4 h-4 text-zinc-500" />;
-    case 'TRADE_PROPOSED': return <Zap className="w-4 h-4 text-amber-400" />;
-    case 'RISK_CHECK':     return <ShieldCheck className="w-4 h-4 text-emerald-400" />;
-    case 'TRADE_EXECUTED': return <Activity className="w-4 h-4 text-emerald-400" />;
-    case 'TRADE_REJECTED': return <AlertTriangle className="w-4 h-4 text-rose-400" />;
-    default:               return <Activity className="w-4 h-4 text-zinc-400" />;
-  }
-};
-
-const StatusBadge = ({ status }: { status: string }) => {
-  const styles: Record<string, string> = {
-    ACTIVE:       'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
-    PAPER_TRADING:'bg-blue-500/10 text-blue-400 border-blue-500/20',
-    PAUSED:       'bg-amber-500/10 text-amber-400 border-amber-500/20',
-    DRAFT:        'bg-zinc-500/10 text-zinc-400 border-zinc-500/20',
-    STOPPED:      'bg-rose-500/10 text-rose-400 border-rose-500/20',
+function StatusBadge({ status }: { status: string }) {
+  const map: Record<string, string> = {
+    ACTIVE: 'badge-green', PAPER_TRADING: 'badge-blue',
+    PAUSED: 'badge-amber', STOPPED: 'badge-red', DRAFT: 'badge-quiet',
   };
+  return <span className={`badge ${map[status] || 'badge-quiet'}`}>{status.replace('_', ' ')}</span>;
+}
+
+function EventTypeIcon({ type }: { type: string }) {
+  const icons: Record<string, { color: string; label: string }> = {
+    MARKET_SCANNED:  { color: '#7ba8e8', label: '⊙' },
+    NO_TRADE:        { color: '#8c99a5', label: '◌' },
+    TRADE_PROPOSED:  { color: '#e6aa57', label: '◈' },
+    RISK_CHECK:      { color: '#67d1a4', label: '◇' },
+    TRADE_EXECUTED:  { color: '#67d1a4', label: '◆' },
+    TRADE_REJECTED:  { color: '#df766d', label: '✕' },
+  };
+  const m = icons[type] || { color: '#8c99a5', label: '·' };
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${styles[status] || styles.DRAFT}`}>
-      {status.replace('_', ' ')}
-    </span>
+    <div className="event-icon" style={{ color: m.color, borderColor: `${m.color}28`, background: `${m.color}10`, fontFamily: 'var(--app-font-mono)', fontSize: 15 }}>
+      {m.label}
+    </div>
   );
-};
+}
 
 export function Dashboard() {
-  const queryClient = useQueryClient();
+  const qc = useQueryClient();
 
-  const { data: agents = [], isLoading: agentsLoading } = useQuery({
-    queryKey: ['agents'],
-    queryFn: fetchAgents,
+  const { data: agents = [], isLoading: agentsLoading, isError: agentsError } = useQuery({
+    queryKey: ['agents'], queryFn: fetchAgents,
   });
-
   const { data: events = [] } = useQuery({
-    queryKey: ['global-feed'],
-    queryFn: fetchGlobalReasoningFeed,
-    refetchInterval: 5000,
+    queryKey: ['global-feed'], queryFn: fetchGlobalReasoningFeed, refetchInterval: 5000,
   });
 
-  const simulateMutation = useMutation({
-    mutationFn: simulateAgent,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['global-feed'] });
-      queryClient.invalidateQueries({ queryKey: ['agents'] });
-    },
+  const simulate = useMutation({
+    mutationFn: triggerSimulate,
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['global-feed'] }); },
   });
-
-  const actionMutation = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: 'pause' | 'stop' }) =>
-      agentAction(id, action),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['agents'] });
-    },
+  const action = useMutation({
+    mutationFn: ({ id, act }: { id: string; act: 'pause' | 'stop' }) => agentAction(id, act),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['agents'] }); },
   });
 
   const activeAgents = agents.filter((a: any) => ['ACTIVE', 'PAPER_TRADING'].includes(a.status));
-  const recentEvents = events.slice(0, 8);
 
   return (
-    <div className="p-8 max-w-7xl mx-auto space-y-8">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+    <>
+      <header className="page-title">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Dashboard</h1>
-          <p className="text-zinc-400 mt-1">Platform overview and live activity.</p>
+          <div className="eyebrow mono">PAPER ACCOUNT / OVERVIEW</div>
+          <h1>Dashboard</h1>
+          <p>Platform state and live agent activity.</p>
         </div>
-        <Link to="/agents/create" className="flex items-center gap-2 bg-primary hover:bg-blue-600 text-primary-foreground px-4 py-2 rounded-lg font-medium transition-colors text-sm">
-          <BrainCircuit className="w-4 h-4" /> New Agent
-        </Link>
+        <div className="title-actions">
+          <span className="badge badge-amber">SIMULATED ONLY</span>
+          <Link to="/agents/create" className="button button-solid"><Cpu size={14} /> New Agent</Link>
+        </div>
+      </header>
+
+      {/* System strip */}
+      <div className="system-strip">
+        <span className="live-dot" />
+        <strong>PAPER ENVIRONMENT</strong>
+        <span>Execution provider: Mock · AI provider: Mock</span>
+        <span className="strip-right mono">NO REAL FUNDS AT RISK</span>
       </div>
 
-      {/* Metrics row */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <MetricCard label="Total Agents" value={String(agents.length)} sub="All time" />
-        <MetricCard label="Active / Paper" value={String(activeAgents.length)} sub="Currently running" />
-        <MetricCard label="Events Today" value={String(events.length)} sub="Reasoning events" />
-        <MetricCard label="Execution Mode" value="PAPER" sub="No real funds at risk" />
+      {/* Metrics */}
+      <div className="metric-grid">
+        <div className="metric-panel">
+          <div className="metric-label"><Cpu size={12} /> Total Agents</div>
+          <div>
+            <div className="metric-value">{agents.length}</div>
+            <div className="metric-note">All registered strategies</div>
+          </div>
+        </div>
+        <div className="metric-panel">
+          <div className="metric-label"><Activity size={12} /> Active Now</div>
+          <div>
+            <div className="metric-value positive">{activeAgents.length}</div>
+            <div className="metric-note">Paper trading or active</div>
+          </div>
+        </div>
+        <div className="metric-panel">
+          <div className="metric-label"><BarChart3 size={12} /> Events</div>
+          <div>
+            <div className="metric-value">{events.length}</div>
+            <div className="metric-note">Reasoning events recorded</div>
+          </div>
+        </div>
+        <div className="metric-panel">
+          <div className="metric-label"><ArrowRight size={12} /> Execution</div>
+          <div>
+            <div className="metric-value amber">PAPER</div>
+            <div className="metric-note">Simulated capital only</div>
+          </div>
+        </div>
       </div>
 
-      {/* Main two-column layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-
-        {/* Agents Panel */}
-        <section>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-bold text-zinc-100">Agents</h2>
-            <Link to="/agents" className="text-sm text-primary hover:underline">View all</Link>
+      {/* Dashboard grid */}
+      <div className="dashboard-grid">
+        {/* Agents panel */}
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <div className="eyebrow mono">STRATEGY REGISTRY</div>
+              <h2>Agents</h2>
+            </div>
+            <Link to="/agents" className="button button-ghost button-sm">View all <ArrowRight size={12} /></Link>
           </div>
 
-          {agentsLoading ? (
-            <div className="flex justify-center py-8"><Loader2 className="w-6 h-6 text-primary animate-spin" /></div>
-          ) : agents.length === 0 ? (
-            <div className="bg-card border border-border rounded-xl p-8 text-center">
-              <BrainCircuit className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
-              <p className="text-zinc-400 text-sm">No agents yet.</p>
-              <Link to="/agents/create" className="text-primary text-sm hover:underline mt-2 inline-block">Create your first agent →</Link>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {agents.map((agent: any) => (
-                <div key={agent.id} className="bg-card border border-border rounded-xl p-5 hover:border-zinc-700 transition-colors">
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center">
-                        <BrainCircuit className="w-5 h-5 text-primary" />
-                      </div>
-                      <div>
-                        <div className="font-semibold text-zinc-100">{agent.name}</div>
-                        <StatusBadge status={agent.status} />
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <button
-                        onClick={() => simulateMutation.mutate(agent.id)}
-                        disabled={simulateMutation.isPending}
-                        title="Run simulation cycle"
-                        className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-emerald-400 transition-colors disabled:opacity-50"
-                      >
-                        {simulateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-                      </button>
-                      <button
-                        onClick={() => actionMutation.mutate({ id: agent.id, action: 'pause' })}
-                        title="Pause agent"
-                        className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-amber-400 transition-colors"
-                      >
-                        <Pause className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => actionMutation.mutate({ id: agent.id, action: 'stop' })}
-                        title="Stop agent — kill switch"
-                        className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-rose-400 transition-colors"
-                      >
-                        <Square className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-3 text-sm">
-                    <div>
-                      <div className="text-zinc-500 mb-0.5">Max Risk</div>
-                      <div className="font-medium">${agent.riskConfig?.maxPositionSize ?? '—'}</div>
-                    </div>
-                    <div>
-                      <div className="text-zinc-500 mb-0.5">Max Draw.</div>
-                      <div className="font-medium">{agent.riskConfig?.maxDrawdown ?? '—'}%</div>
-                    </div>
-                    <div>
-                      <div className="text-zinc-500 mb-0.5">Edge ≥</div>
-                      <div className="font-medium">{agent.strategy?.minProbabilityEdge ?? '—'}%</div>
-                    </div>
-                  </div>
-                </div>
-              ))}
+          {agentsLoading && <div style={{ padding: 24 }}><div className="skeleton-stack"><div className="skeleton" /><div className="skeleton" /></div></div>}
+          {agentsError && (
+            <div className="empty-state">
+              <div className="empty-mark"><CircleAlert size={18} /></div>
+              <h3>Could not load agents</h3>
+              <p>Check the API connection.</p>
             </div>
           )}
-        </section>
+          {!agentsLoading && agents.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-mark"><Cpu size={18} /></div>
+              <h3>No agents yet</h3>
+              <p>Create your first autonomous strategy to get started.</p>
+              <Link to="/agents/create" className="button button-outline button-sm">Create agent</Link>
+            </div>
+          )}
 
-        {/* Activity Feed Panel */}
-        <section>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-bold text-zinc-100">Live Activity</h2>
-            <Link to="/activity" className="text-sm text-primary hover:underline">Full feed</Link>
-          </div>
-
-          <div className="space-y-2">
-            {recentEvents.length === 0 ? (
-              <div className="bg-card border border-border rounded-xl p-8 text-center">
-                <Activity className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
-                <p className="text-zinc-400 text-sm">No activity yet.</p>
-                <p className="text-zinc-500 text-xs mt-1">Run a simulation cycle on any agent to see reasoning events here.</p>
-              </div>
-            ) : (
-              recentEvents.map((event: any) => (
-                <div key={event.id} className="bg-card border border-border rounded-xl px-4 py-3 flex items-start gap-3 hover:border-zinc-700 transition-colors">
-                  <div className="mt-0.5"><EventIcon type={event.type} /></div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-zinc-200">{event.agent?.name}</span>
-                      <span className="text-xs text-zinc-500 shrink-0">
-                        {new Date(event.createdAt).toLocaleTimeString()}
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-400 mt-0.5 truncate">{event.message}</p>
-                    <span className="text-xs px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-500 mt-1 inline-block">
-                      {event.type.replace(/_/g, ' ')}
-                    </span>
+          {agents.map((agent: any) => (
+            <div key={agent.id} style={{ padding: '14px 20px', borderBottom: '1px solid var(--border)' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                    <span style={{ fontWeight: 700, fontSize: 14 }}>{agent.name}</span>
+                    <StatusBadge status={agent.status} />
+                  </div>
+                  <div className="mono" style={{ fontSize: 10, color: 'var(--muted-foreground)', display: 'flex', gap: 12 }}>
+                    <span>EDGE ≥ {agent.strategy?.minProbabilityEdge ?? '—'}%</span>
+                    <span>MAX ${agent.riskConfig?.maxPositionSize ?? '—'}</span>
+                    <span>MAX DD {agent.riskConfig?.maxDrawdown ?? '—'}%</span>
                   </div>
                 </div>
-              ))
-            )}
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button className="button button-ghost button-icon button-sm" title="Run cycle"
+                    disabled={simulate.isPending}
+                    onClick={() => simulate.mutate(agent.id)}>
+                    {simulate.isPending ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+                  </button>
+                  <button className="button button-ghost button-icon button-sm" title="Pause"
+                    onClick={() => action.mutate({ id: agent.id, act: 'pause' })}>
+                    <Pause size={13} />
+                  </button>
+                  <button className="button button-ghost button-icon button-sm" title="Stop — kill switch"
+                    style={{ color: 'var(--destructive)' }}
+                    onClick={() => action.mutate({ id: agent.id, act: 'stop' })}>
+                    <Square size={13} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </section>
+
+        {/* Activity panel */}
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <div className="eyebrow mono">AUDIT / EVENT STREAM</div>
+              <h2>Live Activity</h2>
+            </div>
+            <Link to="/activity" className="button button-ghost button-sm">Full feed <ArrowRight size={12} /></Link>
           </div>
+
+          {events.length === 0 ? (
+            <div className="empty-state">
+              <div className="empty-mark"><Activity size={18} /></div>
+              <h3>No activity yet</h3>
+              <p>Click ▶ on an agent to run a simulation cycle and see reasoning events here.</p>
+            </div>
+          ) : (
+            events.slice(0, 10).map((e: any) => (
+              <div key={e.id} className="event-row">
+                <EventTypeIcon type={e.type} />
+                <div className="event-body">
+                  <div className="event-title">
+                    <span>{e.agent?.name}</span>
+                    <span className="badge badge-quiet">{e.type.replace(/_/g, ' ')}</span>
+                  </div>
+                  <div className="event-desc">{e.message}</div>
+                </div>
+                <div className="event-time">{new Date(e.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+              </div>
+            ))
+          )}
         </section>
       </div>
-
-      {/* Risk alerts strip */}
-      <section>
-        <div className="bg-amber-500/5 border border-amber-500/20 rounded-xl p-5 flex items-start gap-4">
-          <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-          <div>
-            <div className="font-medium text-amber-100 mb-1">Paper Trading Mode Active</div>
-            <p className="text-sm text-amber-200/70">
-              All agents are running in paper trading mode. No real funds are at risk. 
-              The deterministic risk engine is enforcing all configured limits on simulated capital.
-            </p>
-          </div>
-        </div>
-      </section>
-    </div>
+    </>
   );
 }
