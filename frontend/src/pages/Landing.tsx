@@ -33,7 +33,7 @@ export function Landing() {
           <p style={{ fontSize: 16, color: 'var(--muted-foreground)', marginBottom: 32, lineHeight: 1.6 }}>
             KoreAI is an institutional-grade platform for building, simulating, and supervising autonomous AI trading strategies on prediction markets. Every signal is transparent. Every execution is bounded by deterministic risk controls.
           </p>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16, marginBottom: 24 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16, marginBottom: 24, flexWrap: 'wrap' }}>
             <Link to="/agents" className="button button-solid" style={{ fontSize: 15, padding: '12px 24px' }}>
               Enter workspace <ArrowRight size={16} />
             </Link>
@@ -41,7 +41,7 @@ export function Landing() {
               Create Account
             </Link>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12, fontSize: 10, color: 'var(--muted-foreground)', fontFamily: 'var(--app-font-mono)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12, fontSize: 10, color: 'var(--muted-foreground)', fontFamily: 'var(--app-font-mono)', textTransform: 'uppercase', letterSpacing: '0.08em', flexWrap: 'wrap' }}>
             <ShieldCheck size={16} />
             <span>SIMULATED CAPITAL ONLY</span>
             <i style={{ width: 4, height: 4, borderRadius: '50%', background: 'var(--border)' }} />
@@ -61,7 +61,7 @@ export function Landing() {
             <span className="mono" style={{ fontSize: 10, color: 'var(--muted-foreground)' }}>DEV-SAMPLE / 01</span>
           </div>
 
-          <div style={{ padding: 24, borderBottom: '1px solid rgba(255,255,255,0.05)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ padding: '16px 20px', borderBottom: '1px solid rgba(255,255,255,0.05)', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
             <div>
               <span className="mono" style={{ fontSize: 10, color: 'var(--muted-foreground)' }}>LLM STRATEGY / DRAFT</span>
               <h3 style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>Probability Edge Detection</h3>
@@ -69,22 +69,22 @@ export function Landing() {
             <span className="badge badge-amber">SIMULATION PIPELINE</span>
           </div>
 
-          <div style={{ padding: '16px 24px', display: 'grid', gap: 16 }}>
+          <div style={{ padding: '16px 20px', display: 'grid', gap: 16 }}>
             {[
               { label: 'Market Sentiment Scan', value: 'NATURAL LANGUAGE INGEST', status: 'COMPLETE', tone: 'green' },
               { label: 'Probability Modeling', value: 'BAYESIAN INFERENCE', status: 'ACTIVE', tone: 'blue' },
               { label: 'Risk Constraint Check', value: 'DETERMINISTIC ENGINE', status: 'BOUNDED', tone: 'green' },
               { label: 'Execution Authority', value: 'USER REVIEW', status: 'AWAITING', tone: 'quiet' },
             ].map((r, i) => (
-              <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
-                <span style={{ color: 'var(--muted-foreground)' }}>{r.label}</span>
-                <span className="mono" style={{ color: 'var(--foreground)' }}>{r.value}</span>
+              <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, flexWrap: 'wrap', gap: 8 }}>
+                <span style={{ color: 'var(--muted-foreground)', minWidth: 140 }}>{r.label}</span>
+                <span className="mono" style={{ color: 'var(--foreground)', flex: 1 }}>{r.value}</span>
                 <span className={`badge badge-${r.tone}`}>{r.status}</span>
               </div>
             ))}
           </div>
 
-          <div style={{ padding: '12px 24px', borderTop: '1px solid rgba(255,255,255,0.05)', background: 'rgba(0,0,0,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10, fontFamily: 'var(--app-font-mono)', color: 'var(--muted-foreground)' }}>
+          <div style={{ padding: '12px 20px', borderTop: '1px solid rgba(255,255,255,0.05)', background: 'rgba(0,0,0,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10, fontFamily: 'var(--app-font-mono)', color: 'var(--muted-foreground)', flexWrap: 'wrap', gap: 8 }}>
             <span style={{ color: 'var(--primary)' }}>AUDIT TRAIL LOGGING ENABLED</span>
             <span>SYSTEM IN PAPER MODE</span>
           </div>
@@ -131,7 +131,7 @@ export function Landing() {
         </section>
 
         {/* Core Principles */}
-        <section style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 24 }}>
+        <section style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 24 }}>
           <div style={{ gridColumn: '1 / -1', marginBottom: 16 }}>
             <div className="eyebrow mono">OPERATING PRINCIPLES</div>
             <h2 style={{ fontSize: 24, fontWeight: 800 }}>Control is a feature.</h2>
@@ -153,7 +153,7 @@ export function Landing() {
         </section>
       </main>
 
-      <footer style={{ borderTop: '1px solid rgba(255,255,255,0.05)', padding: '24px 28px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, fontFamily: 'var(--app-font-mono)', color: 'var(--muted-foreground)' }}>
+      <footer style={{ borderTop: '1px solid rgba(255,255,255,0.05)', padding: '24px 28px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 16, fontSize: 11, fontFamily: 'var(--app-font-mono)', color: 'var(--muted-foreground)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Command size={14} /> KOREAI / 01
         </div>
