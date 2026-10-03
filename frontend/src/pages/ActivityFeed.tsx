@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, CircleAlert, Search, Activity } from 'lucide-react';
+import { CircleAlert, Search, Activity } from 'lucide-react';
 import { fetchGlobalReasoningFeed } from '../api';
 
 const EVENT_ICONS: Record<string, { char: string; color: string }> = {

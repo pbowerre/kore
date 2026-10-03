@@ -1,4 +1,4 @@
-import React from 'react';
+// Dashboard page
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { BarChart3, Activity, Cpu, ArrowRight, Play, Pause, Square, Loader2, CircleAlert } from 'lucide-react';
@@ -17,8 +17,6 @@ async function agentAction(id: string, action: 'pause' | 'stop') {
   return res.json();
 }
 
-const money = (n?: number | null) =>
-  n == null ? '—' : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
 
 function StatusBadge({ status }: { status: string }) {
   const map: Record<string, string> = {

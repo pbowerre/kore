@@ -1,4 +1,4 @@
-import React from 'react';
+// Portfolio page
 import { Link } from 'react-router-dom';
 import { BarChart3, ArrowRight, CircleAlert } from 'lucide-react';
 

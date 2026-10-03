@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, CircleAlert, BarChart3, Search } from 'lucide-react';
+import { CircleAlert, BarChart3, Search } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
 async function fetchMarkets() {

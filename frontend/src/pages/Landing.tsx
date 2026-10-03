@@ -1,4 +1,4 @@
-import React from 'react';
+// Landing page
 import { Link } from 'react-router-dom';
 import { Command, ArrowRight, ShieldCheck, BookOpen, Shield, FlaskConical, Cpu, Activity, Database, Crosshair } from 'lucide-react';
 import koreLogo from '../assets/kore-logo.jpg';

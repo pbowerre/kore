@@ -2,7 +2,7 @@ import React, { useState, createContext, useContext } from 'react';
 import { BrowserRouter, Routes, Route, Link, Navigate, useLocation } from 'react-router-dom';
 import { 
   Activity, LayoutDashboard, Cpu, Compass, BarChart3, 
-  Plus, Menu, X, Terminal, LogOut
+  Plus, Menu, LogOut
 } from 'lucide-react';
 import { AgentsList } from './pages/agents/AgentsList';
 import { CreateAgent } from './pages/agents/CreateAgent';
