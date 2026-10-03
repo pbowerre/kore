@@ -15,11 +15,16 @@ export function Landing() {
         <div className="topbar-right">
           <span className="badge badge-amber">PAPER ENVIRONMENT</span>
           <Link to="/about" className="button button-ghost button-sm" style={{ padding: '0 8px' }}>About</Link>
-          <Link to="/agents" className="button button-ghost button-sm" style={{ padding: '0 8px' }}>
-            Go to app <ArrowRight size={14} />
-          </Link>
         </div>
       </nav>
+
+      {/* Early Access Banner */}
+      <div style={{ background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid rgba(255,255,255,0.07)', padding: '10px 28px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16, flexWrap: 'wrap', textAlign: 'center' }}>
+        <span style={{ fontSize: 12, color: 'var(--muted-foreground)' }}>🔒 KoreAI is in <strong style={{ color: 'var(--foreground)' }}>private beta</strong>. Access is by invite only.</span>
+        <Link to="/waitlist" style={{ fontSize: 12, fontWeight: 700, color: 'var(--primary)', textDecoration: 'none', fontFamily: 'var(--app-font-mono)', display: 'flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}>
+          Reserve your spot <ArrowRight size={12} />
+        </Link>
+      </div>
 
       {/* Hero Section */}
       <main style={{ padding: '80px 28px 60px', display: 'flex', flexDirection: 'column', gap: 80, maxWidth: 1000, margin: '0 auto' }}>
@@ -35,11 +40,11 @@ export function Landing() {
             KoreAI is an institutional-grade platform for building, simulating, and supervising autonomous AI trading strategies on prediction markets. Every signal is transparent. Every execution is bounded by deterministic risk controls.
           </p>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16, marginBottom: 24, flexWrap: 'wrap' }}>
-            <Link to="/agents" className="button button-solid" style={{ fontSize: 15, padding: '12px 24px' }}>
-              Enter workspace <ArrowRight size={16} />
+            <Link to="/waitlist" className="button button-solid" style={{ fontSize: 15, padding: '12px 28px' }}>
+              Join the waitlist <ArrowRight size={16} />
             </Link>
-            <Link to="/sign-up" className="button button-outline" style={{ fontSize: 15, padding: '12px 24px' }}>
-              Create Account
+            <Link to="/sign-in" className="button button-outline" style={{ fontSize: 15, padding: '12px 24px' }}>
+              Sign In
             </Link>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12, fontSize: 10, color: 'var(--muted-foreground)', fontFamily: 'var(--app-font-mono)', textTransform: 'uppercase', letterSpacing: '0.08em', flexWrap: 'wrap' }}>
@@ -158,10 +163,9 @@ export function Landing() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Command size={14} /> KOREAI / 01
         </div>
-        <div style={{ display: 'flex', gap: 20 }}>
+        <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
+          <Link to="/waitlist" style={{ color: 'var(--primary)', textDecoration: 'none', fontWeight: 700 }}>Waitlist</Link>
           <Link to="/about" style={{ color: 'var(--muted-foreground)', textDecoration: 'none' }}>About</Link>
-          <Link to="/sign-in" style={{ color: 'var(--muted-foreground)', textDecoration: 'none' }}>Sign In</Link>
-          <Link to="/sign-up" style={{ color: 'var(--muted-foreground)', textDecoration: 'none' }}>Sign Up</Link>
         </div>
         <span>DECISIONS VISIBLE. EXPOSURE CONTROLLED.</span>
       </footer>

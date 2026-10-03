@@ -13,6 +13,7 @@ import { Portfolio } from './pages/Portfolio';
 import { Landing } from './pages/Landing';
 import { Auth } from './pages/Auth';
 import { About } from './pages/About';
+import { Waitlist } from './pages/Waitlist';
 import koreLogo from './assets/kore-logo.jpg';
 
 // Mock Auth Context
@@ -22,8 +23,14 @@ export const AuthContext = createContext<{ isAuthenticated: boolean; login: () =
   logout: () => {},
 });
 
+// Platform is in WAITLIST mode — all workspace routes are locked.
+// Change WAITLIST_MODE to false when you are ready to open access.
+const WAITLIST_MODE = true;
+
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useContext(AuthContext);
+  // In waitlist mode, nobody gets in regardless of auth state.
+  if (WAITLIST_MODE) return <Navigate to="/waitlist" replace />;
   if (!isAuthenticated) return <Navigate to="/sign-in" replace />;
   return <>{children}</>;
 }
@@ -154,9 +161,13 @@ function App() {
         <Routes>
           <Route path="/" element={<Landing />} />
           <Route path="/about" element={<About />} />
-          <Route path="/sign-in" element={<Auth type="signin" />} />
-          <Route path="/sign-up" element={<Auth type="signup" />} />
+          <Route path="/waitlist" element={<Waitlist />} />
+
+          {/* Auth routes redirect to waitlist while in waitlist mode */}
+          <Route path="/sign-in" element={WAITLIST_MODE ? <Navigate to="/waitlist" replace /> : <Auth type="signin" />} />
+          <Route path="/sign-up" element={WAITLIST_MODE ? <Navigate to="/waitlist" replace /> : <Auth type="signup" />} />
           
+          {/* All workspace routes are protected — redirect to /waitlist in waitlist mode */}
           <Route path="/dashboard" element={<ProtectedRoute><AppShell><Dashboard /></AppShell></ProtectedRoute>} />
           <Route path="/agents" element={<ProtectedRoute><AppShell><AgentsList /></AppShell></ProtectedRoute>} />
           <Route path="/agents/create" element={<ProtectedRoute><AppShell><CreateAgent /></AppShell></ProtectedRoute>} />

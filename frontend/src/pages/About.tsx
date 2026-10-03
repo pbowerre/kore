@@ -18,7 +18,6 @@ export function About() {
         </Link>
         <div className="topbar-right">
           <Link to="/" className="button button-ghost button-sm">← Back</Link>
-          <Link to="/sign-up" className="button button-solid button-sm">Get Started <ArrowRight size={13} /></Link>
         </div>
       </nav>
 
