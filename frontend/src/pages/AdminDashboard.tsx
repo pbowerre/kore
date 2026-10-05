@@ -1,5 +1,5 @@
 // Admin Waitlist Dashboard
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { RefreshCw, Users, Download, Search, Lock, ArrowRight, LogOut } from 'lucide-react';
 import koreLogo from '../assets/kore-logo.jpg';
