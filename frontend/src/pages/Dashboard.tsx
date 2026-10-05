@@ -2,9 +2,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { BarChart3, Activity, Cpu, ArrowRight, Play, Pause, Square, Loader2, CircleAlert } from 'lucide-react';
-import { fetchAgents, fetchGlobalReasoningFeed } from '../api';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+import { fetchAgents, fetchGlobalReasoningFeed, API_URL } from '../api';
 
 async function triggerSimulate(id: string) {
   const res = await fetch(`${API_URL}/agents/${id}/simulate`, { method: 'POST' });

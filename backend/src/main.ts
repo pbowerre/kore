@@ -6,7 +6,7 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   
   app.enableCors({
-    origin: '*', // Allow all origins for dev
+    origin: process.env.WEB_APP_URL ? process.env.WEB_APP_URL.split(',') : '*',
   });
   
   app.useGlobalPipes(new ValidationPipe({

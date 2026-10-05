@@ -194,3 +194,12 @@ model ReasoningEvent {
 
   agent             Agent    @relation(fields: [agentId], references: [id])
 }
+
+model WaitlistEntry {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  name       String
+  email      String   @unique
+  referralCode String  @unique
+  referredBy   String?
+  createdAt  DateTime @default(now())
+}

@@ -3,19 +3,19 @@ export declare class MarketsController {
     private readonly marketsService;
     constructor(marketsService: MarketsService);
     findAll(): Promise<{
-        id: string;
-        title: string;
         description: string | null;
-        category: string;
+        id: string;
         status: string;
+        createdAt: Date;
+        updatedAt: Date;
+        title: string;
+        category: string;
         yesPrice: number;
         noPrice: number;
         volume: number;
         liquidity: number;
         endDate: Date | null;
         source: string;
-        createdAt: Date;
-        updatedAt: Date;
     }[]>;
     seed(): Promise<{
         message: string;
@@ -23,26 +23,26 @@ export declare class MarketsController {
     findOne(id: string): Promise<{
         snapshots: {
             id: string;
+            marketId: string;
             yesPrice: number;
             noPrice: number;
             volume: number;
             liquidity: number;
             timestamp: Date;
-            marketId: string;
         }[];
     } & {
-        id: string;
-        title: string;
         description: string | null;
-        category: string;
+        id: string;
         status: string;
+        createdAt: Date;
+        updatedAt: Date;
+        title: string;
+        category: string;
         yesPrice: number;
         noPrice: number;
         volume: number;
         liquidity: number;
         endDate: Date | null;
         source: string;
-        createdAt: Date;
-        updatedAt: Date;
     }>;
 }

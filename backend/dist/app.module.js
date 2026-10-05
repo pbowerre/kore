@@ -15,6 +15,7 @@ const agents_module_1 = require("./agents/agents.module");
 const markets_module_1 = require("./markets/markets.module");
 const risk_module_1 = require("./risk/risk.module");
 const agent_engine_module_1 = require("./agent-engine/agent-engine.module");
+const waitlist_module_1 = require("./waitlist/waitlist.module");
 let AppModule = class AppModule {
 };
 exports.AppModule = AppModule;
@@ -25,7 +26,8 @@ exports.AppModule = AppModule = __decorate([
             agents_module_1.AgentsModule,
             markets_module_1.MarketsModule,
             risk_module_1.RiskModule,
-            agent_engine_module_1.AgentEngineModule
+            agent_engine_module_1.AgentEngineModule,
+            waitlist_module_1.WaitlistModule,
         ],
         controllers: [app_controller_1.AppController],
         providers: [app_service_1.AppService],

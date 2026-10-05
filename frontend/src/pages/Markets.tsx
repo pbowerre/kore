@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CircleAlert, BarChart3, Search } from 'lucide-react';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+import { API_URL } from '../api';
 async function fetchMarkets() {
   const res = await fetch(`${API_URL}/markets`);
   if (!res.ok) throw new Error('Failed to fetch markets');

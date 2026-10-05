@@ -5,30 +5,30 @@ export declare class AgentsController {
     constructor(agentsService: AgentsService);
     create(createAgentDto: CreateAgentDto): Promise<{
         strategy: {
-            id: string;
-            createdAt: Date;
-            updatedAt: Date;
             marketCategories: string[];
             minProbabilityEdge: number;
             minConfidence: number;
             liquidityPreference: string;
-            agentId: string;
-        } | null;
-        riskConfig: {
             id: string;
             createdAt: Date;
             updatedAt: Date;
+            agentId: string;
+        } | null;
+        riskConfig: {
             maxPositionSize: number;
             maxDailyLoss: number;
             maxDrawdown: number;
             maxOpenPositions: number;
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
             agentId: string;
         } | null;
     } & {
-        id: string;
         name: string;
         slug: string;
         description: string;
+        id: string;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
@@ -37,30 +37,30 @@ export declare class AgentsController {
     }>;
     findAll(): Promise<({
         strategy: {
-            id: string;
-            createdAt: Date;
-            updatedAt: Date;
             marketCategories: string[];
             minProbabilityEdge: number;
             minConfidence: number;
             liquidityPreference: string;
-            agentId: string;
-        } | null;
-        riskConfig: {
             id: string;
             createdAt: Date;
             updatedAt: Date;
+            agentId: string;
+        } | null;
+        riskConfig: {
             maxPositionSize: number;
             maxDailyLoss: number;
             maxDrawdown: number;
             maxOpenPositions: number;
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
             agentId: string;
         } | null;
     } & {
-        id: string;
         name: string;
         slug: string;
         description: string;
+        id: string;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
@@ -83,30 +83,30 @@ export declare class AgentsController {
     })[]>;
     findOne(id: string): Promise<{
         strategy: {
-            id: string;
-            createdAt: Date;
-            updatedAt: Date;
             marketCategories: string[];
             minProbabilityEdge: number;
             minConfidence: number;
             liquidityPreference: string;
-            agentId: string;
-        } | null;
-        riskConfig: {
             id: string;
             createdAt: Date;
             updatedAt: Date;
+            agentId: string;
+        } | null;
+        riskConfig: {
             maxPositionSize: number;
             maxDailyLoss: number;
             maxDrawdown: number;
             maxOpenPositions: number;
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
             agentId: string;
         } | null;
     } & {
-        id: string;
         name: string;
         slug: string;
         description: string;
+        id: string;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
@@ -128,10 +128,10 @@ export declare class AgentsController {
         metadata: import("@prisma/client/runtime/library").JsonValue | null;
     })[]>;
     pause(id: string): Promise<{
-        id: string;
         name: string;
         slug: string;
         description: string;
+        id: string;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
@@ -139,10 +139,10 @@ export declare class AgentsController {
         ownerId: string;
     }>;
     stop(id: string): Promise<{
-        id: string;
         name: string;
         slug: string;
         description: string;
+        id: string;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;

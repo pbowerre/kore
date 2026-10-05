@@ -6,6 +6,7 @@ import { AgentsModule } from './agents/agents.module';
 import { MarketsModule } from './markets/markets.module';
 import { RiskModule } from './risk/risk.module';
 import { AgentEngineModule } from './agent-engine/agent-engine.module';
+import { WaitlistModule } from './waitlist/waitlist.module';
 
 @Module({
   imports: [
@@ -13,9 +14,11 @@ import { AgentEngineModule } from './agent-engine/agent-engine.module';
     AgentsModule, 
     MarketsModule, 
     RiskModule, 
-    AgentEngineModule
+    AgentEngineModule,
+    WaitlistModule,
   ],
   controllers: [AppController],
   providers: [AppService],
 })
 export class AppModule {}
+

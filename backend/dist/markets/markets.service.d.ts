@@ -3,44 +3,44 @@ export declare class MarketsService {
     private prisma;
     constructor(prisma: PrismaService);
     findAll(): Promise<{
-        id: string;
-        title: string;
         description: string | null;
-        category: string;
+        id: string;
         status: string;
+        createdAt: Date;
+        updatedAt: Date;
+        title: string;
+        category: string;
         yesPrice: number;
         noPrice: number;
         volume: number;
         liquidity: number;
         endDate: Date | null;
         source: string;
-        createdAt: Date;
-        updatedAt: Date;
     }[]>;
     findOne(id: string): Promise<{
         snapshots: {
             id: string;
+            marketId: string;
             yesPrice: number;
             noPrice: number;
             volume: number;
             liquidity: number;
             timestamp: Date;
-            marketId: string;
         }[];
     } & {
-        id: string;
-        title: string;
         description: string | null;
-        category: string;
+        id: string;
         status: string;
+        createdAt: Date;
+        updatedAt: Date;
+        title: string;
+        category: string;
         yesPrice: number;
         noPrice: number;
         volume: number;
         liquidity: number;
         endDate: Date | null;
         source: string;
-        createdAt: Date;
-        updatedAt: Date;
     }>;
     seedMockMarkets(): Promise<{
         message: string;

@@ -2,9 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, Play, Pause, Square, Loader2, CircleAlert, Cpu } from 'lucide-react';
-import { fetchAgents } from '../../api';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+import { fetchAgents, API_URL } from '../../api';
 async function agentAction(id: string, action: 'pause' | 'stop') {
   const res = await fetch(`${API_URL}/agents/${id}/${action}`, { method: 'POST' });
   if (!res.ok) throw new Error('Action failed');

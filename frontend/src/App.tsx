@@ -14,6 +14,7 @@ import { Landing } from './pages/Landing';
 import { Auth } from './pages/Auth';
 import { About } from './pages/About';
 import { Waitlist } from './pages/Waitlist';
+import { AdminDashboard } from './pages/AdminDashboard';
 import koreLogo from './assets/kore-logo.jpg';
 
 // Mock Auth Context
@@ -162,6 +163,7 @@ function App() {
           <Route path="/" element={<Landing />} />
           <Route path="/about" element={<About />} />
           <Route path="/waitlist" element={<Waitlist />} />
+          <Route path="/admin" element={<AdminDashboard />} />
 
           {/* Auth routes redirect to waitlist while in waitlist mode */}
           <Route path="/sign-in" element={WAITLIST_MODE ? <Navigate to="/waitlist" replace /> : <Auth type="signin" />} />
