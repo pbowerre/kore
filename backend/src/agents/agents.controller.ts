@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Delete, Query } from '@nestjs/common';
 import { AgentsService } from './agents.service';
 import { CreateAgentDto } from './dto/create-agent.dto';
 
@@ -7,15 +7,14 @@ export class AgentsController {
   constructor(private readonly agentsService: AgentsService) {}
 
   @Post()
-  create(@Body() createAgentDto: CreateAgentDto) {
-    // Hardcoding a mock userId for now until Auth is implemented
-    const mockUserId = '60d5ecb8b392d7001f3e3a45';
-    return this.agentsService.create(createAgentDto, mockUserId);
+  create(@Body() body: any) {
+    const userId = body.ownerId || body.userId;
+    return this.agentsService.create(body, userId);
   }
 
   @Get()
-  findAll() {
-    return this.agentsService.findAll();
+  findAll(@Query('role') role?: string) {
+    return this.agentsService.findAll(role);
   }
 
   @Get('feed/global')
@@ -31,6 +30,11 @@ export class AgentsController {
   @Get(':id/reasoning')
   getReasoningFeed(@Param('id') id: string) {
     return this.agentsService.getReasoningFeed(id);
+  }
+
+  @Post(':id/resume')
+  resume(@Param('id') id: string) {
+    return this.agentsService.updateStatus(id, 'ACTIVE');
   }
 
   @Post(':id/pause')

@@ -1,8 +1,8 @@
-import React, { useState, createContext, useContext } from 'react';
+import React, { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Link, Navigate, useLocation } from 'react-router-dom';
 import { 
   Activity, LayoutDashboard, Cpu, Compass, BarChart3, 
-  Plus, Menu, LogOut
+  Plus, Menu, X, LogOut, User as UserIcon, Wallet
 } from 'lucide-react';
 import { AgentsList } from './pages/agents/AgentsList';
 import { CreateAgent } from './pages/agents/CreateAgent';
@@ -15,23 +15,15 @@ import { Auth } from './pages/Auth';
 import { About } from './pages/About';
 import { Waitlist } from './pages/Waitlist';
 import { AdminDashboard } from './pages/AdminDashboard';
+import { Profile } from './pages/Profile';
+import { Checkout } from './pages/Checkout';
+import { FundWalletModal } from './components/FundWalletModal';
+import { DeployAgentModal } from './components/DeployAgentModal';
 import koreLogo from './assets/kore-logo.jpg';
-
-// Mock Auth Context
-export const AuthContext = createContext<{ isAuthenticated: boolean; login: () => void; logout: () => void; }>({
-  isAuthenticated: false,
-  login: () => {},
-  logout: () => {},
-});
-
-// Platform is in WAITLIST mode — all workspace routes are locked.
-// Change WAITLIST_MODE to false when you are ready to open access.
-const WAITLIST_MODE = true;
+import { AuthProvider, useAuth } from './context/AuthContext';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated } = useContext(AuthContext);
-  // In waitlist mode, nobody gets in regardless of auth state.
-  if (WAITLIST_MODE) return <Navigate to="/waitlist" replace />;
+  const { isAuthenticated } = useAuth();
   if (!isAuthenticated) return <Navigate to="/sign-in" replace />;
   return <>{children}</>;
 }
@@ -42,21 +34,51 @@ const navItems = [
   { to: '/markets',   icon: Compass,         label: 'Markets'  },
   { to: '/portfolio', icon: BarChart3,       label: 'Portfolio'},
   { to: '/activity',  icon: Activity,        label: 'Activity' },
+  { to: '/profile',   icon: UserIcon,        label: 'Profile'  },
 ];
 
 function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const location = useLocation();
+  const { user, planConfig, setMode, logout } = useAuth();
+
   return (
     <>
       {open && <div className="mobile-scrim" onClick={onClose} />}
       <aside className={`sidebar${open ? ' open' : ''}`}>
-        <Link to="/dashboard" className="sidebar-logo" onClick={onClose}>
-          <img src={koreLogo} alt="KoreAI" style={{ width: 24, height: 24, borderRadius: 4, objectFit: 'cover' }} />
-          <div className="logo-text">
-            <strong>KoreAI</strong>
-            <span>Trading Platform</span>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 14px 14px 18px', borderBottom: '1px solid var(--sidebar-border)' }}>
+          <Link to="/dashboard" style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none', color: 'inherit' }} onClick={onClose}>
+            <img src={koreLogo} alt="KoreAI" style={{ width: 24, height: 24, borderRadius: 4, objectFit: 'cover' }} />
+            <div className="logo-text">
+              <strong>KoreAI</strong>
+              <span>Trading Platform</span>
+            </div>
+          </Link>
+          <button 
+            onClick={onClose} 
+            className="button button-ghost button-icon mobile-menu-close" 
+            style={{ width: 30, height: 30, borderRadius: '6px', color: 'var(--muted-foreground)', cursor: 'pointer', padding: 0 }}
+            title="Close sidebar"
+            aria-label="Close sidebar"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {/* Current Plan Badge in Sidebar */}
+        <div style={{ margin: '12px 16px 6px', padding: '10px 12px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+            <span className="eyebrow mono" style={{ margin: 0, fontSize: 8 }}>MEMBERSHIP</span>
+            <span className={`badge ${user.plan === 'FREE' ? 'badge-quiet' : user.plan === 'PREMIUM' ? 'badge-amber' : 'badge-green'}`} style={{ fontSize: 9 }}>
+              {planConfig.name.toUpperCase()}
+            </span>
           </div>
-        </Link>
+          <div style={{ fontSize: 11, color: 'var(--muted-foreground)', display: 'flex', justifyContent: 'space-between' }}>
+            <span>Trades today:</span>
+            <strong style={{ color: 'var(--foreground)' }}>
+              {user.tradesToday} / {planConfig.dailyTradesLimit === 'UNLIMITED' ? '∞' : planConfig.dailyTradesLimit}
+            </strong>
+          </div>
+        </div>
 
         <nav className="sidebar-nav">
           {navItems.map(({ to, icon: Icon, label }) => {
@@ -77,42 +99,162 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="paper-chip">
-            <span className="live-dot" />
-            PAPER MODE — NO REAL FUNDS
-          </div>
+          {user.mode === 'TEST' ? (
+            <div 
+              onClick={() => setMode('LIVE')}
+              className="paper-chip"
+              style={{
+                cursor: 'pointer',
+                background: 'rgba(230, 170, 87, 0.08)',
+                border: '1px solid rgba(230, 170, 87, 0.35)',
+                color: 'var(--accent)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '8px 10px',
+                borderRadius: 'var(--radius)',
+                fontSize: 10,
+                fontFamily: 'var(--app-font-mono)',
+                marginBottom: 10,
+                transition: 'all 0.15s ease'
+              }}
+              title="Currently in Test Mode with $10,000 virtual capital. Click to toggle Live Mode."
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                <span className="live-dot" style={{ background: 'var(--accent)', boxShadow: '0 0 8px var(--accent)' }} />
+                <span>PAPER MODE — NO REAL FUNDS</span>
+              </div>
+              <span style={{ fontSize: 9, opacity: 0.8, textTransform: 'uppercase' }}>TEST</span>
+            </div>
+          ) : (
+            <div 
+              onClick={() => setMode('TEST')}
+              className="paper-chip"
+              style={{
+                cursor: 'pointer',
+                background: 'rgba(34, 197, 94, 0.08)',
+                border: '1px solid rgba(34, 197, 94, 0.35)',
+                color: '#4ade80',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '8px 10px',
+                borderRadius: 'var(--radius)',
+                fontSize: 10,
+                fontFamily: 'var(--app-font-mono)',
+                marginBottom: 10,
+                transition: 'all 0.15s ease'
+              }}
+              title="Currently in Live Mode with non-custodial capital ($0.00 USD). Click to switch to Test Mode."
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                <span className="live-dot" style={{ background: '#22c55e', boxShadow: '0 0 8px #22c55e' }} />
+                <span>LIVE MODE — REAL CAPITAL</span>
+              </div>
+              <span style={{ fontSize: 9, opacity: 0.8, textTransform: 'uppercase' }}>LIVE</span>
+            </div>
+          )}
+
           <Link to="/agents/create" className="button button-solid" style={{ width: '100%', justifyContent: 'center' }} onClick={onClose}>
             <Plus size={14} /> New Agent
           </Link>
-          <AuthContext.Consumer>
-            {({ logout }) => (
-              <button className="button button-ghost" style={{ width: '100%', justifyContent: 'center', marginTop: 8, color: 'var(--muted-foreground)' }} onClick={() => { logout(); onClose(); }}>
-                <LogOut size={14} style={{ marginRight: 6 }} /> Sign Out
-              </button>
-            )}
-          </AuthContext.Consumer>
+          <button className="button button-ghost" style={{ width: '100%', justifyContent: 'center', marginTop: 8, color: 'var(--muted-foreground)' }} onClick={() => { logout(); onClose(); }}>
+            <LogOut size={14} style={{ marginRight: 6 }} /> Sign Out
+          </button>
         </div>
       </aside>
     </>
   );
 }
 
-function Topbar({ onMenuClick, crumb }: { onMenuClick: () => void; crumb: string }) {
+function Topbar({ onMenuClick, sidebarOpen, crumb }: { onMenuClick: () => void; sidebarOpen: boolean; crumb: string }) {
+  const { user, setMode, setFundModalOpen } = useAuth();
+
   return (
     <div className="topbar">
-      <button className="mobile-menu-btn button button-ghost button-icon" onClick={onMenuClick}>
-        <Menu size={18} />
+      <button 
+        className="mobile-menu-btn button button-ghost button-icon" 
+        onClick={onMenuClick}
+        aria-label={sidebarOpen ? "Close menu" : "Open menu"}
+        title={sidebarOpen ? "Close menu" : "Open menu"}
+      >
+        {sidebarOpen ? <X size={18} /> : <Menu size={18} />}
       </button>
       <div className="crumb mono">
         <span>KOREAI</span>
         <span className="crumb-slash">/</span>
         <span>{crumb}</span>
       </div>
-      <div className="topbar-right">
-        <span className="badge badge-amber">PAPER</span>
-        <span className="badge badge-quiet mono" style={{ fontSize: 9 }}>
-          {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-        </span>
+      <div className="topbar-right" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        {/* Fund Wallet Button */}
+        <button
+          onClick={() => setFundModalOpen(true)}
+          className="button button-solid button-sm"
+          style={{
+            padding: '5px 12px',
+            fontSize: 11,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+            height: 28,
+            fontWeight: 700,
+          }}
+          title="Deposit funds into your trading wallet"
+        >
+          <Wallet size={12} />
+          <span>+ Fund</span>
+        </button>
+
+        {/* Sleek Mode Switcher */}
+        {user.mode === 'TEST' ? (
+          <button 
+            onClick={() => setMode('LIVE')}
+            className="badge badge-amber"
+            title="Trading in Test Simulation Mode ($10,000 virtual balance). Click to switch to Live."
+            style={{ cursor: 'pointer', border: '1px solid rgba(230,170,87,0.4)', padding: '5px 10px', display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, fontFamily: 'var(--app-font-mono)' }}
+          >
+            <span className="live-dot" style={{ background: 'var(--accent)' }} /> 
+            TESTNET ($10K) · GO LIVE
+          </button>
+        ) : (
+          <button 
+            onClick={() => setMode('TEST')}
+            className="badge badge-green"
+            title="Trading in Live Non-Custodial Mode ($0.00 real funds). Click to switch to Test."
+            style={{ cursor: 'pointer', border: '1px solid rgba(103,209,164,0.4)', padding: '5px 10px', display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, fontFamily: 'var(--app-font-mono)' }}
+          >
+            <span className="live-dot" /> 
+            LIVE ($0.00) · TESTNET
+          </button>
+        )}
+
+        {/* User Account / Profile Badge */}
+        <Link 
+          to="/profile" 
+          title="View Account Profile & Privileges"
+          style={{ 
+            display: 'flex', 
+            alignItems: 'center', 
+            gap: 8, 
+            textDecoration: 'none', 
+            color: 'inherit', 
+            padding: '4px 10px', 
+            borderRadius: 'var(--radius)', 
+            background: 'rgba(255,255,255,0.03)', 
+            border: '1px solid var(--border)',
+            transition: 'all 0.15s ease'
+          }}
+          onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--primary)')}
+          onMouseLeave={e => (e.currentTarget.style.borderColor = 'var(--border)')}
+        >
+          <div style={{ width: 22, height: 22, borderRadius: '50%', background: 'linear-gradient(135deg, var(--primary), var(--accent))', color: '#000', fontWeight: 800, fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            {(user.name || 'O').charAt(0).toUpperCase()}
+          </div>
+          <span style={{ fontSize: 12, fontWeight: 600 }}>{user.name.split(' ')[0] || 'Operator'}</span>
+          <span className={`badge ${user.plan === 'FREE' ? 'badge-quiet' : user.plan === 'PREMIUM' ? 'badge-amber' : 'badge-green'}`} style={{ fontSize: 9 }}>
+            {user.plan === 'FREE' ? 'FREE' : user.plan === 'PREMIUM' ? 'PREMIUM' : 'PLUS'}
+          </span>
+        </Link>
       </div>
     </div>
   );
@@ -125,6 +267,7 @@ function crumbFor(path: string): string {
   if (path.startsWith('/markets')) return 'MARKETS';
   if (path.startsWith('/portfolio')) return 'PORTFOLIO';
   if (path.startsWith('/activity')) return 'ACTIVITY';
+  if (path.startsWith('/profile')) return 'ACCOUNT / PROFILE';
   return 'OVERVIEW';
 }
 
@@ -132,18 +275,36 @@ function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const location = useLocation();
 
+  // Close sidebar automatically on any route change
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [location.pathname]);
+
+  // Close sidebar on Escape key
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && sidebarOpen) {
+        setSidebarOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [sidebarOpen]);
+
   return (
     <div className="app-shell">
       <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
       <div className="main-column">
-        <Topbar onMenuClick={() => setSidebarOpen(v => !v)} crumb={crumbFor(location.pathname)} />
-        <div className="page-content">
+        <Topbar onMenuClick={() => setSidebarOpen(v => !v)} sidebarOpen={sidebarOpen} crumb={crumbFor(location.pathname)} />
+        <div className="page-content" onClick={() => { if (sidebarOpen) setSidebarOpen(false); }}>
           {children}
         </div>
+        <FundWalletModal />
+        <DeployAgentModal />
         <footer className="app-footer">
           <span className="mono">KOREAI v0.1.0</span>
-          <span className="mono">PAPER TRADING ENVIRONMENT</span>
-          <span className="mono" style={{ marginLeft: 'auto' }}>AI proposals are validated by a deterministic risk engine before execution.</span>
+          <span className="mono">NON-CUSTODIAL PREDICTION TRADING</span>
+          <span className="mono" style={{ marginLeft: 'auto' }}>Supports Polymarket, Limitless, and Kalshi with 0.5% platform fee.</span>
         </footer>
       </div>
     </div>
@@ -151,13 +312,8 @@ function AppShell({ children }: { children: React.ReactNode }) {
 }
 
 function App() {
-  // Simple fake auth state for V1
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const login = () => setIsAuthenticated(true);
-  const logout = () => setIsAuthenticated(false);
-
   return (
-    <AuthContext.Provider value={{ isAuthenticated, login, logout }}>
+    <AuthProvider>
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Landing />} />
@@ -165,12 +321,14 @@ function App() {
           <Route path="/waitlist" element={<Waitlist />} />
           <Route path="/admin" element={<AdminDashboard />} />
 
-          {/* Auth routes redirect to waitlist while in waitlist mode */}
-          <Route path="/sign-in" element={WAITLIST_MODE ? <Navigate to="/waitlist" replace /> : <Auth type="signin" />} />
-          <Route path="/sign-up" element={WAITLIST_MODE ? <Navigate to="/waitlist" replace /> : <Auth type="signup" />} />
+          {/* Authentication & Checkout routes */}
+          <Route path="/sign-in" element={<Auth type="signin" />} />
+          <Route path="/sign-up" element={<Auth type="signup" />} />
+          <Route path="/checkout" element={<ProtectedRoute><Checkout /></ProtectedRoute>} />
           
-          {/* All workspace routes are protected — redirect to /waitlist in waitlist mode */}
+          {/* Protected workspace routes */}
           <Route path="/dashboard" element={<ProtectedRoute><AppShell><Dashboard /></AppShell></ProtectedRoute>} />
+          <Route path="/profile" element={<ProtectedRoute><AppShell><Profile /></AppShell></ProtectedRoute>} />
           <Route path="/agents" element={<ProtectedRoute><AppShell><AgentsList /></AppShell></ProtectedRoute>} />
           <Route path="/agents/create" element={<ProtectedRoute><AppShell><CreateAgent /></AppShell></ProtectedRoute>} />
           <Route path="/markets" element={<ProtectedRoute><AppShell><Markets /></AppShell></ProtectedRoute>} />
@@ -179,7 +337,7 @@ function App() {
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>
       </BrowserRouter>
-    </AuthContext.Provider>
+    </AuthProvider>
   );
 }
 

@@ -1,9 +1,8 @@
 import { PrismaService } from '../prisma/prisma.service';
-import { CreateAgentDto } from './dto/create-agent.dto';
 export declare class AgentsService {
     private prisma;
     constructor(prisma: PrismaService);
-    create(createAgentDto: CreateAgentDto, userId: string): Promise<{
+    create(createAgentDto: any, userId?: string): Promise<{
         strategy: {
             marketCategories: string[];
             minProbabilityEdge: number;
@@ -28,14 +27,20 @@ export declare class AgentsService {
         name: string;
         slug: string;
         description: string;
+        role: string;
+        specialty: string;
         id: string;
+        isSystemAgent: boolean;
+        winRate: number;
+        totalTrades: number;
+        totalProfit: number;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
         updatedAt: Date;
-        ownerId: string;
+        ownerId: string | null;
     }>;
-    findAll(): Promise<({
+    findAll(role?: string): Promise<({
         strategy: {
             marketCategories: string[];
             minProbabilityEdge: number;
@@ -60,12 +65,18 @@ export declare class AgentsService {
         name: string;
         slug: string;
         description: string;
+        role: string;
+        specialty: string;
         id: string;
+        isSystemAgent: boolean;
+        winRate: number;
+        totalTrades: number;
+        totalProfit: number;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
         updatedAt: Date;
-        ownerId: string;
+        ownerId: string | null;
     })[]>;
     findOne(id: string): Promise<{
         strategy: {
@@ -92,28 +103,42 @@ export declare class AgentsService {
         name: string;
         slug: string;
         description: string;
+        role: string;
+        specialty: string;
         id: string;
+        isSystemAgent: boolean;
+        winRate: number;
+        totalTrades: number;
+        totalProfit: number;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
         updatedAt: Date;
-        ownerId: string;
+        ownerId: string | null;
     }>;
     updateStatus(id: string, status: any): Promise<{
         name: string;
         slug: string;
         description: string;
+        role: string;
+        specialty: string;
         id: string;
+        isSystemAgent: boolean;
+        winRate: number;
+        totalTrades: number;
+        totalProfit: number;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
         updatedAt: Date;
-        ownerId: string;
+        ownerId: string | null;
     }>;
     getReasoningFeed(id: string): Promise<({
         agent: {
             name: string;
             slug: string;
+            role: string;
+            specialty: string;
         };
     } & {
         id: string;
@@ -128,6 +153,8 @@ export declare class AgentsService {
         agent: {
             name: string;
             slug: string;
+            role: string;
+            specialty: string;
         };
     } & {
         id: string;

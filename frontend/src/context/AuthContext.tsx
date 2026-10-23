@@ -1,0 +1,485 @@
+import React, { createContext, useContext, useState, useEffect } from 'react';
+import { API_URL, depositFundsApi } from '../api';
+
+export type PlanType = 'FREE' | 'PREMIUM' | 'PREMIUM_PLUS';
+export type OperatingMode = 'TEST' | 'LIVE';
+
+export interface PlanConfig {
+  name: string;
+  price: number;
+  maxCustomAgents: number;
+  maxPlatformAgents: number;
+  dailyTradesLimit: number | 'UNLIMITED';
+  maxMonetizedAgents: number;
+  creatorFeeSharePercent: number;
+  canCreateAgents: boolean;
+  canAccessMonetizedAgents: boolean;
+  hasAds: boolean;
+  description: string;
+}
+
+export const PLAN_CONFIGS: Record<PlanType, PlanConfig> = {
+  FREE: {
+    name: 'Free Plan',
+    price: 0,
+    maxCustomAgents: 0,
+    maxPlatformAgents: 1,
+    dailyTradesLimit: 2,
+    maxMonetizedAgents: 0,
+    creatorFeeSharePercent: 0,
+    canCreateAgents: false,
+    canAccessMonetizedAgents: true,
+    hasAds: true,
+    description: 'Explore automated trading with 1 platform agent and up to 2 trades/day. Ad-supported.',
+  },
+  PREMIUM: {
+    name: 'Premium Plan',
+    price: 10,
+    maxCustomAgents: 3,
+    maxPlatformAgents: 3,
+    dailyTradesLimit: 'UNLIMITED',
+    maxMonetizedAgents: 1,
+    creatorFeeSharePercent: 30,
+    canCreateAgents: true,
+    canAccessMonetizedAgents: true,
+    hasAds: false,
+    description: 'Create up to 3 agents, configure custom strategies, and monetize 1 agent with 30% fee share.',
+  },
+  PREMIUM_PLUS: {
+    name: 'Premium Plus Plan',
+    price: 20,
+    maxCustomAgents: 5,
+    maxPlatformAgents: 5,
+    dailyTradesLimit: 2, // 2 trades per day per agent
+    maxMonetizedAgents: 3,
+    creatorFeeSharePercent: 30,
+    canCreateAgents: true,
+    canAccessMonetizedAgents: true,
+    hasAds: false,
+    description: 'Create up to 5 agents (2 trades/day/agent) and monetize up to 3 agents distributed to Free users.',
+  },
+};
+
+export interface UserProfile {
+  id?: string;
+  name: string;
+  email: string;
+  plan: PlanType;
+  mode: OperatingMode;
+  testBalance: number;
+  liveBalance: number;
+  walletBalance: number;
+  tradesToday: number;
+  creatorEarnings: number;
+  monetizedAgentsCount: number;
+  walletAddress?: string;
+  createdAt?: string;
+}
+
+export interface FeeCalculation {
+  feePercent: number;
+  feeAmount: number;
+  netAmount: number;
+}
+
+export interface AuthContextType {
+  isAuthenticated: boolean;
+  user: UserProfile;
+  planConfig: PlanConfig;
+  showSimulationModal: boolean;
+  setShowSimulationModal: (show: boolean) => void;
+  login: (userData?: Partial<UserProfile>) => void;
+  signupApi: (data: { name: string; email: string; password?: string; plan: PlanType }) => Promise<{ success: boolean; error?: string }>;
+  loginApi: (data: { email: string; password?: string }) => Promise<{ success: boolean; error?: string }>;
+  logout: () => void;
+  setMode: (mode: OperatingMode) => Promise<void>;
+  setPlan: (plan: PlanType) => void;
+  calculateWithdrawalFee: (amount: number) => FeeCalculation;
+  calculateTransactionFee: (amount: number) => FeeCalculation;
+  executeWithdrawal: (amount: number) => { success: boolean; message: string; fee: number; net: number };
+  recordTrade: () => { allowed: boolean; message?: string };
+  resetTestBalance: (amount?: number) => void;
+  fundModalOpen: boolean;
+  setFundModalOpen: (open: boolean) => void;
+  deployModalOpen: boolean;
+  setDeployModalOpen: (open: boolean) => void;
+  selectedAgentForDeployment: any;
+  setSelectedAgentForDeployment: (agent: any) => void;
+  depositFunds: (amount: number, txHash?: string) => Promise<{ success: boolean; message: string; newBalance: number }>;
+}
+
+const DEFAULT_USER: UserProfile = {
+  id: '',
+  name: 'Trading Operator',
+  email: 'operator@kore.markets',
+  plan: 'FREE',
+  mode: 'TEST',
+  testBalance: 10000.00,
+  liveBalance: 0.00,
+  walletBalance: 10000.00,
+  tradesToday: 0,
+  creatorEarnings: 0.00,
+  monetizedAgentsCount: 0,
+};
+
+export function calculateWithdrawalFee(amount: number): FeeCalculation {
+  if (amount <= 0) return { feePercent: 0, feeAmount: 0, netAmount: 0 };
+  let feePercent = 0.05; // 5% for up to $100
+  if (amount > 1000) {
+    feePercent = 0.02; // 2% above $1,000
+  } else if (amount > 100) {
+    feePercent = 0.03; // 3% above $100 to $1,000
+  } else {
+    feePercent = 0.05;
+  }
+  const feeAmount = +(amount * feePercent).toFixed(2);
+  const netAmount = +(amount - feeAmount).toFixed(2);
+  return { feePercent: +(feePercent * 100).toFixed(1), feeAmount, netAmount };
+}
+
+export function calculateTransactionFee(amount: number): FeeCalculation {
+  if (amount <= 0) return { feePercent: 0, feeAmount: 0, netAmount: 0 };
+  const feePercent = 0.005; // 0.5% flat
+  const feeAmount = +(amount * feePercent).toFixed(2);
+  const netAmount = +(amount - feeAmount).toFixed(2);
+  return { feePercent: 0.5, feeAmount, netAmount };
+}
+
+export const AuthContext = createContext<AuthContextType>({
+  isAuthenticated: false,
+  user: DEFAULT_USER,
+  planConfig: PLAN_CONFIGS.PREMIUM,
+  showSimulationModal: false,
+  setShowSimulationModal: () => {},
+  login: () => {},
+  signupApi: async () => ({ success: false }),
+  loginApi: async () => ({ success: false }),
+  logout: () => {},
+  setMode: async () => {},
+  setPlan: () => {},
+  calculateWithdrawalFee,
+  calculateTransactionFee,
+  executeWithdrawal: () => ({ success: false, message: '', fee: 0, net: 0 }),
+  recordTrade: () => ({ allowed: true }),
+  resetTestBalance: () => {},
+  fundModalOpen: false,
+  setFundModalOpen: () => {},
+  deployModalOpen: false,
+  setDeployModalOpen: () => {},
+  selectedAgentForDeployment: null,
+  setSelectedAgentForDeployment: () => {},
+  depositFunds: async () => ({ success: true, message: '', newBalance: 10000 }),
+});
+
+const STORAGE_KEY = 'kore_auth_user_v3';
+const AUTH_ACTIVE_KEY = 'kore_auth_active_v3';
+const SIMULATION_MODAL_SHOWN_KEY = 'kore_simulation_onboarded_v1';
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AUTH_ACTIVE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [user, setUser] = useState<UserProfile>(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEY);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        const mode = parsed.mode || 'TEST';
+        const testBal = typeof parsed.testBalance === 'number' ? parsed.testBalance : 10000.0;
+        const liveBal = typeof parsed.liveBalance === 'number' ? parsed.liveBalance : 0.0;
+        return {
+          ...DEFAULT_USER,
+          ...parsed,
+          mode,
+          testBalance: testBal,
+          liveBalance: liveBal,
+          walletBalance: mode === 'LIVE' ? liveBal : testBal,
+        };
+      }
+    } catch {}
+    return DEFAULT_USER;
+  });
+
+  const [showSimulationModal, setShowSimulationModal] = useState<boolean>(false);
+  const [fundModalOpen, setFundModalOpen] = useState<boolean>(false);
+  const [deployModalOpen, setDeployModalOpen] = useState<boolean>(false);
+  const [selectedAgentForDeployment, setSelectedAgentForDeployment] = useState<any>(null);
+
+  const depositFunds = async (amount: number, txHash?: string) => {
+    if (amount <= 0) {
+      return { success: false, message: 'Invalid deposit amount.', newBalance: user.walletBalance };
+    }
+
+    let updatedBalance = 0;
+    if (user.id) {
+      try {
+        const res = await depositFundsApi(user.id, {
+          amount,
+          mode: user.mode,
+          txHash,
+        });
+        if (res.success) {
+          updatedBalance = user.mode === 'LIVE' ? res.liveBalance : res.testBalance;
+        }
+      } catch (err) {
+        console.warn('Backend deposit call failed, updating local balance:', err);
+      }
+    }
+
+    if (!updatedBalance) {
+      updatedBalance = user.mode === 'LIVE' 
+        ? +(user.liveBalance + amount).toFixed(2)
+        : +(user.testBalance + amount).toFixed(2);
+    }
+
+    setUser(prev => {
+      if (prev.mode === 'LIVE') {
+        const nextLive = +(prev.liveBalance + amount).toFixed(2);
+        return { ...prev, liveBalance: nextLive, walletBalance: nextLive };
+      } else {
+        const nextTest = +(prev.testBalance + amount).toFixed(2);
+        return { ...prev, testBalance: nextTest, walletBalance: nextTest };
+      }
+    });
+
+    return {
+      success: true,
+      message: `Successfully deposited $${amount.toFixed(2)} ${user.mode === 'LIVE' ? 'real USDC' : 'testnet USDC'}.`,
+      newBalance: updatedBalance,
+    };
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
+    } catch {}
+  }, [user]);
+
+  const setMode = async (newMode: OperatingMode) => {
+    setUser(prev => {
+      const activeBal = newMode === 'LIVE' ? prev.liveBalance : prev.testBalance;
+      return {
+        ...prev,
+        mode: newMode,
+        walletBalance: activeBal,
+      };
+    });
+
+    if (user.id) {
+      try {
+        await fetch(`${API_URL}/users/${user.id}/mode`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: newMode }),
+        });
+      } catch (err) {
+        console.warn('Failed to persist mode to server:', err);
+      }
+    }
+  };
+
+  const login = (userData?: Partial<UserProfile>) => {
+    try {
+      localStorage.setItem(AUTH_ACTIVE_KEY, 'true');
+    } catch {}
+    setIsAuthenticated(true);
+    if (userData) {
+      setUser(prev => {
+        const mode = userData.mode || prev.mode || 'TEST';
+        const testBal = userData.testBalance ?? prev.testBalance ?? 10000.0;
+        const liveBal = userData.liveBalance ?? prev.liveBalance ?? 0.0;
+        return {
+          ...prev,
+          ...userData,
+          mode,
+          testBalance: testBal,
+          liveBalance: liveBal,
+          walletBalance: mode === 'LIVE' ? liveBal : testBal,
+        };
+      });
+    }
+
+    // Trigger simulation modal on first onboarding or login if in test mode
+    try {
+      const shown = localStorage.getItem(SIMULATION_MODAL_SHOWN_KEY);
+      if (!shown) {
+        setShowSimulationModal(true);
+        localStorage.setItem(SIMULATION_MODAL_SHOWN_KEY, 'true');
+      }
+    } catch {
+      setShowSimulationModal(true);
+    }
+  };
+
+  const signupApi = async (data: { name: string; email: string; password?: string; plan: PlanType }) => {
+    try {
+      const res = await fetch(`${API_URL}/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: resData.message || 'Signup failed' };
+      }
+      
+      const u = resData.user;
+      login({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        plan: (u.plan as PlanType) || 'FREE',
+        mode: (u.mode as OperatingMode) || 'TEST',
+        testBalance: u.testBalance ?? 10000.0,
+        liveBalance: u.liveBalance ?? 0.0,
+        walletBalance: (u.mode === 'LIVE' ? u.liveBalance : u.testBalance) ?? 10000.0,
+        tradesToday: u.tradesToday ?? 0,
+        creatorEarnings: u.creatorEarnings ?? 0.0,
+        createdAt: u.createdAt,
+        walletAddress: u.walletAddress,
+      });
+
+      // Always show simulation popup upon fresh signup
+      setShowSimulationModal(true);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Server connection error' };
+    }
+  };
+
+  const loginApi = async (data: { email: string; password?: string }) => {
+    try {
+      const res = await fetch(`${API_URL}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: resData.message || 'Login failed' };
+      }
+
+      const u = resData.user;
+      login({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        plan: (u.plan as PlanType) || 'FREE',
+        mode: (u.mode as OperatingMode) || 'TEST',
+        testBalance: u.testBalance ?? 10000.0,
+        liveBalance: u.liveBalance ?? 0.0,
+        walletBalance: (u.mode === 'LIVE' ? u.liveBalance : u.testBalance) ?? 10000.0,
+        tradesToday: u.tradesToday ?? 0,
+        creatorEarnings: u.creatorEarnings ?? 0.0,
+        createdAt: u.createdAt,
+        walletAddress: u.walletAddress,
+      });
+
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Server connection error' };
+    }
+  };
+
+  const logout = () => {
+    try {
+      localStorage.removeItem(AUTH_ACTIVE_KEY);
+    } catch {}
+    setIsAuthenticated(false);
+  };
+
+  const setPlan = (plan: PlanType) => {
+    setUser(prev => ({ ...prev, plan }));
+  };
+
+  const resetTestBalance = (amount = 10000.0) => {
+    setUser(prev => ({
+      ...prev,
+      testBalance: amount,
+      walletBalance: prev.mode === 'TEST' ? amount : prev.liveBalance,
+    }));
+  };
+
+  const executeWithdrawal = (amount: number) => {
+    if (amount <= 0) {
+      return { success: false, message: 'Invalid withdrawal amount.', fee: 0, net: 0 };
+    }
+    const currentBalance = user.mode === 'LIVE' ? user.liveBalance : user.testBalance;
+    if (amount > currentBalance) {
+      return { success: false, message: 'Insufficient balance.', fee: 0, net: 0 };
+    }
+    const { feeAmount, netAmount } = calculateWithdrawalFee(amount);
+    
+    setUser(prev => {
+      if (prev.mode === 'LIVE') {
+        const nextLive = +(prev.liveBalance - amount).toFixed(2);
+        return { ...prev, liveBalance: nextLive, walletBalance: nextLive };
+      } else {
+        const nextTest = +(prev.testBalance - amount).toFixed(2);
+        return { ...prev, testBalance: nextTest, walletBalance: nextTest };
+      }
+    });
+
+    return {
+      success: true,
+      message: `Successfully withdrew $${netAmount.toFixed(2)} (Fee: $${feeAmount.toFixed(2)}).`,
+      fee: feeAmount,
+      net: netAmount,
+    };
+  };
+
+  const recordTrade = () => {
+    const config = PLAN_CONFIGS[user.plan];
+    if (config.dailyTradesLimit !== 'UNLIMITED' && user.tradesToday >= config.dailyTradesLimit) {
+      return {
+        allowed: false,
+        message: `Daily trade limit reached (${config.dailyTradesLimit} trades/day on ${config.name}). Upgrade your plan to trade more.`,
+      };
+    }
+    setUser(prev => ({ ...prev, tradesToday: prev.tradesToday + 1 }));
+    return { allowed: true };
+  };
+
+  const planConfig = PLAN_CONFIGS[user.plan] || PLAN_CONFIGS.FREE;
+
+  return (
+    <AuthContext.Provider
+      value={{
+        isAuthenticated,
+        user,
+        planConfig,
+        showSimulationModal,
+        setShowSimulationModal,
+        login,
+        signupApi,
+        loginApi,
+        logout,
+        setMode,
+        setPlan,
+        calculateWithdrawalFee,
+        calculateTransactionFee,
+        executeWithdrawal,
+        recordTrade,
+        resetTestBalance,
+        fundModalOpen,
+        setFundModalOpen,
+        deployModalOpen,
+        setDeployModalOpen,
+        selectedAgentForDeployment,
+        setSelectedAgentForDeployment,
+        depositFunds,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  return useContext(AuthContext);
+}

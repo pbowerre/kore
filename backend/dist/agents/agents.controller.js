@@ -15,17 +15,16 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.AgentsController = void 0;
 const common_1 = require("@nestjs/common");
 const agents_service_1 = require("./agents.service");
-const create_agent_dto_1 = require("./dto/create-agent.dto");
 let AgentsController = class AgentsController {
     constructor(agentsService) {
         this.agentsService = agentsService;
     }
-    create(createAgentDto) {
-        const mockUserId = '60d5ecb8b392d7001f3e3a45';
-        return this.agentsService.create(createAgentDto, mockUserId);
+    create(body) {
+        const userId = body.ownerId || body.userId;
+        return this.agentsService.create(body, userId);
     }
-    findAll() {
-        return this.agentsService.findAll();
+    findAll(role) {
+        return this.agentsService.findAll(role);
     }
     getGlobalReasoningFeed() {
         return this.agentsService.getGlobalReasoningFeed();
@@ -35,6 +34,9 @@ let AgentsController = class AgentsController {
     }
     getReasoningFeed(id) {
         return this.agentsService.getReasoningFeed(id);
+    }
+    resume(id) {
+        return this.agentsService.updateStatus(id, 'ACTIVE');
     }
     pause(id) {
         return this.agentsService.updateStatus(id, 'PAUSED');
@@ -48,13 +50,14 @@ __decorate([
     (0, common_1.Post)(),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [create_agent_dto_1.CreateAgentDto]),
+    __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", void 0)
 ], AgentsController.prototype, "create", null);
 __decorate([
     (0, common_1.Get)(),
+    __param(0, (0, common_1.Query)('role')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", []),
+    __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", void 0)
 ], AgentsController.prototype, "findAll", null);
 __decorate([
@@ -77,6 +80,13 @@ __decorate([
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", void 0)
 ], AgentsController.prototype, "getReasoningFeed", null);
+__decorate([
+    (0, common_1.Post)(':id/resume'),
+    __param(0, (0, common_1.Param)('id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", void 0)
+], AgentsController.prototype, "resume", null);
 __decorate([
     (0, common_1.Post)(':id/pause'),
     __param(0, (0, common_1.Param)('id')),

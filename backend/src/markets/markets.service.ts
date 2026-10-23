@@ -1,20 +1,26 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class MarketsService {
+  private readonly logger = new Logger(MarketsService.name);
+
   constructor(private prisma: PrismaService) {}
 
   async findAll() {
+    const count = await this.prisma.market.count();
+    if (count === 0) {
+      await this.syncLivePolymarketMarkets();
+    }
     return this.prisma.market.findMany({
-      orderBy: { liquidity: 'desc' }
+      orderBy: { volume: 'desc' },
     });
   }
 
   async findOne(id: string) {
     const market = await this.prisma.market.findUnique({
       where: { id },
-      include: { snapshots: { take: 10, orderBy: { timestamp: 'desc' } } }
+      include: { snapshots: { take: 10, orderBy: { timestamp: 'desc' } } },
     });
     
     if (!market) {
@@ -24,49 +30,91 @@ export class MarketsService {
     return market;
   }
 
-  // Development / Mock Data Utility
-  async seedMockMarkets() {
-    const count = await this.prisma.market.count();
-    if (count > 0) return { message: 'Markets already seeded' };
+  // Live Prediction Market Ingestion from Polymarket Gamma API (100% Free Public API)
+  async syncLivePolymarketMarkets() {
+    try {
+      this.logger.log('Fetching live prediction markets from Polymarket Gamma API...');
+      const response = await fetch('https://gamma-api.polymarket.com/markets?limit=15&active=true&closed=false');
+      if (!response.ok) {
+        throw new Error(`Polymarket API returned status ${response.status}`);
+      }
+      const data = await response.json();
+      if (!Array.isArray(data) || data.length === 0) {
+        return { count: 0, message: 'No active markets returned by Polymarket' };
+      }
 
-    await this.prisma.market.createMany({
-      data: [
-        {
-          title: 'BTC above $100k by December?',
-          description: 'Will Bitcoin cross $100,000 USD before Dec 31st?',
-          category: 'Crypto',
-          status: 'ACTIVE',
-          yesPrice: 0.54,
-          noPrice: 0.46,
-          volume: 2500000,
-          liquidity: 500000,
-          source: 'MockProvider'
-        },
-        {
-          title: 'ETH ETF Approval?',
-          description: 'Will a Spot ETH ETF be fully approved next month?',
-          category: 'Crypto',
-          status: 'ACTIVE',
-          yesPrice: 0.61,
-          noPrice: 0.39,
-          volume: 1200000,
-          liquidity: 300000,
-          source: 'MockProvider'
-        },
-        {
-          title: 'Federal Reserve rate cut in September?',
-          description: 'Will the Fed cut interest rates by at least 25 bps?',
-          category: 'Finance',
-          status: 'ACTIVE',
-          yesPrice: 0.85,
-          noPrice: 0.15,
-          volume: 8500000,
-          liquidity: 1500000,
-          source: 'MockProvider'
+      let count = 0;
+      for (const item of data) {
+        if (!item.question) continue;
+
+        let yesPrice = 0.5;
+        let noPrice = 0.5;
+        try {
+          if (typeof item.outcomePrices === 'string') {
+            const parsed = JSON.parse(item.outcomePrices);
+            yesPrice = parseFloat(parsed[0]) || 0.5;
+            noPrice = parseFloat(parsed[1]) || +(1 - yesPrice).toFixed(4);
+          } else if (Array.isArray(item.outcomePrices)) {
+            yesPrice = parseFloat(item.outcomePrices[0]) || 0.5;
+            noPrice = parseFloat(item.outcomePrices[1]) || +(1 - yesPrice).toFixed(4);
+          }
+        } catch {
+          yesPrice = 0.5;
+          noPrice = 0.5;
         }
-      ]
-    });
 
-    return { message: 'Mock markets seeded' };
+        const category = item.events?.[0]?.category || item.groupItemTitle || 'Macro';
+        const volume = parseFloat(item.volume) || parseFloat(item.volumeNum) || 0;
+        const liquidity = parseFloat(item.liquidity) || parseFloat(item.liquidityNum) || 0;
+        const title = item.question;
+        const description = item.description || item.question;
+        const endDate = item.endDate ? new Date(item.endDate) : undefined;
+
+        const existing = await this.prisma.market.findFirst({
+          where: { title },
+        });
+
+        if (existing) {
+          await this.prisma.market.update({
+            where: { id: existing.id },
+            data: {
+              yesPrice,
+              noPrice,
+              volume,
+              liquidity,
+              status: item.active ? 'ACTIVE' : 'RESOLVED',
+              source: 'Polymarket Live',
+            },
+          });
+        } else {
+          await this.prisma.market.create({
+            data: {
+              title,
+              description,
+              category,
+              status: 'ACTIVE',
+              yesPrice,
+              noPrice,
+              volume,
+              liquidity,
+              endDate,
+              source: 'Polymarket Live',
+            },
+          });
+        }
+        count++;
+      }
+
+      this.logger.log(`Successfully synced ${count} live markets from Polymarket.`);
+      return { count, message: `Synced ${count} live markets from Polymarket Gamma API` };
+    } catch (err: any) {
+      this.logger.error(`Polymarket sync error: ${err.message}`);
+      return { count: 0, error: err.message };
+    }
+  }
+
+  // Alias for backward compatibility
+  async seedMockMarkets() {
+    return this.syncLivePolymarketMarkets();
   }
 }

@@ -1,6 +1,7 @@
 import { PrismaService } from '../prisma/prisma.service';
 export declare class MarketsService {
     private prisma;
+    private readonly logger;
     constructor(prisma: PrismaService);
     findAll(): Promise<{
         description: string | null;
@@ -42,7 +43,22 @@ export declare class MarketsService {
         endDate: Date | null;
         source: string;
     }>;
-    seedMockMarkets(): Promise<{
+    syncLivePolymarketMarkets(): Promise<{
+        count: number;
         message: string;
+        error?: undefined;
+    } | {
+        count: number;
+        error: any;
+        message?: undefined;
+    }>;
+    seedMockMarkets(): Promise<{
+        count: number;
+        message: string;
+        error?: undefined;
+    } | {
+        count: number;
+        error: any;
+        message?: undefined;
     }>;
 }

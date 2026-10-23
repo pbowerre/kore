@@ -19,21 +19,72 @@ let AgentEngineController = class AgentEngineController {
     constructor(agentEngineService) {
         this.agentEngineService = agentEngineService;
     }
-    async simulate(id) {
-        await this.agentEngineService.runAgentCycle(id);
-        return { message: 'Agent simulation cycle completed successfully.' };
+    async simulate(id, userId) {
+        await this.agentEngineService.runAgentCycle(id, userId);
+        return { success: true, message: 'Agent simulation cycle completed successfully.' };
+    }
+    async deploy(id, body) {
+        return this.agentEngineService.deployAgent(id, body);
+    }
+    async runAllCycles() {
+        await this.agentEngineService.runAllActiveCycles();
+        return { success: true, message: 'Multi-agent scan and execution cycle completed.' };
+    }
+    async getSystemSummary() {
+        return this.agentEngineService.getPlatformSummary();
+    }
+    async getPositions(userId) {
+        return this.agentEngineService.getPositions(userId);
+    }
+    async getTrades(userId) {
+        return this.agentEngineService.getTrades(userId);
     }
 };
 exports.AgentEngineController = AgentEngineController;
 __decorate([
-    (0, common_1.Post)(':id/simulate'),
+    (0, common_1.Post)('agents/:id/simulate'),
     __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Query)('userId')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:returntype", Promise)
+], AgentEngineController.prototype, "simulate", null);
+__decorate([
+    (0, common_1.Post)('agents/:id/deploy'),
+    __param(0, (0, common_1.Param)('id')),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], AgentEngineController.prototype, "deploy", null);
+__decorate([
+    (0, common_1.Post)('agents/run-cycle'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", Promise)
+], AgentEngineController.prototype, "runAllCycles", null);
+__decorate([
+    (0, common_1.Get)('system/summary'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", Promise)
+], AgentEngineController.prototype, "getSystemSummary", null);
+__decorate([
+    (0, common_1.Get)('portfolio/positions'),
+    __param(0, (0, common_1.Query)('userId')),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", Promise)
-], AgentEngineController.prototype, "simulate", null);
+], AgentEngineController.prototype, "getPositions", null);
+__decorate([
+    (0, common_1.Get)('portfolio/trades'),
+    __param(0, (0, common_1.Query)('userId')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], AgentEngineController.prototype, "getTrades", null);
 exports.AgentEngineController = AgentEngineController = __decorate([
-    (0, common_1.Controller)('agents'),
+    (0, common_1.Controller)(),
     __metadata("design:paramtypes", [agent_engine_service_1.AgentEngineService])
 ], AgentEngineController);
 //# sourceMappingURL=agent-engine.controller.js.map

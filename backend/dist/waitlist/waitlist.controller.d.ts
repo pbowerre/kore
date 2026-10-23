@@ -20,12 +20,12 @@ export declare class WaitlistController {
     admin(secret: string): Promise<{
         total: number;
         entries: {
-            name: string;
             id: string;
-            createdAt: Date;
+            name: string;
             email: string;
             referralCode: string;
             referredBy: string | null;
+            createdAt: Date;
         }[];
     }>;
 }

@@ -2,7 +2,7 @@ import { Injectable, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'crypto';
 
-const BASE_COUNT = 500; // Seed offset so we always show 500+ users
+const BASE_COUNT = 500; // Base offset + authentic signups (e.g. 500 + 34 = 534+)
 
 @Injectable()
 export class WaitlistService {

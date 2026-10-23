@@ -21,7 +21,7 @@ npx prisma db push
 npm run start:dev
 ```
 
-The API will be running at http://localhost:3000
+The API will be running at http://localhost:3500
 
 ### 3. Setup Frontend
 ```bash
@@ -74,8 +74,8 @@ The AI **never** directly executes a trade. All proposals are validated by the d
 
 Seed mock markets (in browser):
 - Go to `/markets` → click "Seed Mock Markets"
-- Or `POST http://localhost:3000/markets/seed`
+- Or `POST http://localhost:3500/markets/seed`
 
 Trigger agent simulation cycle:
-- `POST http://localhost:3000/agents/:id/simulate`
+- `POST http://localhost:3500/agents/:id/simulate`
 - Or click the ▶ button on the Dashboard

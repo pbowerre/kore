@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Sparkles, ArrowRight, Check, AlertTriangle, Loader2, ShieldCheck } from 'lucide-react';
 import { createAgent } from '../../api';
+import { useAuth } from '../../context/AuthContext';
 
 const STEPS = ['Describe', 'Strategy', 'Risk', 'Simulation', 'Review'];
 
@@ -30,10 +31,12 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 export function CreateAgent() {
+  const { planConfig, setPlan } = useAuth();
   const [step, setStep] = useState(0);
   const [prompt, setPrompt] = useState('');
   const [generating, setGenerating] = useState(false);
   const [form, setForm] = useState(defaultForm);
+  const [monetize, setMonetize] = useState(false);
   const navigate = useNavigate();
   const qc = useQueryClient();
 
@@ -46,6 +49,48 @@ export function CreateAgent() {
   });
 
   const set = (k: string, v: any) => setForm(f => ({ ...f, [k]: v }));
+
+  // Free Tier Gating
+  if (!planConfig.canCreateAgents) {
+    return (
+      <div style={{ maxWidth: 600, margin: '60px auto', textAlign: 'center' }}>
+        <div className="panel" style={{ padding: 40 }}>
+          <div style={{ width: 56, height: 56, borderRadius: 14, background: 'rgba(230,170,87,0.1)', border: '1px solid rgba(230,170,87,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px', color: 'var(--accent)' }}>
+            <Sparkles size={28} />
+          </div>
+          <div className="eyebrow mono" style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+            FREE TIER LIMITATION
+          </div>
+          <h2 style={{ fontSize: 24, fontWeight: 800, margin: '0 0 12px' }}>Custom Agents Require Premium</h2>
+          <p style={{ fontSize: 14, color: 'var(--muted-foreground)', lineHeight: 1.6, marginBottom: 28 }}>
+            Users on the <strong>Free Plan</strong> can access only one platform-provided agent and community monetized agents (up to 2 trades/day). 
+            Upgrade to <strong>Premium ($10/mo)</strong> or <strong>Premium Plus ($20/mo)</strong> to create custom autonomous prediction strategies and monetize your agents.
+          </p>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 24 }}>
+            <button 
+              onClick={() => setPlan('PREMIUM')}
+              className="button button-solid"
+              style={{ justifyContent: 'center', padding: '12px 16px' }}
+            >
+              Upgrade to Premium ($10/mo)
+            </button>
+            <button 
+              onClick={() => setPlan('PREMIUM_PLUS')}
+              className="button button-outline"
+              style={{ justifyContent: 'center', padding: '12px 16px', borderColor: 'var(--accent)', color: 'var(--accent)' }}
+            >
+              Upgrade to Plus ($20/mo)
+            </button>
+          </div>
+
+          <button onClick={() => navigate('/dashboard')} className="button button-ghost" style={{ width: '100%', justifyContent: 'center' }}>
+            ← Return to Dashboard
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const handleGenerate = () => {
     if (!prompt.trim()) return;
@@ -261,6 +306,29 @@ export function CreateAgent() {
                     </div>
                   ))}
                 </div>
+
+                {/* Creator Monetization Toggle */}
+                {planConfig.maxMonetizedAgents > 0 && (
+                  <div style={{ marginTop: 14, padding: '14px 16px', background: 'rgba(230,170,87,0.06)', border: '1px solid rgba(230,170,87,0.2)', borderRadius: 'var(--radius)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--accent)' }}>Monetize this Strategy</div>
+                      <div style={{ fontSize: 11, color: 'var(--muted-foreground)', marginTop: 2 }}>
+                        Make this agent available to Free and community subscribers. You will earn <strong>30% of platform fees</strong> generated from its usage. (Max allowed on your plan: {planConfig.maxMonetizedAgents})
+                      </div>
+                    </div>
+                    <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', gap: 6, flexShrink: 0 }}>
+                      <input 
+                        type="checkbox" 
+                        checked={monetize} 
+                        onChange={e => setMonetize(e.target.checked)}
+                        style={{ width: 18, height: 18, cursor: 'pointer', accentColor: 'var(--accent)' }}
+                      />
+                      <span className="mono" style={{ fontSize: 11, color: monetize ? 'var(--accent)' : 'var(--muted-foreground)' }}>
+                        {monetize ? 'MONETIZED' : 'PRIVATE'}
+                      </span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 12, borderTop: '1px solid var(--border)' }}>

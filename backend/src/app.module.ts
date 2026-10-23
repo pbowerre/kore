@@ -7,6 +7,7 @@ import { MarketsModule } from './markets/markets.module';
 import { RiskModule } from './risk/risk.module';
 import { AgentEngineModule } from './agent-engine/agent-engine.module';
 import { WaitlistModule } from './waitlist/waitlist.module';
+import { AuthModule } from './auth/auth.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { WaitlistModule } from './waitlist/waitlist.module';
     RiskModule, 
     AgentEngineModule,
     WaitlistModule,
+    AuthModule,
   ],
   controllers: [AppController],
   providers: [AppService],

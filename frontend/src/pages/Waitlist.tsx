@@ -1,9 +1,75 @@
-// Waitlist page — connected to real API
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Command, CheckCircle, ShieldCheck, Users, Activity } from 'lucide-react';
 import koreLogo from '../assets/kore-logo.jpg';
 import { API_URL } from '../api';
+
+function getInitialWaitlistTarget(): number {
+  try {
+    const saved = localStorage.getItem('kore_waitlist_count');
+    if (saved) {
+      const parsed = parseInt(saved, 10);
+      if (!isNaN(parsed) && parsed > 0) return parsed;
+    }
+  } catch {}
+  return 500;
+}
+
+function useFastCountUp(target: number, duration: number = 850, startFrom: number = 1) {
+  const [displayVal, setDisplayVal] = useState<number>(startFrom);
+  const currentValRef = useRef<number>(startFrom);
+  const targetRef = useRef<number>(target);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    targetRef.current = target;
+    const fromVal = currentValRef.current;
+    const toVal = target;
+
+    if (fromVal === toVal) return;
+
+    if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      currentValRef.current = toVal;
+      setDisplayVal(toVal);
+      return;
+    }
+
+    const distance = Math.abs(toVal - fromVal);
+    const adjustedDuration = fromVal === startFrom
+      ? duration
+      : Math.min(duration, Math.max(200, (distance / Math.max(toVal, 1)) * duration * 2));
+
+    const startTime = performance.now();
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const progress = Math.min(elapsed / adjustedDuration, 1);
+
+      // Quartic ease-out: rapid initial surge, silky landing on final number
+      const ease = 1 - Math.pow(1 - progress, 4);
+      const next = Math.round(fromVal + (toVal - fromVal) * ease);
+
+      currentValRef.current = next;
+      setDisplayVal(next);
+
+      if (progress < 1) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        currentValRef.current = toVal;
+        setDisplayVal(toVal);
+      }
+    };
+
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    };
+  }, [target, duration, startFrom]);
+
+  return displayVal;
+}
 
 export function Waitlist() {
   const [email, setEmail] = useState('');
@@ -12,14 +78,26 @@ export function Waitlist() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<{ position: number; totalCount: number; referralCode: string; email: string } | null>(null);
-  const [liveCount, setLiveCount] = useState<number>(500);
+  const [targetCount, setTargetCount] = useState<number>(getInitialWaitlistTarget);
 
-  // Fetch live count on mount
+  // Fast animated counter rolling up from 1 to the live number
+  const liveCount = useFastCountUp(targetCount, 850, 1);
+
+  // Fetch live count on mount and sync
   useEffect(() => {
+    let isMounted = true;
     fetch(`${API_URL}/waitlist/count`)
       .then(r => r.json())
-      .then(d => { if (d.count) setLiveCount(d.count); })
+      .then(d => {
+        if (isMounted && typeof d.count === 'number') {
+          setTargetCount(d.count);
+          try {
+            localStorage.setItem('kore_waitlist_count', String(d.count));
+          } catch {}
+        }
+      })
       .catch(() => {}); // silent fallback
+    return () => { isMounted = false; };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -37,7 +115,12 @@ export function Waitlist() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || 'Something went wrong.');
       setResult(data);
-      setLiveCount(data.totalCount);
+      if (typeof data.totalCount === 'number') {
+        setTargetCount(data.totalCount);
+        try {
+          localStorage.setItem('kore_waitlist_count', String(data.totalCount));
+        } catch {}
+      }
       setSubmitted(true);
     } catch (err: any) {
       setError(err.message || 'Could not join the waitlist. Please try again.');
@@ -114,7 +197,7 @@ export function Waitlist() {
                 ].map((t, i) => (
                   <div key={i} style={{ textAlign: 'center', padding: '14px 10px', border: '1px solid var(--border)', borderRadius: 'var(--radius)', background: 'rgba(255,255,255,0.02)' }}>
                     <div style={{ color: 'var(--primary)', display: 'flex', justifyContent: 'center', marginBottom: 8 }}>{t.icon}</div>
-                    <div style={{ fontWeight: 800, fontSize: 14 }}>{t.label}</div>
+                    <div style={{ fontWeight: 800, fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>{t.label}</div>
                     <div style={{ fontSize: 11, color: 'var(--muted-foreground)', fontFamily: 'var(--app-font-mono)' }}>{t.sub}</div>
                   </div>
                 ))}

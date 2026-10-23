@@ -17,43 +17,54 @@ let AgentsService = class AgentsService {
         this.prisma = prisma;
     }
     async create(createAgentDto, userId) {
-        const { name, slug, description, marketCategories, minProbabilityEdge, minConfidence, liquidityPreference, maxPositionSize, maxDailyLoss, maxDrawdown, maxOpenPositions } = createAgentDto;
+        const { name, slug, description, role = 'TRADING', specialty = 'ARBITRAGE', marketCategories = ['Crypto'], minProbabilityEdge = 15, minConfidence = 70, liquidityPreference = 'High', maxPositionSize = 100, maxDailyLoss = 200, maxDrawdown = 15, maxOpenPositions = 5, } = createAgentDto;
+        const safeSlug = slug || (name ? name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : `agent-${Date.now()}`);
         return this.prisma.agent.create({
             data: {
                 name,
-                slug,
+                slug: safeSlug,
                 description: description || '',
-                ownerId: userId,
-                status: 'DRAFT',
+                ownerId: userId || undefined,
+                role,
+                specialty,
+                status: 'ACTIVE',
+                isSystemAgent: false,
+                winRate: 65.0,
                 strategy: {
                     create: {
-                        marketCategories,
-                        minProbabilityEdge,
-                        minConfidence,
-                        liquidityPreference,
-                    }
+                        marketCategories: Array.isArray(marketCategories) ? marketCategories : [marketCategories],
+                        minProbabilityEdge: Number(minProbabilityEdge) || 12,
+                        minConfidence: Number(minConfidence) || 75,
+                        liquidityPreference: String(liquidityPreference) || 'High',
+                    },
                 },
                 riskConfig: {
                     create: {
-                        maxPositionSize,
-                        maxDailyLoss,
-                        maxDrawdown,
-                        maxOpenPositions,
-                    }
-                }
+                        maxPositionSize: Number(maxPositionSize) || 100,
+                        maxDailyLoss: Number(maxDailyLoss) || 200,
+                        maxDrawdown: Number(maxDrawdown) || 15,
+                        maxOpenPositions: Number(maxOpenPositions) || 5,
+                    },
+                },
             },
             include: {
                 strategy: true,
                 riskConfig: true,
-            }
+            },
         });
     }
-    async findAll() {
+    async findAll(role) {
+        const where = {};
+        if (role && role !== 'ALL') {
+            where.role = role;
+        }
         return this.prisma.agent.findMany({
+            where,
             include: {
                 strategy: true,
                 riskConfig: true,
             },
+            orderBy: { createdAt: 'asc' },
         });
     }
     async findOne(id) {
@@ -81,8 +92,8 @@ let AgentsService = class AgentsService {
             orderBy: { createdAt: 'desc' },
             take: 50,
             include: {
-                agent: { select: { name: true, slug: true } },
-            }
+                agent: { select: { name: true, slug: true, role: true, specialty: true } },
+            },
         });
     }
     async getGlobalReasoningFeed() {
@@ -90,8 +101,8 @@ let AgentsService = class AgentsService {
             orderBy: { createdAt: 'desc' },
             take: 100,
             include: {
-                agent: { select: { name: true, slug: true } },
-            }
+                agent: { select: { name: true, slug: true, role: true, specialty: true } },
+            },
         });
     }
 };

@@ -18,7 +18,13 @@ export declare class MarketsController {
         source: string;
     }[]>;
     seed(): Promise<{
+        count: number;
         message: string;
+        error?: undefined;
+    } | {
+        count: number;
+        error: any;
+        message?: undefined;
     }>;
     findOne(id: string): Promise<{
         snapshots: {

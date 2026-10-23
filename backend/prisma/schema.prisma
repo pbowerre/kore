@@ -8,11 +8,18 @@ datasource db {
 }
 
 model User {
-  id        String   @id @default(auto()) @map("_id") @db.ObjectId
-  email     String   @unique
-  name      String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  email           String   @unique
+  name            String
+  password        String?
+  plan            String   @default("FREE")
+  mode            String   @default("TEST")
+  testBalance     Float    @default(10000.0)
+  liveBalance     Float    @default(0.0)
+  tradesToday     Int      @default(0)
+  creatorEarnings Float    @default(0.0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
   
   wallets   Wallet[]
   agents    Agent[]
@@ -34,8 +41,14 @@ model Agent {
   name              String
   slug              String   @unique
   description       String
-  ownerId           String   @db.ObjectId
-  status            AgentStatus @default(DRAFT)
+  ownerId           String?  @db.ObjectId
+  role              String   @default("TRADING") // TRADING, SYSTEM_ANALYST, RISK_GUARDIAN
+  specialty         String   @default("ARBITRAGE") // ARBITRAGE, MOMENTUM, SENTIMENT, MARKET_INTELLIGENCE, RISK_GUARDIAN
+  isSystemAgent     Boolean  @default(false)
+  winRate           Float    @default(68.5)
+  totalTrades       Int      @default(0)
+  totalProfit       Float    @default(0.0)
+  status            AgentStatus @default(ACTIVE)
   executionMode     ExecutionMode @default(PAPER)
   
   strategy          AgentStrategy?
@@ -44,7 +57,7 @@ model Agent {
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
-  owner             User     @relation(fields: [ownerId], references: [id])
+  owner             User?    @relation(fields: [ownerId], references: [id])
   positions         Position[]
   trades            Trade[]
   reasoningEvents   ReasoningEvent[]
@@ -154,9 +167,11 @@ model Trade {
   id                String   @id @default(auto()) @map("_id") @db.ObjectId
   agentId           String   @db.ObjectId
   marketId          String   @db.ObjectId
-  action            String
+  userId            String?  @db.ObjectId
+  action            String   // BUY_YES, BUY_NO, SELL_YES, SELL_NO
   size              Float
   price             Float
+  pnl               Float?   @default(0.0)
   status            String   // EXECUTED, FAILED
   executionMode     ExecutionMode
   
@@ -169,12 +184,14 @@ model Position {
   id                String   @id @default(auto()) @map("_id") @db.ObjectId
   agentId           String   @db.ObjectId
   marketId          String   @db.ObjectId
+  userId            String?  @db.ObjectId
+  outcome           String   @default("YES") // YES or NO
   size              Float
   averageEntryPrice Float
   currentPrice      Float
-  unrealizedPnL     Float
-  realizedPnL       Float
-  status            String   // OPEN, CLOSED
+  unrealizedPnL     Float    @default(0.0)
+  realizedPnL       Float    @default(0.0)
+  status            String   @default("OPEN") // OPEN, CLOSED
   
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
