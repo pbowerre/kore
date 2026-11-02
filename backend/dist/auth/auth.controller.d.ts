@@ -63,7 +63,7 @@ export declare class AuthController {
         txHash?: string;
     }): Promise<{
         success: boolean;
-        mode: "TEST" | "LIVE";
+        mode: "LIVE" | "TEST";
         amount: number;
         txHash: string;
         testBalance: number;
@@ -73,134 +73,154 @@ export declare class AuthController {
     getAllUsers(secret: string): Promise<{
         total: number;
         users: ({
-            wallets: {
-                id: string;
-                createdAt: Date;
-                updatedAt: Date;
-                address: string;
-                balance: number;
-                userId: string;
-            }[];
             agents: {
-                id: string;
                 name: string;
-                createdAt: Date;
-                updatedAt: Date;
                 slug: string;
                 description: string;
-                ownerId: string | null;
                 role: string;
                 specialty: string;
+                id: string;
                 isSystemAgent: boolean;
                 winRate: number;
                 totalTrades: number;
                 totalProfit: number;
+                totalProfitMinor: number | null;
                 status: import(".prisma/client").$Enums.AgentStatus;
                 executionMode: import(".prisma/client").$Enums.ExecutionMode;
+                createdAt: Date;
+                updatedAt: Date;
+                ownerId: string | null;
+            }[];
+            wallets: {
+                id: string;
+                createdAt: Date;
+                updatedAt: Date;
+                userId: string;
+                address: string;
+                balance: number;
+                balanceMinor: number | null;
             }[];
         } & {
-            id: string;
-            email: string;
             name: string;
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
+            email: string;
             password: string | null;
             plan: string;
             mode: string;
             testBalance: number;
+            testBalanceMinor: number | null;
             liveBalance: number;
+            liveBalanceMinor: number | null;
             tradesToday: number;
             creatorEarnings: number;
-            createdAt: Date;
-            updatedAt: Date;
+            creatorEarningsMinor: number | null;
         })[];
     }>;
     getUserDetails(id: string, secret: string): Promise<{
-        wallets: {
-            id: string;
-            createdAt: Date;
-            updatedAt: Date;
-            address: string;
-            balance: number;
-            userId: string;
-        }[];
         agents: ({
             strategy: {
-                id: string;
-                createdAt: Date;
-                updatedAt: Date;
-                agentId: string;
                 marketCategories: string[];
                 minProbabilityEdge: number;
                 minConfidence: number;
                 liquidityPreference: string;
-            } | null;
-            riskConfig: {
                 id: string;
                 createdAt: Date;
                 updatedAt: Date;
                 agentId: string;
+            } | null;
+            riskConfig: {
                 maxPositionSize: number;
                 maxDailyLoss: number;
                 maxDrawdown: number;
                 maxOpenPositions: number;
-            } | null;
-            positions: {
                 id: string;
                 createdAt: Date;
                 updatedAt: Date;
-                userId: string | null;
+                maxPositionSizeMinor: number | null;
+                maxDailyLossMinor: number | null;
+                agentId: string;
+            } | null;
+            positions: {
+                id: string;
                 status: string;
+                createdAt: Date;
+                updatedAt: Date;
                 agentId: string;
                 marketId: string;
-                outcome: string;
+                userId: string | null;
                 size: number;
+                sizeMinor: number | null;
+                outcome: string;
                 averageEntryPrice: number;
+                averageEntryPriceMinor: number | null;
                 currentPrice: number;
+                currentPriceMinor: number | null;
                 unrealizedPnL: number;
+                unrealizedPnLMinor: number | null;
                 realizedPnL: number;
+                realizedPnLMinor: number | null;
             }[];
             trades: {
                 id: string;
-                createdAt: Date;
-                userId: string | null;
                 status: string;
                 executionMode: import(".prisma/client").$Enums.ExecutionMode;
+                createdAt: Date;
                 agentId: string;
                 marketId: string;
-                size: number;
                 action: string;
+                userId: string | null;
+                size: number;
+                sizeMinor: number | null;
                 price: number;
+                priceMinor: number | null;
                 pnl: number | null;
+                pnlMinor: number | null;
             }[];
         } & {
-            id: string;
             name: string;
-            createdAt: Date;
-            updatedAt: Date;
             slug: string;
             description: string;
-            ownerId: string | null;
             role: string;
             specialty: string;
+            id: string;
             isSystemAgent: boolean;
             winRate: number;
             totalTrades: number;
             totalProfit: number;
+            totalProfitMinor: number | null;
             status: import(".prisma/client").$Enums.AgentStatus;
             executionMode: import(".prisma/client").$Enums.ExecutionMode;
+            createdAt: Date;
+            updatedAt: Date;
+            ownerId: string | null;
         })[];
+        wallets: {
+            id: string;
+            createdAt: Date;
+            updatedAt: Date;
+            userId: string;
+            address: string;
+            balance: number;
+            balanceMinor: number | null;
+        }[];
     } & {
-        id: string;
-        email: string;
         name: string;
+        id: string;
+        createdAt: Date;
+        updatedAt: Date;
+        email: string;
         password: string | null;
         plan: string;
         mode: string;
         testBalance: number;
+        testBalanceMinor: number | null;
         liveBalance: number;
+        liveBalanceMinor: number | null;
         tradesToday: number;
         creatorEarnings: number;
-        createdAt: Date;
-        updatedAt: Date;
+        creatorEarningsMinor: number | null;
     }>;
     updateUser(id: string, secret: string, body: {
         plan?: string;
@@ -208,17 +228,20 @@ export declare class AuthController {
         testBalance?: number;
         liveBalance?: number;
     }): Promise<{
-        id: string;
-        email: string;
         name: string;
+        id: string;
+        createdAt: Date;
+        updatedAt: Date;
+        email: string;
         password: string | null;
         plan: string;
         mode: string;
         testBalance: number;
+        testBalanceMinor: number | null;
         liveBalance: number;
+        liveBalanceMinor: number | null;
         tradesToday: number;
         creatorEarnings: number;
-        createdAt: Date;
-        updatedAt: Date;
+        creatorEarningsMinor: number | null;
     }>;
 }

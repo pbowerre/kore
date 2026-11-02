@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, ShieldCheck, Sparkles, Zap, Crown, Loader2, Lock, User, Mail, CheckCircle2 } from 'lucide-react';
 import koreLogo from '../assets/kore-logo.jpg';
 import { useAuth, type PlanType, PLAN_CONFIGS } from '../context/AuthContext';
+import { formatMoney } from '../utils/money';
 
 export function Auth({ type }: { type: 'signin' | 'signup' }) {
   const navigate = useNavigate();
@@ -63,7 +64,7 @@ export function Auth({ type }: { type: 'signin' | 'signup' }) {
         }
 
         // If user chose Free Plan, go straight to dashboard.
-        // If user chose paid plan ($10 or $20), redirect to checkout for payment!
+        // If user chose paid plan (Premium or Plus), redirect to checkout for payment!
         if (selectedPlan === 'FREE') {
           navigate('/dashboard');
         } else {
@@ -181,7 +182,7 @@ export function Auth({ type }: { type: 'signin' | 'signup' }) {
                     key: 'PREMIUM' as PlanType,
                     icon: Sparkles,
                     title: 'Premium Plan',
-                    price: '$10/mo',
+                    price: `${formatMoney(4000)}/mo`,
                     features: 'Up to 3 custom agents · 1 monetized agent (30% fee share) · Custom strategies',
                     highlight: true,
                   },
@@ -189,7 +190,7 @@ export function Auth({ type }: { type: 'signin' | 'signup' }) {
                     key: 'PREMIUM_PLUS' as PlanType,
                     icon: Crown,
                     title: 'Premium Plus Plan',
-                    price: '$20/mo',
+                    price: `${formatMoney(10000)}/mo`,
                     features: 'Up to 5 custom agents · 2 trades/day/agent · 3 monetized agents for Free users',
                   },
                 ]).map(p => {

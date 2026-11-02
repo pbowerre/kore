@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { toMinor, toUsd } from '../common/money';
 
 @Injectable()
 export class MarketsService {
@@ -13,7 +14,7 @@ export class MarketsService {
       await this.syncLivePolymarketMarkets();
     }
     return this.prisma.market.findMany({
-      orderBy: { volume: 'desc' },
+      orderBy: { volumeUsd: 'desc' },
     });
   }
 
@@ -78,10 +79,10 @@ export class MarketsService {
           await this.prisma.market.update({
             where: { id: existing.id },
             data: {
-              yesPrice,
-              noPrice,
-              volume,
-              liquidity,
+              yesPriceMinor: toMinor(yesPrice),
+              noPriceMinor: toMinor(noPrice),
+              volumeUsd: toUsd(volume),
+              liquidityUsd: toUsd(liquidity),
               status: item.active ? 'ACTIVE' : 'RESOLVED',
               source: 'Polymarket Live',
             },
@@ -93,10 +94,10 @@ export class MarketsService {
               description,
               category,
               status: 'ACTIVE',
-              yesPrice,
-              noPrice,
-              volume,
-              liquidity,
+              yesPriceMinor: toMinor(yesPrice),
+              noPriceMinor: toMinor(noPrice),
+              volumeUsd: toUsd(volume),
+              liquidityUsd: toUsd(liquidity),
               endDate,
               source: 'Polymarket Live',
             },

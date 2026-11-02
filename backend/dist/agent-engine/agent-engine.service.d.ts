@@ -29,45 +29,53 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
     } | undefined>;
     getPositions(userId?: string): Promise<({
         agent: {
-            role: string;
             name: string;
             slug: string;
+            role: string;
             specialty: string;
         };
     } & {
         id: string;
-        agentId: string;
-        marketId: string;
-        userId: string | null;
-        outcome: string;
-        size: number;
-        averageEntryPrice: number;
-        currentPrice: number;
-        unrealizedPnL: number;
-        realizedPnL: number;
         status: string;
         createdAt: Date;
         updatedAt: Date;
-    })[]>;
-    getTrades(userId?: string): Promise<({
-        agent: {
-            role: string;
-            name: string;
-            slug: string;
-            specialty: string;
-        };
-    } & {
-        id: string;
         agentId: string;
         marketId: string;
         userId: string | null;
         size: number;
+        sizeMinor: number | null;
+        outcome: string;
+        averageEntryPrice: number;
+        averageEntryPriceMinor: number | null;
+        currentPrice: number;
+        currentPriceMinor: number | null;
+        unrealizedPnL: number;
+        unrealizedPnLMinor: number | null;
+        realizedPnL: number;
+        realizedPnLMinor: number | null;
+    })[]>;
+    getTrades(userId?: string): Promise<({
+        agent: {
+            name: string;
+            slug: string;
+            role: string;
+            specialty: string;
+        };
+    } & {
+        id: string;
         status: string;
-        createdAt: Date;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
+        createdAt: Date;
+        agentId: string;
+        marketId: string;
         action: string;
+        userId: string | null;
+        size: number;
+        sizeMinor: number | null;
         price: number;
+        priceMinor: number | null;
         pnl: number | null;
+        pnlMinor: number | null;
     })[]>;
     getPlatformSummary(): Promise<{
         totalAgents: number;

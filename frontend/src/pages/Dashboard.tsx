@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { fetchAgents, fetchGlobalReasoningFeed, API_URL } from '../api';
 import { useAuth, type PlanType } from '../context/AuthContext';
+import { formatMoney, toMinor } from '../utils/money';
 
 async function triggerSimulate(id: string) {
   const res = await fetch(`${API_URL}/agents/${id}/simulate`, { method: 'POST' });
@@ -166,7 +167,7 @@ export function Dashboard() {
             </Link>
           ) : (
             <Link to="/checkout?plan=PREMIUM" className="button button-solid" style={{ padding: '8px 16px', fontSize: 13 }}>
-              <Sparkles size={14} /> Unlock Custom Agents ($10)
+              <Sparkles size={14} /> Unlock Custom Agents ({formatMoney(4000)})
             </Link>
           )}
 
@@ -213,7 +214,7 @@ export function Dashboard() {
           <span style={{ color: 'var(--foreground)' }}>
             {user.mode === 'TEST' 
               ? 'Trading with $10,000.00 virtual capital · Zero execution risk' 
-              : `Connected to non-custodial smart contracts · Live balance: $${user.liveBalance.toFixed(2)} USD`}
+              : `Connected to non-custodial smart contracts · Live balance: ${formatMoney(user.liveBalance)} USD`}
           </span>
         </div>
 
@@ -281,7 +282,7 @@ export function Dashboard() {
             className="button button-outline button-sm" 
             style={{ fontSize: 11, padding: '3px 8px', height: 24, borderColor: 'var(--accent)', color: 'var(--accent)' }}
           >
-            Remove Ads · Upgrade ($10)
+            Remove Ads · Upgrade ({formatMoney(4000)})
           </Link>
         </div>
       )}
@@ -318,7 +319,7 @@ export function Dashboard() {
           <div className="metric-label"><DollarSign size={12} /> Creator Revenue</div>
           <div>
             <div className="metric-value" style={{ color: 'var(--accent)' }}>
-              ${user.mode === 'TEST' ? user.creatorEarnings.toFixed(2) : '0.00'}
+              {user.mode === 'TEST' ? formatMoney(user.creatorEarnings) : formatMoney(0)}
             </div>
             <div className="metric-note">
               {planConfig.creatorFeeSharePercent > 0 ? `${planConfig.creatorFeeSharePercent}% fee share on monetized agents` : 'Monetization requires Premium'}
@@ -361,7 +362,7 @@ export function Dashboard() {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16, paddingBottom: 14, borderBottom: '1px solid var(--border)' }}>
           <div>
             <div className="eyebrow mono">PLATFORM REVENUE & MEMBERSHIP TIERS</div>
-            <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>Active Plan: {planConfig.name} ({user.plan === 'FREE' ? 'Free' : `$${planConfig.price}/month`})</h2>
+            <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>Active Plan: {planConfig.name} ({user.plan === 'FREE' ? 'Free' : `${formatMoney(toMinor(planConfig.price))}/month`})</h2>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             {(['FREE', 'PREMIUM', 'PREMIUM_PLUS'] as PlanType[]).map(p => (
@@ -371,7 +372,7 @@ export function Dashboard() {
                 className={`button button-sm ${user.plan === p ? 'button-solid' : 'button-ghost'}`}
                 style={{ fontSize: 11 }}
               >
-                {p === 'FREE' ? 'Free' : p === 'PREMIUM' ? 'Premium ($10)' : 'Plus ($20)'}
+                {p === 'FREE' ? 'Free' : p === 'PREMIUM' ? `Premium (${formatMoney(4000)})` : `Plus (${formatMoney(10000)})`}
               </button>
             ))}
           </div>
@@ -755,7 +756,7 @@ export function Dashboard() {
                   </div>
                   {testSimState === 'success' && (
                     <span className="badge badge-green" style={{ fontSize: 10 }}>
-                      <CheckCircle2 size={10} style={{ marginRight: 4 }} /> +${simProfitWon.toFixed(2)} GAIN CREDITED
+                      <CheckCircle2 size={10} style={{ marginRight: 4 }} /> +{formatMoney(toMinor(simProfitWon))} GAIN CREDITED
                     </span>
                   )}
                 </div>
@@ -773,7 +774,7 @@ export function Dashboard() {
                   {testSimState === 'running' ? (
                     <><RefreshCw size={13} className="animate-spin" style={{ marginRight: 6 }} /> Running cycle: Scanning orderbooks & bounding risk…</>
                   ) : testSimState === 'success' ? (
-                    <><CheckCircle2 size={13} style={{ marginRight: 6, color: '#4ade80' }} /> Trade Executed: $100 allocated → +${simProfitWon.toFixed(2)} Simulated PnL (Run Again)</>
+                    <><CheckCircle2 size={13} style={{ marginRight: 6, color: '#4ade80' }} /> Trade Executed: $100 allocated → +{formatMoney(toMinor(simProfitWon))} Simulated PnL (Run Again)</>
                   ) : (
                     <><Play size={13} style={{ marginRight: 6 }} /> Execute Test Simulation Trade ($100)</>
                   )}
@@ -891,15 +892,15 @@ export function Dashboard() {
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 6 }}>
                     <span>Requested Amount:</span>
-                    <span className="mono">${numericWithdrawAmount.toFixed(2)}</span>
+                    <span className="mono">{formatMoney(toMinor(numericWithdrawAmount))}</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 6, color: '#f87171' }}>
                     <span>Tiered Fee ({withdrawalCalculation.feePercent}%):</span>
-                    <span className="mono">-${withdrawalCalculation.feeAmount.toFixed(2)}</span>
+                    <span className="mono">-{formatMoney(toMinor(withdrawalCalculation.feeAmount))}</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, fontWeight: 800, borderTop: '1px solid var(--border)', paddingTop: 8, color: '#67d1a4' }}>
                     <span>Net Payout to Wallet:</span>
-                    <span className="mono">${withdrawalCalculation.netAmount.toFixed(2)}</span>
+                    <span className="mono">{formatMoney(toMinor(withdrawalCalculation.netAmount))}</span>
                   </div>
                 </div>
 
@@ -922,7 +923,7 @@ export function Dashboard() {
                   className="button button-solid" 
                   style={{ width: '100%', justifyContent: 'center', padding: '11px 0' }}
                 >
-                  Confirm Payout (${withdrawalCalculation.netAmount.toFixed(2)})
+                  Confirm Payout ({formatMoney(toMinor(withdrawalCalculation.netAmount))})
                 </button>
               </form>
             </div>
@@ -1004,7 +1005,7 @@ export function Dashboard() {
                       <Sparkles size={16} style={{ color: 'var(--accent)' }} />
                       <span style={{ fontWeight: 800 }}>Premium Plan</span>
                     </div>
-                    <div className="mono" style={{ fontSize: 20, fontWeight: 800, margin: '6px 0', color: 'var(--accent)' }}>$10<span style={{ fontSize: 12, color: 'var(--muted-foreground)' }}>/mo</span></div>
+                    <div className="mono" style={{ fontSize: 20, fontWeight: 800, margin: '6px 0', color: 'var(--accent)' }}>{formatMoney(4000)}<span style={{ fontSize: 12, color: 'var(--muted-foreground)' }}>/mo</span></div>
                     <ul style={{ margin: '10px 0 0', paddingLeft: 16, fontSize: 12, color: 'var(--foreground)', lineHeight: 1.6 }}>
                       <li>Up to <strong>3 custom agents</strong></li>
                       <li><strong>Unlimited</strong> daily trades</li>
@@ -1024,7 +1025,7 @@ export function Dashboard() {
                       className="button button-solid button-sm"
                       style={{ width: '100%', justifyContent: 'center', marginTop: 14, textDecoration: 'none' }}
                     >
-                      Upgrade ($10) <ArrowRight size={13} style={{ marginLeft: 4 }} />
+                      Upgrade ({formatMoney(4000)}) <ArrowRight size={13} style={{ marginLeft: 4 }} />
                     </Link>
                   )}
                 </div>
@@ -1044,7 +1045,7 @@ export function Dashboard() {
                       <Crown size={16} style={{ color: '#67d1a4' }} />
                       <span style={{ fontWeight: 800 }}>Premium Plus</span>
                     </div>
-                    <div className="mono" style={{ fontSize: 20, fontWeight: 800, margin: '6px 0', color: '#67d1a4' }}>$20<span style={{ fontSize: 12, color: 'var(--muted-foreground)' }}>/mo</span></div>
+                    <div className="mono" style={{ fontSize: 20, fontWeight: 800, margin: '6px 0', color: '#67d1a4' }}>{formatMoney(10000)}<span style={{ fontSize: 12, color: 'var(--muted-foreground)' }}>/mo</span></div>
                     <ul style={{ margin: '10px 0 0', paddingLeft: 16, fontSize: 12, color: 'var(--foreground)', lineHeight: 1.6 }}>
                       <li>Up to <strong>5 custom agents</strong></li>
                       <li>2 trades/day/agent</li>

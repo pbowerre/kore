@@ -1,0 +1,215 @@
+import { AgentEngineService } from './agent-engine.service';
+import { RiskService } from '../risk/risk.service';
+import { AgentsService } from '../agents/agents.service';
+import { MarketsService } from '../markets/markets.service';
+import { AuthService } from '../auth/auth.service';
+import { withTestDb } from '../../test/test-db';
+import { toMinor } from '../common/money';
+
+describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integrity)', () => {
+  it('runs a full agent cycle end to end and verifies all monetary fields on Trade, Position, TradeProposal, and Agent are non-null and accurate integers', async () => {
+    await withTestDb(async ({ prisma }) => {
+      // 1. Create User
+      const user = await prisma.user.create({
+        data: {
+          email: 'cycle-trader@kore.test',
+          name: 'Completeness Cycle Operator',
+          plan: 'PREMIUM',
+          mode: 'TEST',
+          testBalance: 10000.0,
+          testBalanceMinor: 1000000,
+          liveBalance: 0.0,
+          liveBalanceMinor: 0,
+        },
+      });
+
+      // 2. Create Autonomous Agent with explicit risk bounds and strategy edge
+      const agent = await prisma.agent.create({
+        data: {
+          name: 'Quantum Edge Arbitrage',
+          slug: `quantum-edge-${Date.now()}`,
+          description: 'Statistical arbitrage across binary markets',
+          role: 'TRADING',
+          specialty: 'ARBITRAGE',
+          status: 'ACTIVE',
+          executionMode: 'PAPER',
+          totalProfit: 0.0,
+          totalProfitMinor: 0,
+          strategy: {
+            create: {
+              marketCategories: ['Crypto'],
+              minProbabilityEdge: 5.0,
+              minConfidence: 60.0,
+              liquidityPreference: 'High',
+            },
+          },
+          riskConfig: {
+            create: {
+              maxPositionSize: 200.0,
+              maxPositionSizeMinor: toMinor(200.0),
+              maxDailyLoss: 500.0,
+              maxDailyLossMinor: toMinor(500.0),
+              maxDrawdown: 15.0,
+              maxOpenPositions: 10,
+            },
+          },
+        },
+      });
+
+      // 3. Create Market with valid whole-dollar USD volume and liquidity
+      const market = await prisma.market.create({
+        data: {
+          title: 'Will ETH exceed $4,000 before Q4 close?',
+          category: 'Crypto',
+          status: 'ACTIVE',
+          yesPrice: 0.65,
+          yesPriceMinor: toMinor(0.65), // 65 cents
+          noPrice: 0.35,
+          noPriceMinor: toMinor(0.35),  // 35 cents
+          volume: 25000000.0,
+          volumeUsd: 25000000,
+          liquidity: 750000.0,
+          liquidityUsd: 750000,
+          source: 'Polymarket',
+        },
+      });
+
+      // 4. Initialize services
+      const riskService = new RiskService(prisma);
+      const agentsService = new AgentsService(prisma);
+      const marketsService = new MarketsService(prisma);
+      const agentEngineService = new AgentEngineService(
+        prisma,
+        riskService,
+        agentsService,
+        marketsService,
+      );
+
+      // Deterministic pseudo-random seed:
+      // random = 0.9 => noise = 0.9 * 0.32 - 0.16 = +0.128 => edge = 12.8% (exceeds 5% min edge)
+      // simulatedGain = (allocatedSize * 0.12) + (0.9 * 15.0) = (100 * 0.12) + 13.5 = 25.5 ($25.50 = 2550 cents)
+      const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0.9);
+      const reasoningSpy = jest
+        .spyOn(agentEngineService as any, 'generateAgentReasoningWithLLM')
+        .mockResolvedValue('Deterministic quantitative edge confirmed on orderbook.');
+
+      try {
+        const cycleResult = await agentEngineService.runAgentCycle(agent.id, user.id, 100);
+        expect(cycleResult?.success).toBe(true);
+
+        // 5. Query created TradeProposal and verify monetary fields
+        const proposals = await prisma.tradeProposal.findMany({ where: { agentId: agent.id } });
+        expect(proposals.length).toBe(1);
+        const proposal = proposals[0];
+        expect(proposal.suggestedSizeMinor).not.toBeNull();
+        expect(typeof proposal.suggestedSizeMinor).toBe('number');
+        expect(Number.isInteger(proposal.suggestedSizeMinor)).toBe(true);
+        expect(proposal.suggestedSizeMinor).toBe(10000); // exactly 10,000 cents ($100.00)
+
+        // 6. Query created Trade and verify monetary fields
+        const trades = await prisma.trade.findMany({ where: { agentId: agent.id } });
+        expect(trades.length).toBe(1);
+        const trade = trades[0];
+        expect(trade.sizeMinor).not.toBeNull();
+        expect(typeof trade.sizeMinor).toBe('number');
+        expect(Number.isInteger(trade.sizeMinor)).toBe(true);
+        expect(trade.sizeMinor).toBe(10000); // 10,000 cents ($100.00)
+
+        expect(trade.priceMinor).not.toBeNull();
+        expect(typeof trade.priceMinor).toBe('number');
+        expect(Number.isInteger(trade.priceMinor)).toBe(true);
+        expect(trade.priceMinor).toBe(65); // 65 cents ($0.65)
+
+        expect(trade.pnlMinor).not.toBeNull();
+        expect(typeof trade.pnlMinor).toBe('number');
+        expect(Number.isInteger(trade.pnlMinor)).toBe(true);
+        expect(trade.pnlMinor).toBe(2550); // 2,550 cents ($25.50 gain)
+
+        // 7. Query created Position and verify monetary fields
+        const positions = await prisma.position.findMany({ where: { agentId: agent.id } });
+        expect(positions.length).toBe(1);
+        const position = positions[0];
+        expect(position.sizeMinor).not.toBeNull();
+        expect(typeof position.sizeMinor).toBe('number');
+        expect(Number.isInteger(position.sizeMinor)).toBe(true);
+        expect(position.sizeMinor).toBe(10000); // 10,000 cents
+
+        expect(position.averageEntryPriceMinor).not.toBeNull();
+        expect(typeof position.averageEntryPriceMinor).toBe('number');
+        expect(Number.isInteger(position.averageEntryPriceMinor)).toBe(true);
+        expect(position.averageEntryPriceMinor).toBe(65); // 65 cents
+
+        expect(position.currentPriceMinor).not.toBeNull();
+        expect(typeof position.currentPriceMinor).toBe('number');
+        expect(Number.isInteger(position.currentPriceMinor)).toBe(true);
+        expect(position.currentPriceMinor).toBe(Math.round(65 * 1.05)); // 68 cents
+
+        expect(position.unrealizedPnLMinor).not.toBeNull();
+        expect(typeof position.unrealizedPnLMinor).toBe('number');
+        expect(Number.isInteger(position.unrealizedPnLMinor)).toBe(true);
+        expect(position.unrealizedPnLMinor).toBe(2550); // 2,550 cents
+
+        expect(position.realizedPnLMinor).not.toBeNull();
+        expect(typeof position.realizedPnLMinor).toBe('number');
+        expect(Number.isInteger(position.realizedPnLMinor)).toBe(true);
+        expect(position.realizedPnLMinor).toBe(0);
+
+        // 8. Query updated Agent aggregate stats
+        const updatedAgent = await prisma.agent.findUnique({ where: { id: agent.id } });
+        expect(updatedAgent).not.toBeNull();
+        expect(updatedAgent!.totalProfitMinor).not.toBeNull();
+        expect(typeof updatedAgent!.totalProfitMinor).toBe('number');
+        expect(Number.isInteger(updatedAgent!.totalProfitMinor)).toBe(true);
+        expect(updatedAgent!.totalProfitMinor).toBe(2550); // 2,550 cents
+
+        // 9. Query updated User balance
+        const updatedUser = await prisma.user.findUnique({ where: { id: user.id } });
+        expect(updatedUser).not.toBeNull();
+        expect(updatedUser!.testBalanceMinor).toBe(1000000 + 2550); // 1,002,550 cents
+      } finally {
+        randomSpy.mockRestore();
+        reasoningSpy.mockRestore();
+      }
+    });
+  });
+
+  it('proves a deposit writes testBalanceMinor while leaving the legacy testBalance float field untouched', async () => {
+    await withTestDb(async ({ prisma }) => {
+      // 1. Seed user with legacy float and initial minor balance
+      const initialUser = await prisma.user.create({
+        data: {
+          email: 'deposit-untouched@kore.test',
+          name: 'Deposit Float Preservation Tester',
+          plan: 'FREE',
+          mode: 'TEST',
+          testBalance: 10000.0,
+          testBalanceMinor: 1000000, // $10,000.00 = 1,000,000 cents
+          liveBalance: 0.0,
+          liveBalanceMinor: 0,
+        },
+      });
+
+      // 2. Perform deposit via AuthService
+      const authService = new AuthService(prisma);
+      const depositUsd = 250.0; // $250.00
+      const depositResult = await authService.deposit(initialUser.id, depositUsd, 'TEST');
+
+      expect(depositResult.success).toBe(true);
+      expect(depositResult.amountMinor).toBe(25000); // 25,000 cents
+      expect(depositResult.testBalanceMinor).toBe(1025000); // 1,025,000 cents
+
+      // 3. Directly inspect the database row via Prisma to verify persistence
+      const reloadedUser = await prisma.user.findUnique({
+        where: { id: initialUser.id },
+      });
+
+      expect(reloadedUser).not.toBeNull();
+
+      // testBalanceMinor must reflect the deposit
+      expect(reloadedUser!.testBalanceMinor).toBe(1025000);
+
+      // The old float field testBalance MUST remain untouched at 10000.0
+      expect(reloadedUser!.testBalance).toBe(10000.0);
+    });
+  });
+});

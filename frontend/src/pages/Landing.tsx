@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import koreLogo from '../assets/kore-logo.jpg';
 import { API_URL } from '../api';
+import { formatMoney } from '../utils/money';
 
 export function Landing() {
   const [waitlistCount, setWaitlistCount] = useState<number>(534);
@@ -681,7 +682,7 @@ export function Landing() {
               <div>
                 <span className="badge badge-amber mono" style={{ fontSize: 10, marginBottom: 12 }}>PREMIUM OPERATOR</span>
                 <div style={{ fontSize: 32, fontWeight: 800, margin: '8px 0 4px', color: 'var(--accent)' }}>
-                  $10 <span style={{ fontSize: 13, color: 'var(--muted-foreground)', fontWeight: 400 }}>/ month</span>
+                  {formatMoney(4000)} <span style={{ fontSize: 13, color: 'var(--muted-foreground)', fontWeight: 400 }}>/ month</span>
                 </div>
                 <p style={{ fontSize: 13, color: 'var(--muted-foreground)', marginBottom: 20 }}>
                   Create custom agents, execute unlimited trades, and monetize 1 strategy.
@@ -717,7 +718,7 @@ export function Landing() {
               <div>
                 <span className="badge badge-green mono" style={{ fontSize: 10, marginBottom: 12 }}>INSTITUTIONAL PLUS</span>
                 <div style={{ fontSize: 32, fontWeight: 800, margin: '8px 0 4px', color: '#4ade80' }}>
-                  $20 <span style={{ fontSize: 13, color: 'var(--muted-foreground)', fontWeight: 400 }}>/ month</span>
+                  {formatMoney(10000)} <span style={{ fontSize: 13, color: 'var(--muted-foreground)', fontWeight: 400 }}>/ month</span>
                 </div>
                 <p style={{ fontSize: 13, color: 'var(--muted-foreground)', marginBottom: 20 }}>
                   Maximum agent concurrency with 3 monetized strategies distributed to Free users.

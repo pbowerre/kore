@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CircleAlert, BarChart3, Search, RefreshCw } from 'lucide-react';
 import { API_URL } from '../api';
+import { toPercentString } from '../utils/money';
 
 async function fetchMarkets() {
   const res = await fetch(`${API_URL}/markets`);
@@ -135,9 +136,9 @@ export function Markets() {
                       </span>
                     </td>
                     <td>
-                      <span className="prob-value mono">{(market.yesPrice * 100).toFixed(1)}%</span>
+                      <span className="prob-value mono">{toPercentString(market.yesPrice)}</span>
                       <span className="prob-track">
-                        <i style={{ width: `${Math.max(0, Math.min(100, market.yesPrice * 100))}%` }} />
+                        <i style={{ width: `${Math.max(0, Math.min(100, market.yesPrice * 1e2))}%` }} />
                       </span>
                     </td>
                     <td className="mono">{money(market.volume)}</td>

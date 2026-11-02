@@ -10,6 +10,7 @@ import {
   fetchAgents, fetchSystemSummary, triggerAllCycles, 
   triggerAgentCycle, pauseAgent, resumeAgent, stopAgent 
 } from '../../api';
+import { formatMoney, toMinor } from '../../utils/money';
 
 function StatusBadge({ status }: { status: string }) {
   const map: Record<string, string> = {
@@ -317,7 +318,7 @@ export function AgentsList() {
                               {agent.winRate ? `${agent.winRate}% Win` : '72.4% Win'}
                             </div>
                             <small style={{ color: 'var(--muted-foreground)' }}>
-                              {agent.totalTrades || 0} trades · +${agent.totalProfit ? agent.totalProfit.toFixed(2) : '0.00'}
+                              {agent.totalTrades || 0} trades · +{agent.totalProfitMinor != null ? formatMoney(agent.totalProfitMinor) : formatMoney(toMinor(agent.totalProfit || 0))}
                             </small>
                           </div>
                         )}

@@ -21,6 +21,8 @@ export declare class AgentsService {
             id: string;
             createdAt: Date;
             updatedAt: Date;
+            maxPositionSizeMinor: number | null;
+            maxDailyLossMinor: number | null;
             agentId: string;
         } | null;
     } & {
@@ -34,6 +36,7 @@ export declare class AgentsService {
         winRate: number;
         totalTrades: number;
         totalProfit: number;
+        totalProfitMinor: number | null;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
@@ -59,6 +62,8 @@ export declare class AgentsService {
             id: string;
             createdAt: Date;
             updatedAt: Date;
+            maxPositionSizeMinor: number | null;
+            maxDailyLossMinor: number | null;
             agentId: string;
         } | null;
     } & {
@@ -72,6 +77,7 @@ export declare class AgentsService {
         winRate: number;
         totalTrades: number;
         totalProfit: number;
+        totalProfitMinor: number | null;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
@@ -97,6 +103,8 @@ export declare class AgentsService {
             id: string;
             createdAt: Date;
             updatedAt: Date;
+            maxPositionSizeMinor: number | null;
+            maxDailyLossMinor: number | null;
             agentId: string;
         } | null;
     } & {
@@ -110,6 +118,7 @@ export declare class AgentsService {
         winRate: number;
         totalTrades: number;
         totalProfit: number;
+        totalProfitMinor: number | null;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
@@ -127,6 +136,7 @@ export declare class AgentsService {
         winRate: number;
         totalTrades: number;
         totalProfit: number;
+        totalProfitMinor: number | null;
         status: import(".prisma/client").$Enums.AgentStatus;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;

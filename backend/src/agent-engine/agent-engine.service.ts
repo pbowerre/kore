@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RiskService } from '../risk/risk.service';
 import { AgentsService } from '../agents/agents.service';
 import { MarketsService } from '../markets/markets.service';
+import { toMinor, fromMinor } from '../common/money';
 
 @Injectable()
 export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
@@ -24,8 +25,9 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.seedMarketsAndAgentsIfEmpty();
       this.startBackgroundTradingLoop();
-    } catch (err) {
-      this.logger.warn(`Agent Engine initialization note: ${err.message}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Agent Engine initialization note: ${msg}`);
     }
   }
 
@@ -231,14 +233,19 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
             isSystemAgent: a.isSystemAgent,
             winRate: a.winRate,
             totalTrades: a.totalTrades,
-            totalProfit: a.totalProfit,
+            totalProfitMinor: toMinor(a.totalProfit),
             status: a.status,
             executionMode: 'PAPER',
             strategy: {
               create: a.strategy,
             },
             riskConfig: {
-              create: a.riskConfig,
+              create: {
+                maxPositionSizeMinor: toMinor(a.riskConfig.maxPositionSize),
+                maxDailyLossMinor: toMinor(a.riskConfig.maxDailyLoss),
+                maxDrawdown: a.riskConfig.maxDrawdown,
+                maxOpenPositions: a.riskConfig.maxOpenPositions,
+              },
             },
           },
         });
@@ -296,7 +303,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         data: {
           agentId,
           type: 'MARKET_SCANNED',
-          message: `Nexus Intelligence: Audited ${markets.length} prediction orderbooks. Aggregate volume: $${(totalVol / 1000000).toFixed(1)}M. Avg liquidity: $${(avgLiq / 1000).toFixed(0)}k. Market health: OPTIMAL.`,
+          message: `Nexus Intelligence: Audited ${markets.length} prediction orderbooks. Aggregate volume: $${(totalVol / 1e6).toFixed(1)}M. Avg liquidity: $${(avgLiq / 1e3).toFixed(0)}k. Market health: OPTIMAL.`,
           metadata: { totalVolume: totalVol, averageLiquidity: avgLiq, marketsCount: markets.length },
         },
       });
@@ -335,10 +342,13 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     const markets = await this.prisma.market.findMany({ where: { status: 'ACTIVE' }, take: 3 });
 
     for (const market of markets) {
+      const marketYesPrice = fromMinor(market.yesPriceMinor);
+      const marketNoPrice = fromMinor(market.noPriceMinor);
+
       // Calculate realistic statistical probability estimate based on agent specialty
       const noise = (Math.random() * 0.32) - 0.16; // -16% to +16% statistical deviation
-      const modelProbability = Math.min(0.96, Math.max(0.04, market.yesPrice + noise));
-      const edge = Math.abs(modelProbability - market.yesPrice) * 100;
+      const modelProbability = Math.min(0.96, Math.max(0.04, marketYesPrice + noise));
+      const edge = Math.abs(modelProbability - marketYesPrice) * 1e2;
 
       const minEdgeRequired = agent.strategy?.minProbabilityEdge || 10.0;
 
@@ -348,16 +358,16 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
             agentId,
             marketId: market.id,
             type: 'NO_TRADE',
-            message: `Market: "${market.title}". Model prob: ${(modelProbability * 100).toFixed(1)}% vs Book: ${(market.yesPrice * 100).toFixed(1)}%. Edge (+${edge.toFixed(1)}%) below required ${minEdgeRequired.toFixed(1)}% constraint.`,
-            metadata: { edge, modelProbability, marketPrice: market.yesPrice },
+            message: `Market: "${market.title}". Model prob: ${Math.round(modelProbability * 1e2)}% vs Book: ${Math.round(marketYesPrice * 1e2)}%. Edge (+${Math.round(edge)}%) below required ${minEdgeRequired}% constraint.`,
+            metadata: { edge, modelProbability, marketPrice: marketYesPrice },
           },
         });
         continue;
       }
 
       // Action determination
-      const action = modelProbability > market.yesPrice ? 'BUY_YES' : 'BUY_NO';
-      const baseSize = agent.riskConfig?.maxPositionSize || 100;
+      const action = modelProbability > marketYesPrice ? 'BUY_YES' : 'BUY_NO';
+      const baseSize = agent.riskConfig?.maxPositionSizeMinor ? fromMinor(agent.riskConfig.maxPositionSizeMinor) : 100;
       const allocatedSize = customSize ? Math.min(customSize, 250.0) : Math.min(baseSize, 100.0);
       const confidence = 75 + Math.random() * 18;
 
@@ -368,15 +378,15 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           marketId: market.id,
           action,
           estimatedProbability: modelProbability,
-          marketProbability: market.yesPrice,
+          marketProbability: marketYesPrice,
           edge,
           confidence,
-          suggestedSize: allocatedSize,
+          suggestedSizeMinor: toMinor(allocatedSize),
           reasoning: await this.generateAgentReasoningWithLLM(
             agent.name,
             agent.specialty,
             market.title,
-            market.yesPrice,
+            marketYesPrice,
             action,
             edge
           ),
@@ -421,7 +431,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
       // 3. Execute Trade & Calculate PnL Gain
       const simulatedGain = (allocatedSize * 0.12) + (Math.random() * 15.0); // +$12 to +$27 simulated profit
-      const executionPrice = action === 'BUY_YES' ? market.yesPrice : market.noPrice;
+      const executionPriceMinor = action === 'BUY_YES' ? market.yesPriceMinor : market.noPriceMinor;
+      const allocatedSizeMinor = toMinor(allocatedSize);
+      const simulatedGainMinor = toMinor(simulatedGain);
+      const executionPrice = fromMinor(executionPriceMinor);
 
       const trade = await this.prisma.trade.create({
         data: {
@@ -429,9 +442,9 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           marketId: market.id,
           userId: userId || undefined,
           action,
-          size: allocatedSize,
-          price: executionPrice,
-          pnl: simulatedGain,
+          sizeMinor: allocatedSizeMinor,
+          priceMinor: executionPriceMinor,
+          pnlMinor: simulatedGainMinor,
           status: 'EXECUTED',
           executionMode: agent.executionMode,
         },
@@ -439,18 +452,20 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
       // 4. Create or Update Active Position
       const existingPos = await this.prisma.position.findFirst({
-        where: { agentId, marketId: market.id, status: 'OPEN' },
+        where: { agentId, marketId: market.id, status: 'OPEN', ...(userId ? { userId } : { userId: null }) },
       });
+
+      const currentPriceMinor = Math.round(executionPriceMinor * 1.05);
 
       if (existingPos) {
         await this.withRetry(() =>
           this.prisma.position.update({
             where: { id: existingPos.id },
             data: {
-              size: existingPos.size + allocatedSize,
-              unrealizedPnL: existingPos.unrealizedPnL + simulatedGain,
-              realizedPnL: existingPos.realizedPnL,
-              currentPrice: executionPrice * 1.05,
+              sizeMinor: existingPos.sizeMinor + allocatedSizeMinor,
+              unrealizedPnLMinor: existingPos.unrealizedPnLMinor + simulatedGainMinor,
+              realizedPnLMinor: existingPos.realizedPnLMinor,
+              currentPriceMinor,
             },
           }),
         );
@@ -462,11 +477,11 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
               marketId: market.id,
               userId: userId || undefined,
               outcome: action === 'BUY_YES' ? 'YES' : 'NO',
-              size: allocatedSize,
-              averageEntryPrice: executionPrice,
-              currentPrice: executionPrice * 1.05,
-              unrealizedPnL: simulatedGain,
-              realizedPnL: 0.0,
+              sizeMinor: allocatedSizeMinor,
+              averageEntryPriceMinor: executionPriceMinor,
+              currentPriceMinor,
+              unrealizedPnLMinor: simulatedGainMinor,
+              realizedPnLMinor: 0,
               status: 'OPEN',
             },
           }),
@@ -479,7 +494,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           where: { id: agent.id },
           data: {
             totalTrades: { increment: 1 },
-            totalProfit: { increment: simulatedGain },
+            totalProfitMinor: { increment: simulatedGainMinor },
           },
         }),
       );
@@ -491,7 +506,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
             where: { id: userId },
             data: {
               tradesToday: { increment: 1 },
-              testBalance: { increment: simulatedGain },
+              testBalanceMinor: { increment: simulatedGainMinor },
             },
           }),
         );
@@ -502,8 +517,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           agentId,
           marketId: market.id,
           type: 'TRADE_EXECUTED',
-          message: `TRADE EXECUTED: Filled ${action} for $${allocatedSize.toFixed(2)} at $${executionPrice.toFixed(2)}. Position recorded into portfolio ledger (+${((simulatedGain / allocatedSize) * 100).toFixed(1)}% unrealized gain).`,
-          metadata: { tradeId: trade.id, allocatedSize, executionPrice, pnl: simulatedGain },
+          message: `TRADE EXECUTED: Filled ${action} for $${allocatedSize} at $${executionPrice}. Position recorded into portfolio ledger (+${Math.round((simulatedGain / allocatedSize) * 1e2)}% unrealized gain).`,
+          metadata: { tradeId: trade.id, allocatedSizeMinor, executionPriceMinor, pnlMinor: simulatedGainMinor },
         },
       });
 
@@ -515,8 +530,11 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getPositions(userId?: string) {
+    if (!userId) {
+      return [];
+    }
     return this.prisma.position.findMany({
-      where: { status: 'OPEN' },
+      where: { status: 'OPEN', userId },
       orderBy: { updatedAt: 'desc' },
       take: 20,
       include: {
@@ -526,7 +544,11 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getTrades(userId?: string) {
+    if (!userId) {
+      return [];
+    }
     return this.prisma.trade.findMany({
+      where: { userId },
       orderBy: { createdAt: 'desc' },
       take: 30,
       include: {
@@ -608,7 +630,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       await this.withRetry(() =>
         this.prisma.agentRiskConfig.update({
           where: { id: riskConfigId },
-          data: { maxPositionSize: positionSize },
+          data: { maxPositionSizeMinor: toMinor(positionSize) },
         }),
       );
     }
@@ -618,7 +640,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       data: {
         agentId,
         type: 'MARKET_SCANNED',
-        message: `DEPLOYMENT: Agent activated with $${data.allocatedCapital.toFixed(2)} allocated capital ($${positionSize.toFixed(2)} max per trade). Mode: ${executionMode}. Commencing autonomous scanning loop.`,
+        message: `DEPLOYMENT: Agent activated with $${data.allocatedCapital} allocated capital ($${positionSize} max per trade). Mode: ${executionMode}. Commencing autonomous scanning loop.`,
         metadata: { allocatedCapital: data.allocatedCapital, positionSize, executionMode },
       },
     });
@@ -628,7 +650,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
     return {
       success: true,
-      message: `Agent ${agent.name} successfully deployed with $${data.allocatedCapital.toFixed(2)} capital!`,
+      message: `Agent ${agent.name} successfully deployed with $${data.allocatedCapital} capital!`,
       cycleResult,
     };
   }
@@ -646,7 +668,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     const cached = this.reasoningCache.get(cacheKey);
     const now = Date.now();
     // 30-minute cache prevents hitting API rate limits on repeating scans
-    if (cached && (now - cached.timestamp < 30 * 60 * 1000)) {
+    if (cached && (now - cached.timestamp < 30 * 60 * 1e3)) {
       return cached.rationale;
     }
 
@@ -655,7 +677,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
     const prompt = `You are ${agentName}, an autonomous ${specialty} trading agent for prediction markets.
 Market contract: "${marketTitle}"
-Current YES price: ${(yesPrice * 100).toFixed(1)}%.
+Current YES price: ${(yesPrice * 1e2).toFixed(1)}%.
 Chosen action: ${action} with +${edge.toFixed(1)}% statistical edge.
 Provide a concise, 1-2 sentence tactical rationale explaining why this trade was triggered based on orderbook spread and probability mispricing. Keep under 30 words.`;
 

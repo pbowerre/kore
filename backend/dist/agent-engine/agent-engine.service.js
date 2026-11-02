@@ -34,7 +34,8 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
             this.startBackgroundTradingLoop();
         }
         catch (err) {
-            this.logger.warn(`Agent Engine initialization note: ${err.message}`);
+            const msg = err instanceof Error ? err.message : String(err);
+            this.logger.warn(`Agent Engine initialization note: ${msg}`);
         }
     }
     onModuleDestroy() {
@@ -391,7 +392,7 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 },
             });
             const existingPos = await this.prisma.position.findFirst({
-                where: { agentId, marketId: market.id, status: 'OPEN' },
+                where: { agentId, marketId: market.id, status: 'OPEN', ...(userId ? { userId } : { userId: null }) },
             });
             if (existingPos) {
                 await this.withRetry(() => this.prisma.position.update({
@@ -450,8 +451,11 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
         return { success: true };
     }
     async getPositions(userId) {
+        if (!userId) {
+            return [];
+        }
         return this.prisma.position.findMany({
-            where: { status: 'OPEN' },
+            where: { status: 'OPEN', userId },
             orderBy: { updatedAt: 'desc' },
             take: 20,
             include: {
@@ -460,7 +464,11 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
         });
     }
     async getTrades(userId) {
+        if (!userId) {
+            return [];
+        }
         return this.prisma.trade.findMany({
+            where: { userId },
             orderBy: { createdAt: 'desc' },
             take: 30,
             include: {

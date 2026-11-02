@@ -36,14 +36,16 @@ export async function fetchSystemSummary() {
   return response.json();
 }
 
-export async function fetchPositions() {
-  const response = await fetch(`${API_URL}/portfolio/positions`);
+export async function fetchPositions(userId?: string) {
+  const url = userId ? `${API_URL}/portfolio/positions?userId=${encodeURIComponent(userId)}` : `${API_URL}/portfolio/positions`;
+  const response = await fetch(url);
   if (!response.ok) throw new Error('Failed to fetch positions');
   return response.json();
 }
 
-export async function fetchTrades() {
-  const response = await fetch(`${API_URL}/portfolio/trades`);
+export async function fetchTrades(userId?: string) {
+  const url = userId ? `${API_URL}/portfolio/trades?userId=${encodeURIComponent(userId)}` : `${API_URL}/portfolio/trades`;
+  const response = await fetch(url);
   if (!response.ok) throw new Error('Failed to fetch trades');
   return response.json();
 }

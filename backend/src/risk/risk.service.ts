@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Agent, AgentRiskConfig, TradeProposal } from '@prisma/client';
+import { fromMinor } from '../common/money';
 
 export interface RiskCheck {
   rule: string;
@@ -40,8 +41,12 @@ export class RiskService {
     }
 
     // 2. Maximum Position Size
-    if (proposal.suggestedSize > agent.riskConfig.maxPositionSize) {
-      checks.push({ rule: 'POSITION_LIMIT', passed: false, message: `Suggested size $${proposal.suggestedSize} exceeds limit $${agent.riskConfig.maxPositionSize}` });
+    if (proposal.suggestedSizeMinor > agent.riskConfig.maxPositionSizeMinor) {
+      checks.push({
+        rule: 'POSITION_LIMIT',
+        passed: false,
+        message: `Suggested size $${fromMinor(proposal.suggestedSizeMinor)} exceeds limit $${fromMinor(agent.riskConfig.maxPositionSizeMinor)}`,
+      });
       approved = false;
       reasons.push('Position limit exceeded');
     } else {

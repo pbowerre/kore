@@ -6,9 +6,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { fetchPositions, fetchTrades, triggerAllCycles } from '../api';
+import { formatMoney, toMinor } from '../utils/money';
 
-const money = (n: number) =>
-  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(n);
+const money = (n: number) => formatMoney(toMinor(n));
 
 export function Portfolio() {
   const { user, setFundModalOpen } = useAuth();
@@ -16,14 +16,14 @@ export function Portfolio() {
   const isLive = user.mode === 'LIVE';
 
   const { data: positions = [], isLoading: posLoading } = useQuery({
-    queryKey: ['portfolio-positions'],
-    queryFn: fetchPositions,
+    queryKey: ['portfolio-positions', user?.id],
+    queryFn: () => fetchPositions(user?.id),
     refetchInterval: 6000,
   });
 
   const { data: trades = [], isLoading: tradesLoading } = useQuery({
-    queryKey: ['portfolio-trades'],
-    queryFn: fetchTrades,
+    queryKey: ['portfolio-trades', user?.id],
+    queryFn: () => fetchTrades(user?.id),
     refetchInterval: 6000,
   });
 
@@ -202,13 +202,13 @@ export function Portfolio() {
                         {pos.outcome}
                       </span>
                     </td>
-                    <td className="mono">${pos.size.toFixed(2)}</td>
-                    <td className="mono">${pos.averageEntryPrice.toFixed(2)}</td>
-                    <td className="mono">${pos.currentPrice.toFixed(2)}</td>
+                    <td className="mono">{money(pos.size)}</td>
+                    <td className="mono">{money(pos.averageEntryPrice)}</td>
+                    <td className="mono">{money(pos.currentPrice)}</td>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, color: pos.unrealizedPnL >= 0 ? '#4ade80' : '#f87171', fontWeight: 600 }} className="mono">
                         {pos.unrealizedPnL >= 0 ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
-                        {pos.unrealizedPnL >= 0 ? '+' : ''}${pos.unrealizedPnL.toFixed(2)}
+                        {pos.unrealizedPnL >= 0 ? '+' : ''}{money(pos.unrealizedPnL)}
                       </div>
                     </td>
                     <td>
@@ -276,11 +276,11 @@ export function Portfolio() {
                         {trade.action.replace('_', ' ')}
                       </span>
                     </td>
-                    <td className="mono">${trade.size.toFixed(2)}</td>
-                    <td className="mono">${trade.price.toFixed(2)}</td>
+                    <td className="mono">{money(trade.size)}</td>
+                    <td className="mono">{money(trade.price)}</td>
                     <td>
                       <span className="mono" style={{ fontWeight: 600, color: (trade.pnl || 0) >= 0 ? '#4ade80' : '#f87171' }}>
-                        {(trade.pnl || 0) >= 0 ? '+' : ''}${trade.pnl ? trade.pnl.toFixed(2) : '0.00'}
+                        {(trade.pnl || 0) >= 0 ? '+' : ''}{money(trade.pnl || 0)}
                       </span>
                     </td>
                     <td>

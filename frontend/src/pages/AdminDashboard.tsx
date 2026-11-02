@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import koreLogo from '../assets/kore-logo.jpg';
 import { API_URL } from '../api';
+import { formatMoney } from '../utils/money';
 
 const STORED_KEY = 'koreai_admin_token';
 const DEFAULT_ADMIN_TOKEN = 'koreai-admin-secret-2026';
@@ -43,14 +44,14 @@ function PlanBadge({ plan }: { plan?: string }) {
   if (p.includes('PREMIUM_PLUS') || p === 'PREMIUM_PLUS') {
     return (
       <span className="badge badge-green" style={{ fontSize: 10, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-        <Crown size={11} /> PLUS · $20/MO
+        <Crown size={11} /> PLUS · {formatMoney(10000)}/MO
       </span>
     );
   }
   if (p.includes('PREMIUM') || p === 'PREMIUM') {
     return (
       <span className="badge badge-amber" style={{ fontSize: 10, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-        <Sparkles size={11} /> PREMIUM · $10/MO
+        <Sparkles size={11} /> PREMIUM · {formatMoney(4000)}/MO
       </span>
     );
   }

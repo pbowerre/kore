@@ -1,42 +1,43 @@
 import { IsString, IsNotEmpty, IsNumber, IsArray, IsOptional } from 'class-validator';
 
 export class CreateAgentDto {
+  // TODO(phase-3): replace definite-assignment assertions with Zod-validated DTO
   @IsString()
   @IsNotEmpty()
-  name: string;
+  name!: string;
 
   @IsString()
   @IsNotEmpty()
-  slug: string;
+  slug!: string;
 
   @IsString()
   @IsOptional()
-  description: string;
+  description!: string;
 
   // Strategy config
   @IsArray()
   @IsString({ each: true })
-  marketCategories: string[];
+  marketCategories!: string[];
 
   @IsNumber()
-  minProbabilityEdge: number;
+  minProbabilityEdge!: number;
 
   @IsNumber()
-  minConfidence: number;
+  minConfidence!: number;
 
   @IsString()
-  liquidityPreference: string;
+  liquidityPreference!: string;
 
   // Risk config
   @IsNumber()
-  maxPositionSize: number;
+  maxPositionSize!: number;
 
   @IsNumber()
-  maxDailyLoss: number;
+  maxDailyLoss!: number;
 
   @IsNumber()
-  maxDrawdown: number;
+  maxDrawdown!: number;
 
   @IsNumber()
-  maxOpenPositions: number;
+  maxOpenPositions!: number;
 }

@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { deployAgentApi } from '../api';
+import { formatMoney, toMinor } from '../utils/money';
 
 export function DeployAgentModal() {
   const { 
@@ -43,7 +44,7 @@ export function DeployAgentModal() {
     if (!hasSufficientFunds) {
       setDeployResult({
         success: false,
-        message: `Insufficient wallet balance ($${currentBalance.toFixed(2)} available). Please fund your wallet first.`,
+        message: `Insufficient wallet balance (${formatMoney(toMinor(currentBalance))} available). Please fund your wallet first.`,
       });
       return;
     }

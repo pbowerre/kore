@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { API_URL, depositFundsApi } from '../api';
+import { toMinor, fromMinor, formatMoney } from '../utils/money';
 
 export type PlanType = 'FREE' | 'PREMIUM' | 'PREMIUM_PLUS';
 export type OperatingMode = 'TEST' | 'LIVE';
@@ -34,7 +35,7 @@ export const PLAN_CONFIGS: Record<PlanType, PlanConfig> = {
   },
   PREMIUM: {
     name: 'Premium Plan',
-    price: 10,
+    price: 40,
     maxCustomAgents: 3,
     maxPlatformAgents: 3,
     dailyTradesLimit: 'UNLIMITED',
@@ -47,7 +48,7 @@ export const PLAN_CONFIGS: Record<PlanType, PlanConfig> = {
   },
   PREMIUM_PLUS: {
     name: 'Premium Plus Plan',
-    price: 20,
+    price: 100,
     maxCustomAgents: 5,
     maxPlatformAgents: 5,
     dailyTradesLimit: 2, // 2 trades per day per agent
@@ -132,16 +133,16 @@ export function calculateWithdrawalFee(amount: number): FeeCalculation {
   } else {
     feePercent = 0.05;
   }
-  const feeAmount = +(amount * feePercent).toFixed(2);
-  const netAmount = +(amount - feeAmount).toFixed(2);
-  return { feePercent: +(feePercent * 100).toFixed(1), feeAmount, netAmount };
+  const feeAmount = fromMinor(toMinor(amount * feePercent));
+  const netAmount = fromMinor(toMinor(amount - feeAmount));
+  return { feePercent: Math.round(feePercent * 1e3) / 10, feeAmount, netAmount };
 }
 
 export function calculateTransactionFee(amount: number): FeeCalculation {
   if (amount <= 0) return { feePercent: 0, feeAmount: 0, netAmount: 0 };
   const feePercent = 0.005; // 0.5% flat
-  const feeAmount = +(amount * feePercent).toFixed(2);
-  const netAmount = +(amount - feeAmount).toFixed(2);
+  const feeAmount = fromMinor(toMinor(amount * feePercent));
+  const netAmount = fromMinor(toMinor(amount - feeAmount));
   return { feePercent: 0.5, feeAmount, netAmount };
 }
 
@@ -231,25 +232,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    const amountMinor = toMinor(amount);
     if (!updatedBalance) {
       updatedBalance = user.mode === 'LIVE' 
-        ? +(user.liveBalance + amount).toFixed(2)
-        : +(user.testBalance + amount).toFixed(2);
+        ? user.liveBalance + amountMinor
+        : user.testBalance + amountMinor;
     }
 
     setUser(prev => {
       if (prev.mode === 'LIVE') {
-        const nextLive = +(prev.liveBalance + amount).toFixed(2);
+        const nextLive = prev.liveBalance + amountMinor;
         return { ...prev, liveBalance: nextLive, walletBalance: nextLive };
       } else {
-        const nextTest = +(prev.testBalance + amount).toFixed(2);
+        const nextTest = prev.testBalance + amountMinor;
         return { ...prev, testBalance: nextTest, walletBalance: nextTest };
       }
     });
 
     return {
       success: true,
-      message: `Successfully deposited $${amount.toFixed(2)} ${user.mode === 'LIVE' ? 'real USDC' : 'testnet USDC'}.`,
+      message: `Successfully deposited ${formatMoney(amountMinor)} ${user.mode === 'LIVE' ? 'real USDC' : 'testnet USDC'}.`,
       newBalance: updatedBalance,
     };
   };
@@ -415,19 +417,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     const { feeAmount, netAmount } = calculateWithdrawalFee(amount);
     
+    const amountMinor = toMinor(amount);
     setUser(prev => {
       if (prev.mode === 'LIVE') {
-        const nextLive = +(prev.liveBalance - amount).toFixed(2);
+        const nextLive = prev.liveBalance - amountMinor;
         return { ...prev, liveBalance: nextLive, walletBalance: nextLive };
       } else {
-        const nextTest = +(prev.testBalance - amount).toFixed(2);
+        const nextTest = prev.testBalance - amountMinor;
         return { ...prev, testBalance: nextTest, walletBalance: nextTest };
       }
     });
 
     return {
       success: true,
-      message: `Successfully withdrew $${netAmount.toFixed(2)} (Fee: $${feeAmount.toFixed(2)}).`,
+      message: `Successfully withdrew ${formatMoney(toMinor(netAmount))} (Fee: ${formatMoney(toMinor(feeAmount))}).`,
       fee: feeAmount,
       net: netAmount,
     };

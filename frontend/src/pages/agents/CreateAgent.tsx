@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Sparkles, ArrowRight, Check, AlertTriangle, Loader2, ShieldCheck } from 'lucide-react';
 import { createAgent } from '../../api';
 import { useAuth } from '../../context/AuthContext';
+import { formatMoney } from '../../utils/money';
 
 const STEPS = ['Describe', 'Strategy', 'Risk', 'Simulation', 'Review'];
 
@@ -64,7 +65,7 @@ export function CreateAgent() {
           <h2 style={{ fontSize: 24, fontWeight: 800, margin: '0 0 12px' }}>Custom Agents Require Premium</h2>
           <p style={{ fontSize: 14, color: 'var(--muted-foreground)', lineHeight: 1.6, marginBottom: 28 }}>
             Users on the <strong>Free Plan</strong> can access only one platform-provided agent and community monetized agents (up to 2 trades/day). 
-            Upgrade to <strong>Premium ($10/mo)</strong> or <strong>Premium Plus ($20/mo)</strong> to create custom autonomous prediction strategies and monetize your agents.
+            Upgrade to <strong>Premium ({formatMoney(4000)}/mo)</strong> or <strong>Premium Plus ({formatMoney(10000)}/mo)</strong> to create custom autonomous prediction strategies and monetize your agents.
           </p>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 24 }}>
@@ -73,14 +74,14 @@ export function CreateAgent() {
               className="button button-solid"
               style={{ justifyContent: 'center', padding: '12px 16px' }}
             >
-              Upgrade to Premium ($10/mo)
+              Upgrade to Premium ({formatMoney(4000)}/mo)
             </button>
             <button 
               onClick={() => setPlan('PREMIUM_PLUS')}
               className="button button-outline"
               style={{ justifyContent: 'center', padding: '12px 16px', borderColor: 'var(--accent)', color: 'var(--accent)' }}
             >
-              Upgrade to Plus ($20/mo)
+              Upgrade to Plus ({formatMoney(10000)}/mo)
             </button>
           </div>
 

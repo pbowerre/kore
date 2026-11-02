@@ -30,11 +30,13 @@ export class AgentEngineController {
     return this.agentEngineService.getPlatformSummary();
   }
 
+  // TODO(phase-2): derive userId from JWT, 401 when absent
   @Get('portfolio/positions')
   async getPositions(@Query('userId') userId?: string) {
     return this.agentEngineService.getPositions(userId);
   }
 
+  // TODO(phase-2): derive userId from JWT, 401 when absent
   @Get('portfolio/trades')
   async getTrades(@Query('userId') userId?: string) {
     return this.agentEngineService.getTrades(userId);

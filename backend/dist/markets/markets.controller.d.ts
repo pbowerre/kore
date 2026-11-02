@@ -11,9 +11,13 @@ export declare class MarketsController {
         title: string;
         category: string;
         yesPrice: number;
+        yesPriceMinor: number | null;
         noPrice: number;
+        noPriceMinor: number | null;
         volume: number;
+        volumeMinor: number | null;
         liquidity: number;
+        liquidityMinor: number | null;
         endDate: Date | null;
         source: string;
     }[]>;
@@ -31,9 +35,13 @@ export declare class MarketsController {
             id: string;
             marketId: string;
             yesPrice: number;
+            yesPriceMinor: number | null;
             noPrice: number;
+            noPriceMinor: number | null;
             volume: number;
+            volumeMinor: number | null;
             liquidity: number;
+            liquidityMinor: number | null;
             timestamp: Date;
         }[];
     } & {
@@ -45,9 +53,13 @@ export declare class MarketsController {
         title: string;
         category: string;
         yesPrice: number;
+        yesPriceMinor: number | null;
         noPrice: number;
+        noPriceMinor: number | null;
         volume: number;
+        volumeMinor: number | null;
         liquidity: number;
+        liquidityMinor: number | null;
         endDate: Date | null;
         source: string;
     }>;

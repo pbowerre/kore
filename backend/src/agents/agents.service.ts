@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAgentDto } from './dto/create-agent.dto';
+import { toMinor } from '../common/money';
 
 @Injectable()
 export class AgentsService {
@@ -46,8 +47,8 @@ export class AgentsService {
         },
         riskConfig: {
           create: {
-            maxPositionSize: Number(maxPositionSize) || 100,
-            maxDailyLoss: Number(maxDailyLoss) || 200,
+            maxPositionSizeMinor: toMinor(Number(maxPositionSize) || 100),
+            maxDailyLossMinor: toMinor(Number(maxDailyLoss) || 200),
             maxDrawdown: Number(maxDrawdown) || 15,
             maxOpenPositions: Number(maxOpenPositions) || 5,
           },

@@ -6,6 +6,7 @@ import {
   Lock, LogOut 
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { formatMoney } from '../utils/money';
 
 export function Profile() {
   const { user, planConfig, setMode, resetTestBalance, logout, setFundModalOpen } = useAuth();
@@ -216,11 +217,11 @@ export function Profile() {
           <div style={{ display: 'flex', gap: 10 }}>
             {user.plan === 'FREE' ? (
               <Link to="/checkout?plan=PREMIUM" className="button button-solid" style={{ width: '100%', justifyContent: 'center' }}>
-                <Sparkles size={14} /> Upgrade to Premium ($10/mo) <ArrowRight size={14} />
+                <Sparkles size={14} /> Upgrade to Premium ({formatMoney(4000)}/mo) <ArrowRight size={14} />
               </Link>
             ) : (
               <Link to="/checkout?plan=PREMIUM_PLUS" className="button button-outline" style={{ width: '100%', justifyContent: 'center' }}>
-                <Crown size={14} /> Change to Premium Plus ($20/mo)
+                <Crown size={14} /> Change to Premium Plus ({formatMoney(10000)}/mo)
               </Link>
             )}
           </div>

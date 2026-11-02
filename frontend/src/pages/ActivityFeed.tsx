@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CircleAlert, Search, Activity } from 'lucide-react';
 import { fetchGlobalReasoningFeed } from '../api';
+import { toPercentString } from '../utils/money';
 
 const EVENT_ICONS: Record<string, { char: string; color: string }> = {
   MARKET_SCANNED:  { char: '⊙', color: '#7ba8e8' },
@@ -107,8 +108,8 @@ export function ActivityFeed() {
                 {e.metadata && e.type === 'RISK_CHECK' && <RiskDetails metadata={e.metadata} />}
                 {e.metadata && (e.type === 'TRADE_PROPOSED' || e.type === 'NO_TRADE') && (
                   <div style={{ display: 'flex', gap: 16, marginTop: 8, fontSize: 11, fontFamily: 'var(--app-font-mono)' }}>
-                    <span style={{ color: 'var(--muted-foreground)' }}>Market: <span style={{ color: 'var(--foreground)' }}>{(e.metadata.marketProbability * 100).toFixed(1)}%</span></span>
-                    <span style={{ color: 'var(--muted-foreground)' }}>Agent Est.: <span style={{ color: 'var(--primary)' }}>{(e.metadata.estimatedProbability * 100).toFixed(1)}%</span></span>
+                    <span style={{ color: 'var(--muted-foreground)' }}>Market: <span style={{ color: 'var(--foreground)' }}>{toPercentString(e.metadata.marketProbability)}</span></span>
+                    <span style={{ color: 'var(--muted-foreground)' }}>Agent Est.: <span style={{ color: 'var(--primary)' }}>{toPercentString(e.metadata.estimatedProbability)}</span></span>
                     <span style={{ color: 'var(--muted-foreground)' }}>Edge: <span style={{ color: 'var(--accent)' }}>{e.metadata.edge?.toFixed(1)}%</span></span>
                   </div>
                 )}

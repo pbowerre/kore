@@ -1,6 +1,7 @@
 import { Injectable, ConflictException, NotFoundException, UnauthorizedException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'crypto';
+import { toMinor } from '../common/money';
 
 const ADMIN_TOKEN = process.env.ADMIN_SECRET || 'koreai-admin-secret-2026';
 
@@ -23,10 +24,10 @@ export class AuthService {
         password: password || '',
         plan: 'FREE',
         mode: 'TEST',
-        testBalance: 10000.0,
-        liveBalance: 0.0,
+        testBalanceMinor: 1000000,
+        liveBalanceMinor: 0,
         tradesToday: 0,
-        creatorEarnings: 0.0,
+        creatorEarningsMinor: 0,
       },
     });
 
@@ -36,7 +37,7 @@ export class AuthService {
       data: {
         userId: user.id,
         address: walletAddress,
-        balance: 0.0,
+        balanceMinor: 0,
       },
     });
 
@@ -63,10 +64,13 @@ export class AuthService {
         email: user.email,
         plan: user.plan,
         mode: user.mode,
-        testBalance: user.testBalance,
-        liveBalance: user.liveBalance,
+        testBalance: user.testBalanceMinor,
+        liveBalance: user.liveBalanceMinor,
+        testBalanceMinor: user.testBalanceMinor,
+        liveBalanceMinor: user.liveBalanceMinor,
         tradesToday: user.tradesToday,
-        creatorEarnings: user.creatorEarnings,
+        creatorEarnings: user.creatorEarningsMinor,
+        creatorEarningsMinor: user.creatorEarningsMinor,
         createdAt: user.createdAt,
         walletAddress: wallet.address,
       },
@@ -90,14 +94,14 @@ export class AuthService {
           password: password || '',
           plan: 'FREE',
           mode: 'TEST',
-          testBalance: 10000.0,
-          liveBalance: 0.0,
+          testBalanceMinor: 1000000,
+          liveBalanceMinor: 0,
           tradesToday: 0,
-          creatorEarnings: 0.0,
+          creatorEarningsMinor: 0,
           wallets: {
             create: {
               address: walletAddress,
-              balance: 0.0,
+              balanceMinor: 0,
             },
           },
         },
@@ -115,7 +119,7 @@ export class AuthService {
         data: {
           userId: user.id,
           address: walletAddress,
-          balance: 0.0,
+          balanceMinor: 0,
         },
       });
     }
@@ -128,10 +132,13 @@ export class AuthService {
         email: user.email,
         plan: user.plan,
         mode: user.mode,
-        testBalance: user.testBalance,
-        liveBalance: user.liveBalance,
+        testBalance: user.testBalanceMinor,
+        liveBalance: user.liveBalanceMinor,
+        testBalanceMinor: user.testBalanceMinor,
+        liveBalanceMinor: user.liveBalanceMinor,
         tradesToday: user.tradesToday,
-        creatorEarnings: user.creatorEarnings,
+        creatorEarnings: user.creatorEarningsMinor,
+        creatorEarningsMinor: user.creatorEarningsMinor,
         createdAt: user.createdAt,
         walletAddress,
       },
@@ -181,9 +188,10 @@ export class AuthService {
       throw new NotFoundException('User not found');
     }
 
+    const amountMinor = toMinor(amount);
     const updateData = mode === 'LIVE'
-      ? { liveBalance: +(user.liveBalance + amount).toFixed(2) }
-      : { testBalance: +(user.testBalance + amount).toFixed(2) };
+      ? { liveBalanceMinor: { increment: amountMinor } }
+      : { testBalanceMinor: { increment: amountMinor } };
 
     const updated = await this.prisma.user.update({
       where: { id: userId },
@@ -193,11 +201,14 @@ export class AuthService {
     return {
       success: true,
       mode,
-      amount,
+      amount: amountMinor,
+      amountMinor,
       txHash: txHash || `0x${Math.random().toString(16).substring(2, 42)}`,
-      testBalance: updated.testBalance,
-      liveBalance: updated.liveBalance,
-      walletBalance: mode === 'LIVE' ? updated.liveBalance : updated.testBalance,
+      testBalance: updated.testBalanceMinor,
+      liveBalance: updated.liveBalanceMinor,
+      walletBalance: mode === 'LIVE' ? updated.liveBalanceMinor : updated.testBalanceMinor,
+      testBalanceMinor: updated.testBalanceMinor,
+      liveBalanceMinor: updated.liveBalanceMinor,
     };
   }
 
@@ -249,8 +260,8 @@ export class AuthService {
       data: {
         ...(data.plan ? { plan: data.plan } : {}),
         ...(data.mode ? { mode: data.mode } : {}),
-        ...(typeof data.testBalance === 'number' ? { testBalance: data.testBalance } : {}),
-        ...(typeof data.liveBalance === 'number' ? { liveBalance: data.liveBalance } : {}),
+        ...(typeof data.testBalance === 'number' ? { testBalanceMinor: toMinor(data.testBalance) } : {}),
+        ...(typeof data.liveBalance === 'number' ? { liveBalanceMinor: toMinor(data.liveBalance) } : {}),
       },
     });
     return updated;

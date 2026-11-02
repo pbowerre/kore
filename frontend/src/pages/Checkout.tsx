@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import koreLogo from '../assets/kore-logo.jpg';
 import { useAuth, type PlanType, PLAN_CONFIGS } from '../context/AuthContext';
+import { formatMoney, toMinor } from '../utils/money';
 
 import { upgradePlanApi } from '../api';
 
@@ -141,7 +142,7 @@ export function Checkout() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 13, color: 'var(--foreground)' }}>
                   <Sparkles size={14} style={{ color: 'var(--accent)' }} /> Premium
                 </div>
-                <div className="mono" style={{ fontSize: 18, fontWeight: 800, marginTop: 4 }}>$10<span style={{ fontSize: 11, color: 'var(--muted-foreground)' }}>/mo</span></div>
+                <div className="mono" style={{ fontSize: 18, fontWeight: 800, marginTop: 4 }}>{formatMoney(4000)}<span style={{ fontSize: 11, color: 'var(--muted-foreground)' }}>/mo</span></div>
               </div>
 
               <div 
@@ -158,7 +159,7 @@ export function Checkout() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 13, color: 'var(--foreground)' }}>
                   <Crown size={14} style={{ color: '#67d1a4' }} /> Premium Plus
                 </div>
-                <div className="mono" style={{ fontSize: 18, fontWeight: 800, marginTop: 4 }}>$20<span style={{ fontSize: 11, color: 'var(--muted-foreground)' }}>/mo</span></div>
+                <div className="mono" style={{ fontSize: 18, fontWeight: 800, marginTop: 4 }}>{formatMoney(10000)}<span style={{ fontSize: 11, color: 'var(--muted-foreground)' }}>/mo</span></div>
               </div>
             </div>
 
@@ -179,7 +180,7 @@ export function Checkout() {
             <div style={{ borderTop: '1px solid var(--border)', paddingTop: 16 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 8, color: 'var(--muted-foreground)' }}>
                 <span>Subtotal (Monthly):</span>
-                <span className="mono">${planInfo.price}.00</span>
+                <span className="mono">{formatMoney(toMinor(planInfo.price))}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 8, color: 'var(--muted-foreground)' }}>
                 <span>Platform Setup Fee:</span>
@@ -187,7 +188,7 @@ export function Checkout() {
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 16, fontWeight: 800, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
                 <span>Total Due Today:</span>
-                <span className="mono" style={{ color: 'var(--primary)', fontSize: 18 }}>${planInfo.price}.00 USD</span>
+                <span className="mono" style={{ color: 'var(--primary)', fontSize: 18 }}>{formatMoney(toMinor(planInfo.price))} USD</span>
               </div>
             </div>
 
@@ -375,7 +376,7 @@ export function Checkout() {
                   {isProcessing ? (
                     <><Loader2 size={16} className="animate-spin" style={{ marginRight: 8 }} /> Authorizing Card…</>
                   ) : (
-                    <>Pay ${planInfo.price}.00 / Month <ArrowRight size={15} /></>
+                    <>Pay {formatMoney(toMinor(planInfo.price))} / Month <ArrowRight size={15} /></>
                   )}
                 </button>
               </div>

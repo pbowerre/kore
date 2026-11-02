@@ -17,12 +17,12 @@ export declare class WaitlistService {
     getAll(): Promise<{
         total: number;
         entries: {
-            id: string;
             name: string;
+            id: string;
+            createdAt: Date;
             email: string;
             referralCode: string;
             referredBy: string | null;
-            createdAt: Date;
         }[];
     }>;
 }
