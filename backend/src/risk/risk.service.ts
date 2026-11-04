@@ -11,6 +11,8 @@ export interface RiskCheck {
 
 export interface RiskEvaluationResult {
   approved: boolean;
+  failureCode?: string;
+  failureRule?: string;
   reasons: string[];
   checks: RiskCheck[];
 }
@@ -21,51 +23,86 @@ export class RiskService {
 
   async evaluateProposal(
     proposal: TradeProposal, 
-    agent: Agent & { riskConfig: AgentRiskConfig | null }
+    agent: Agent & { riskConfig: AgentRiskConfig | null; currentDrawdownPct?: number }
   ): Promise<RiskEvaluationResult> {
     const checks: RiskCheck[] = [];
-    let approved = true;
     const reasons: string[] = [];
 
     // 1. Agent Status Check
     if (agent.status !== 'ACTIVE' && agent.status !== 'PAPER_TRADING') {
-      checks.push({ rule: 'AGENT_STATUS', passed: false, message: `Agent is not active (Status: ${agent.status})` });
-      approved = false;
-      reasons.push('Agent is paused or stopped');
-    } else {
-      checks.push({ rule: 'AGENT_STATUS', passed: true, message: 'Agent is active' });
+      checks.push({ rule: 'agentStatus', passed: false, message: `Agent is not active (Status: ${agent.status})` });
+      return {
+        approved: false,
+        failureCode: 'RISK_POSITION_LIMIT',
+        failureRule: 'agentStatus',
+        reasons: ['Agent is paused or stopped'],
+        checks,
+      };
     }
 
     if (!agent.riskConfig) {
-      return { approved: false, reasons: ['Missing risk configuration'], checks };
+      return {
+        approved: false,
+        failureCode: 'RISK_POSITION_LIMIT',
+        failureRule: 'missingRiskConfig',
+        reasons: ['Missing risk configuration'],
+        checks,
+      };
     }
 
-    // 2. Maximum Position Size
+    // 2. Maximum Drawdown Check
+    const currentDrawdown = agent.currentDrawdownPct ?? 0;
+    if (agent.riskConfig.maxDrawdown && currentDrawdown >= agent.riskConfig.maxDrawdown) {
+      checks.push({
+        rule: 'maxDrawdown',
+        passed: false,
+        message: `Current drawdown ${currentDrawdown}% exceeds limit ${agent.riskConfig.maxDrawdown}%`,
+      });
+      return {
+        approved: false,
+        failureCode: 'RISK_DRAWDOWN',
+        failureRule: 'maxDrawdown',
+        reasons: ['Max drawdown limit exceeded'],
+        checks,
+      };
+    }
+
+    // 3. Maximum Position Size
     if (proposal.suggestedSizeMinor > agent.riskConfig.maxPositionSizeMinor) {
       checks.push({
-        rule: 'POSITION_LIMIT',
+        rule: 'maxPositionSizeMinor',
         passed: false,
         message: `Suggested size $${fromMinor(proposal.suggestedSizeMinor)} exceeds limit $${fromMinor(agent.riskConfig.maxPositionSizeMinor)}`,
       });
-      approved = false;
-      reasons.push('Position limit exceeded');
-    } else {
-      checks.push({ rule: 'POSITION_LIMIT', passed: true, message: 'Position size within limits' });
+      return {
+        approved: false,
+        failureCode: 'RISK_POSITION_LIMIT',
+        failureRule: 'maxPositionSizeMinor',
+        reasons: ['Position limit exceeded'],
+        checks,
+      };
     }
 
-    // 3. Maximum Open Positions
+    // 4. Maximum Open Positions
     const openPositionsCount = await this.prisma.position.count({
       where: { agentId: agent.id, status: 'OPEN' }
     });
     
     if (openPositionsCount >= agent.riskConfig.maxOpenPositions) {
-      checks.push({ rule: 'MAX_POSITIONS', passed: false, message: `Agent already has ${openPositionsCount} open positions` });
-      approved = false;
-      reasons.push('Max open positions reached');
-    } else {
-      checks.push({ rule: 'MAX_POSITIONS', passed: true, message: 'Open positions within limits' });
+      checks.push({
+        rule: 'maxOpenPositions',
+        passed: false,
+        message: `Agent already has ${openPositionsCount} open positions (limit: ${agent.riskConfig.maxOpenPositions})`,
+      });
+      return {
+        approved: false,
+        failureCode: 'RISK_OPEN_LIMIT',
+        failureRule: 'maxOpenPositions',
+        reasons: ['Max open positions reached'],
+        checks,
+      };
     }
 
-    return { approved, reasons, checks };
+    return { approved: true, reasons: [], checks };
   }
 }

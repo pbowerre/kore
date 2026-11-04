@@ -2,12 +2,20 @@ import { Injectable, ConflictException, NotFoundException, UnauthorizedException
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'crypto';
 import { toMinor } from '../common/money';
+import { LedgerService } from '../ledger/ledger.service';
 
 const ADMIN_TOKEN = process.env.ADMIN_SECRET || 'koreai-admin-secret-2026';
 
 @Injectable()
 export class AuthService {
-  constructor(private prisma: PrismaService) {}
+  private ledger: LedgerService;
+
+  constructor(
+    private prisma: PrismaService,
+    ledgerService?: LedgerService,
+  ) {
+    this.ledger = ledgerService || new LedgerService(this.prisma);
+  }
 
   async signup(name: string, email: string, password?: string, _requestedPlan: string = 'FREE') {
     const cleanEmail = email.toLowerCase().trim();
@@ -182,6 +190,9 @@ export class AuthService {
     if (amount <= 0) {
       throw new BadRequestException('Deposit amount must be greater than 0.');
     }
+    if (amount > 100000) {
+      throw new BadRequestException('Deposit amount exceeds maximum limit of $100,000.');
+    }
 
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
@@ -189,26 +200,92 @@ export class AuthService {
     }
 
     const amountMinor = toMinor(amount);
-    const updateData = mode === 'LIVE'
-      ? { liveBalanceMinor: { increment: amountMinor } }
-      : { testBalanceMinor: { increment: amountMinor } };
 
-    const updated = await this.prisma.user.update({
-      where: { id: userId },
-      data: updateData,
-    });
+    if (mode === 'LIVE') {
+      const updated = await this.prisma.user.update({
+        where: { id: userId },
+        data: { liveBalanceMinor: { increment: amountMinor } },
+      });
+
+      return {
+        success: true,
+        mode,
+        amount: amountMinor,
+        amountMinor,
+        txHash: txHash || `0x${randomBytes(20).toString('hex')}`,
+        testBalance: updated.testBalanceMinor,
+        liveBalance: updated.liveBalanceMinor,
+        walletBalance: updated.liveBalanceMinor,
+        testBalanceMinor: updated.testBalanceMinor,
+        liveBalanceMinor: updated.liveBalanceMinor,
+      };
+    }
+
+    // Post to Ledger: PLATFORM treasury -> user cash, updating User.testBalanceMinor cache
+    const { newBalanceMinor } = await this.ledger.deposit(userId, amountMinor, undefined, txHash);
+    const reloaded = await this.prisma.user.findUnique({ where: { id: userId } });
 
     return {
       success: true,
       mode,
       amount: amountMinor,
       amountMinor,
-      txHash: txHash || `0x${Math.random().toString(16).substring(2, 42)}`,
-      testBalance: updated.testBalanceMinor,
-      liveBalance: updated.liveBalanceMinor,
-      walletBalance: mode === 'LIVE' ? updated.liveBalanceMinor : updated.testBalanceMinor,
-      testBalanceMinor: updated.testBalanceMinor,
-      liveBalanceMinor: updated.liveBalanceMinor,
+      txHash: txHash || `0x${randomBytes(20).toString('hex')}`,
+      testBalance: reloaded?.testBalanceMinor ?? newBalanceMinor,
+      liveBalance: reloaded?.liveBalanceMinor || 0,
+      walletBalance: reloaded?.testBalanceMinor ?? newBalanceMinor,
+      testBalanceMinor: reloaded?.testBalanceMinor ?? newBalanceMinor,
+      liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
+    };
+  }
+
+  async withdraw(userId: string, amount: number, mode: 'TEST' | 'LIVE' = 'TEST') {
+    if (amount <= 0) {
+      throw new BadRequestException('Withdrawal amount must be greater than 0.');
+    }
+
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    const amountMinor = toMinor(amount);
+
+    if (mode === 'LIVE') {
+      if (user.liveBalanceMinor < amountMinor) {
+        throw new BadRequestException('Insufficient live wallet balance.');
+      }
+      const updated = await this.prisma.user.update({
+        where: { id: userId },
+        data: { liveBalanceMinor: { decrement: amountMinor } },
+      });
+      return {
+        success: true,
+        mode,
+        amount: amountMinor,
+        amountMinor,
+        testBalance: updated.testBalanceMinor,
+        liveBalance: updated.liveBalanceMinor,
+        walletBalance: updated.liveBalanceMinor,
+        testBalanceMinor: updated.testBalanceMinor,
+        liveBalanceMinor: updated.liveBalanceMinor,
+      };
+    }
+
+    // Post to Ledger: user cash -> PLATFORM treasury, checking balanceOf inside transaction
+    const { newBalanceMinor } = await this.ledger.withdraw(userId, amountMinor);
+    const reloaded = await this.prisma.user.findUnique({ where: { id: userId } });
+
+    return {
+      success: true,
+      mode,
+      amount: amountMinor,
+      amountMinor,
+      testBalance: newBalanceMinor,
+      liveBalance: reloaded?.liveBalanceMinor || 0,
+      walletBalance: newBalanceMinor,
+      testBalanceMinor: newBalanceMinor,
+      liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
     };
   }
 
@@ -251,19 +328,58 @@ export class AuthService {
     return user;
   }
 
-  async updateUser(userId: string, data: Partial<{ plan: string; mode: 'TEST' | 'LIVE'; testBalance: number; liveBalance: number }>, secret: string) {
+  async updateUser(
+    userId: string,
+    data: Partial<{
+      plan: string;
+      mode: 'TEST' | 'LIVE';
+      testBalance: number;
+      liveBalance: number;
+      testBalanceMinor: number;
+      liveBalanceMinor: number;
+      reason: string;
+    }>,
+    secret: string,
+  ) {
     if (secret !== ADMIN_TOKEN) {
       throw new UnauthorizedException('Invalid admin token.');
     }
-    const updated = await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        ...(data.plan ? { plan: data.plan } : {}),
-        ...(data.mode ? { mode: data.mode } : {}),
-        ...(typeof data.testBalance === 'number' ? { testBalanceMinor: toMinor(data.testBalance) } : {}),
-        ...(typeof data.liveBalance === 'number' ? { liveBalanceMinor: toMinor(data.liveBalance) } : {}),
-      },
-    });
-    return updated;
+
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found.');
+
+    const targetTestBalanceMinor =
+      typeof data.testBalanceMinor === 'number'
+        ? data.testBalanceMinor
+        : typeof data.testBalance === 'number'
+        ? toMinor(data.testBalance)
+        : undefined;
+
+    if (targetTestBalanceMinor !== undefined) {
+      if (!data.reason || !data.reason.trim()) {
+        throw new BadRequestException('A reason string is strictly required for admin balance adjustments.');
+      }
+      const deltaMinor = targetTestBalanceMinor - user.testBalanceMinor;
+      await this.ledger.adminAdjustBalance(userId, deltaMinor, data.reason);
+    }
+
+    const otherUpdates: any = {};
+    if (data.plan) otherUpdates.plan = data.plan;
+    if (data.mode) otherUpdates.mode = data.mode;
+    if (typeof data.liveBalanceMinor === 'number') {
+      otherUpdates.liveBalanceMinor = data.liveBalanceMinor;
+    } else if (typeof data.liveBalance === 'number') {
+      otherUpdates.liveBalanceMinor = toMinor(data.liveBalance);
+    }
+
+    if (Object.keys(otherUpdates).length > 0) {
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: otherUpdates,
+      });
+    }
+
+    const updated = await this.prisma.user.findUnique({ where: { id: userId } });
+    return updated!;
   }
 }

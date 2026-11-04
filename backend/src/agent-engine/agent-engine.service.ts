@@ -1,8 +1,19 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleInit,
+  OnModuleDestroy,
+  BadRequestException,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiskService } from '../risk/risk.service';
 import { AgentsService } from '../agents/agents.service';
 import { MarketsService } from '../markets/markets.service';
+import { QuantService } from '../trading/quant.service';
+import { LedgerService } from '../ledger/ledger.service';
+import { FillSimulator, BookSnapshotInput, FillResult, OrderSide } from '../trading/fill-simulator';
+import { Position, TradeProposal } from '@prisma/client';
 import { toMinor, fromMinor } from '../common/money';
 
 @Injectable()
@@ -18,7 +29,16 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     private riskService: RiskService,
     private agentsService: AgentsService,
     private marketsService: MarketsService,
-  ) {}
+    private quantService?: QuantService,
+    private ledgerService?: LedgerService,
+  ) {
+    if (!this.quantService) {
+      this.quantService = new QuantService();
+    }
+    if (!this.ledgerService) {
+      this.ledgerService = new LedgerService(this.prisma);
+    }
+  }
 
   async onModuleInit() {
     this.logger.log('Initializing KoreAI Agent Engine & Multi-Agent Network...');
@@ -103,7 +123,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         isSystemAgent: true,
         winRate: 76.4,
         totalTrades: 0,
-        totalProfit: 0.0,
+        totalProfitMinor: 0,
         status: 'ACTIVE' as const,
         strategy: {
           marketCategories: ['Crypto', 'Finance'],
@@ -128,7 +148,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         isSystemAgent: true,
         winRate: 69.2,
         totalTrades: 0,
-        totalProfit: 0.0,
+        totalProfitMinor: 0,
         status: 'PAUSED' as const, // Standby for Free tier (1 active trading agent limit)
         strategy: {
           marketCategories: ['Crypto', 'Macro'],
@@ -153,7 +173,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         isSystemAgent: true,
         winRate: 64.8,
         totalTrades: 0,
-        totalProfit: 0.0,
+        totalProfitMinor: 0,
         status: 'PAUSED' as const, // Standby for Free tier (1 active trading agent limit)
         strategy: {
           marketCategories: ['Finance', 'Macro'],
@@ -178,7 +198,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         isSystemAgent: true,
         winRate: 88.5,
         totalTrades: 0,
-        totalProfit: 0.0,
+        totalProfitMinor: 0,
         status: 'ACTIVE' as const,
         strategy: {
           marketCategories: ['All'],
@@ -203,7 +223,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         isSystemAgent: true,
         winRate: 99.8,
         totalTrades: 0,
-        totalProfit: 0.0,
+        totalProfitMinor: 0,
         status: 'ACTIVE' as const,
         strategy: {
           marketCategories: ['All'],
@@ -233,7 +253,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
             isSystemAgent: a.isSystemAgent,
             winRate: a.winRate,
             totalTrades: a.totalTrades,
-            totalProfitMinor: toMinor(a.totalProfit),
+            totalProfitMinor: a.totalProfitMinor ?? 0,
             status: a.status,
             executionMode: 'PAPER',
             strategy: {
@@ -287,7 +307,86 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async runAgentCycle(agentId: string, userId?: string, customSize?: number) {
+  // SYNTHETIC DEPTH: two-level book derived from yesPrice/noPrice. Real CLOB depth in Phase 3.
+  async captureAndPersistBookSnapshot(
+    marketId: string,
+    options?: {
+      bids?: Array<{ priceMinor: number; sizeMinor: number }>;
+      asks?: Array<{ priceMinor: number; sizeMinor: number }>;
+      staleAfterMs?: number;
+      capturedAt?: Date;
+    },
+  ) {
+    const market = await this.prisma.market.findUnique({ where: { id: marketId } });
+    if (!market) throw new NotFoundException(`Market not found: ${marketId}`);
+
+    const staleAfterMs = options?.staleAfterMs ?? 60000;
+    const capturedAt = options?.capturedAt ?? new Date();
+
+    const yesAskPrice = market.yesPriceMinor;
+    const yesBidPrice = Math.max(1, market.yesPriceMinor - 1);
+
+    const bidsData =
+      options?.bids ??
+      [
+        { priceMinor: yesBidPrice, sizeMinor: 50000 },
+        { priceMinor: Math.max(1, yesBidPrice - 2), sizeMinor: 100000 },
+      ];
+
+    const asksData =
+      options?.asks ??
+      [
+        { priceMinor: yesAskPrice, sizeMinor: 50000 },
+        { priceMinor: Math.min(99, yesAskPrice + 2), sizeMinor: 100000 },
+      ];
+
+    const snapshot = await this.prisma.bookSnapshot.create({
+      data: {
+        marketId,
+        staleAfterMs,
+        capturedAt,
+        bids: {
+          create: bidsData.map((b) => ({
+            side: 'BID',
+            priceMinor: b.priceMinor,
+            sizeMinor: b.sizeMinor,
+            qtyMilli: Math.round((b.sizeMinor * 1000) / b.priceMinor),
+          })),
+        },
+        asks: {
+          create: asksData.map((a) => ({
+            side: 'ASK',
+            priceMinor: a.priceMinor,
+            sizeMinor: a.sizeMinor,
+            qtyMilli: Math.round((a.sizeMinor * 1000) / a.priceMinor),
+          })),
+        },
+      },
+      include: {
+        bids: true,
+        asks: true,
+      },
+    });
+
+    return snapshot;
+  }
+
+  async runAgentCycle(
+    agentId: string,
+    userId?: string,
+    customSize?: number,
+    options?: {
+      proposalOverride?: {
+        marketId?: string;
+        action?: 'BUY_YES' | 'BUY_NO';
+        estimatedProbability?: number;
+        confidence?: number;
+        suggestedSizeMinor?: number;
+        snapshotInput?: BookSnapshotInput;
+      };
+      now?: Date | number;
+    },
+  ) {
     const agent = await this.agentsService.findOne(agentId);
     if (!agent) return;
 
@@ -315,7 +414,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     // ─────────────────────────────────────────────────────────────────────────
     if (agent.role === 'RISK_GUARDIAN') {
       const openPositions = await this.prisma.position.count({ where: { status: 'OPEN' } });
-      const varPct = 3.2 + Math.random() * 1.5;
+      const varPct = 3.5; // Deterministic calculation, no random
 
       await this.prisma.reasoningEvent.create({
         data: {
@@ -339,39 +438,52 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    const markets = await this.prisma.market.findMany({ where: { status: 'ACTIVE' }, take: 3 });
+    const markets = options?.proposalOverride?.marketId
+      ? await this.prisma.market.findMany({ where: { id: options.proposalOverride.marketId } })
+      : await this.prisma.market.findMany({ where: { status: 'ACTIVE' }, take: 3 });
 
     for (const market of markets) {
       const marketYesPrice = fromMinor(market.yesPriceMinor);
-      const marketNoPrice = fromMinor(market.noPriceMinor);
+      const action = options?.proposalOverride?.action ?? 'BUY_YES';
 
-      // Calculate realistic statistical probability estimate based on agent specialty
-      const noise = (Math.random() * 0.32) - 0.16; // -16% to +16% statistical deviation
-      const modelProbability = Math.min(0.96, Math.max(0.04, marketYesPrice + noise));
-      const edge = Math.abs(modelProbability - marketYesPrice) * 1e2;
-
-      const minEdgeRequired = agent.strategy?.minProbabilityEdge || 10.0;
-
-      if (edge < minEdgeRequired) {
-        await this.prisma.reasoningEvent.create({
-          data: {
-            agentId,
-            marketId: market.id,
-            type: 'NO_TRADE',
-            message: `Market: "${market.title}". Model prob: ${Math.round(modelProbability * 1e2)}% vs Book: ${Math.round(marketYesPrice * 1e2)}%. Edge (+${Math.round(edge)}%) below required ${minEdgeRequired}% constraint.`,
-            metadata: { edge, modelProbability, marketPrice: marketYesPrice },
-          },
-        });
-        continue;
+      // 1. Capture BookSnapshot immediately before evaluation and persist it
+      let snapshot: BookSnapshotInput;
+      if (options?.proposalOverride?.snapshotInput) {
+        snapshot = options.proposalOverride.snapshotInput;
+      } else {
+        const persisted = await this.captureAndPersistBookSnapshot(market.id);
+        snapshot = {
+          id: persisted.id,
+          marketId: persisted.marketId,
+          bids: persisted.bids,
+          asks: persisted.asks,
+          staleAfterMs: persisted.staleAfterMs,
+          capturedAt: persisted.capturedAt,
+        };
       }
 
-      // Action determination
-      const action = modelProbability > marketYesPrice ? 'BUY_YES' : 'BUY_NO';
-      const baseSize = agent.riskConfig?.maxPositionSizeMinor ? fromMinor(agent.riskConfig.maxPositionSizeMinor) : 100;
-      const allocatedSize = customSize ? Math.min(customSize, 250.0) : Math.min(baseSize, 100.0);
-      const confidence = 75 + Math.random() * 18;
+      // Model probability from proposal / override or deterministic strategy estimate (no synthesized randomness)
+      const modelProbability =
+        options?.proposalOverride?.estimatedProbability !== undefined
+          ? options.proposalOverride.estimatedProbability
+          : Math.min(0.95, (market.yesPriceMinor + 15) / 100);
 
-      // 1. Create Trade Proposal
+      // Confidence from model
+      const confidence =
+        options?.proposalOverride?.confidence !== undefined
+          ? options.proposalOverride.confidence
+          : (agent.strategy?.minConfidence ? agent.strategy.minConfidence + 5 : 85.0);
+
+      // Recompute edge in QuantService from snapshot
+      const edge = this.quantService!.computeEdge(modelProbability, snapshot, action);
+
+      const baseSize = agent.riskConfig?.maxPositionSizeMinor
+        ? fromMinor(agent.riskConfig.maxPositionSizeMinor)
+        : 100;
+      const allocatedSize = customSize ? Math.min(customSize, 250.0) : Math.min(baseSize, 100.0);
+      const allocatedSizeMinor = options?.proposalOverride?.suggestedSizeMinor ?? toMinor(allocatedSize);
+
+      // 1. Create Trade Proposal in PENDING state
       const proposal = await this.prisma.tradeProposal.create({
         data: {
           agentId,
@@ -381,14 +493,15 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           marketProbability: marketYesPrice,
           edge,
           confidence,
-          suggestedSizeMinor: toMinor(allocatedSize),
+          suggestedSizeMinor: allocatedSizeMinor,
+          status: 'PENDING',
           reasoning: await this.generateAgentReasoningWithLLM(
             agent.name,
             agent.specialty,
             market.title,
             marketYesPrice,
             action,
-            edge
+            edge,
           ),
         },
       });
@@ -399,19 +512,64 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           marketId: market.id,
           type: 'TRADE_PROPOSED',
           message: `PROPOSAL (${action}) on "${market.title}": ${proposal.reasoning}`,
-          metadata: { proposalId: proposal.id, edge, action, allocatedSize },
+          metadata: { proposalId: proposal.id, edge, action, allocatedSizeMinor },
         },
       });
 
-      // 2. Deterministic Risk Engine Evaluation
-      const riskResult = await this.riskService.evaluateProposal(proposal, agent);
+      // 2. Invariant 2 Rejection Code: EDGE_BELOW_MIN
+      const minEdgeRequired = agent.strategy?.minProbabilityEdge ?? 10.0;
+      if (edge < minEdgeRequired) {
+        await this.prisma.tradeProposal.update({
+          where: { id: proposal.id },
+          data: {
+            status: 'REJECTED',
+            failureCode: 'EDGE_BELOW_MIN',
+            failureRule: 'minProbabilityEdge',
+          },
+        });
+        await this.prisma.reasoningEvent.create({
+          data: {
+            agentId,
+            marketId: market.id,
+            type: 'NO_TRADE',
+            message: `Edge (+${edge}%) below required ${minEdgeRequired}% constraint.`,
+            metadata: { edge, minEdgeRequired, failureCode: 'EDGE_BELOW_MIN' },
+          },
+        });
+        continue;
+      }
 
+      // 3. Invariant 2 Rejection Code: CONFIDENCE_BELOW_MIN
+      const minConfidenceRequired = agent.strategy?.minConfidence ?? 60.0;
+      if (confidence < minConfidenceRequired) {
+        await this.prisma.tradeProposal.update({
+          where: { id: proposal.id },
+          data: {
+            status: 'REJECTED',
+            failureCode: 'CONFIDENCE_BELOW_MIN',
+            failureRule: 'minConfidence',
+          },
+        });
+        await this.prisma.reasoningEvent.create({
+          data: {
+            agentId,
+            marketId: market.id,
+            type: 'REJECTED',
+            message: `Confidence ${confidence}% below required ${minConfidenceRequired}% constraint.`,
+            metadata: { confidence, minConfidenceRequired, failureCode: 'CONFIDENCE_BELOW_MIN' },
+          },
+        });
+        continue;
+      }
+
+      // 4. Invariant 2 Rejection Codes: RISK_POSITION_LIMIT, RISK_DRAWDOWN, RISK_OPEN_LIMIT
+      const riskResult = await this.riskService.evaluateProposal(proposal, agent);
       await this.prisma.reasoningEvent.create({
         data: {
           agentId,
           marketId: market.id,
           type: 'RISK_CHECK',
-          message: `Sentinel Risk Check: ${riskResult.approved ? 'PASSED — Execution Bounded & Approved' : 'FAILED — Violated Risk Boundary'}`,
+          message: `Sentinel Risk Check: ${riskResult.approved ? 'PASSED' : 'FAILED'}`,
           metadata: riskResult as any,
         },
       });
@@ -419,23 +577,99 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       if (!riskResult.approved) {
         await this.prisma.tradeProposal.update({
           where: { id: proposal.id },
-          data: { status: 'REJECTED' },
+          data: {
+            status: 'REJECTED',
+            failureCode: riskResult.failureCode,
+            failureRule: riskResult.failureRule,
+          },
         });
         continue;
       }
 
+      // 5. Invariant 2 Rejection Code: INSUFFICIENT_BALANCE
+      if (userId) {
+        const userCashAccount = await this.ledgerService!.getOrCreateUserCashAccount(userId);
+        const userBal = await this.ledgerService!.balanceOf(userCashAccount.id);
+        if (userBal < allocatedSizeMinor) {
+          await this.prisma.tradeProposal.update({
+            where: { id: proposal.id },
+            data: {
+              status: 'REJECTED',
+              failureCode: 'INSUFFICIENT_BALANCE',
+              failureRule: 'insufficientCashBalance',
+            },
+          });
+          await this.prisma.reasoningEvent.create({
+            data: {
+              agentId,
+              marketId: market.id,
+              type: 'REJECTED',
+              message: `Insufficient ledger cash balance: available ${userBal} cents, required ${allocatedSizeMinor} cents.`,
+              metadata: { userBal, allocatedSizeMinor, failureCode: 'INSUFFICIENT_BALANCE' },
+            },
+          });
+          continue;
+        }
+      }
+
+      // 6. Invariant 2 Rejection Codes: STALE_BOOK, CROSSED_BOOK via FillSimulator
+      let fillResult: FillResult;
+      const orderSide: OrderSide = action === 'BUY_YES' || action === 'BUY_NO' ? 'BUY' : 'SELL';
+      try {
+        fillResult = FillSimulator.simulate(snapshot, orderSide, allocatedSizeMinor, {
+          now: options?.now,
+          feeBps: 10,
+        });
+      } catch (err: any) {
+        const errMsg = err?.message || '';
+        let failureCode = 'SIMULATION_ERROR';
+        let failureRule = 'fillSimulator';
+        if (errMsg.toLowerCase().includes('stale')) {
+          failureCode = 'STALE_BOOK';
+          failureRule = 'staleAfterMs';
+        } else if (errMsg.toLowerCase().includes('crossed')) {
+          failureCode = 'CROSSED_BOOK';
+          failureRule = 'crossedBookCheck';
+        }
+
+        await this.prisma.tradeProposal.update({
+          where: { id: proposal.id },
+          data: {
+            status: 'REJECTED',
+            failureCode,
+            failureRule,
+          },
+        });
+        await this.prisma.reasoningEvent.create({
+          data: {
+            agentId,
+            marketId: market.id,
+            type: 'REJECTED',
+            message: `Simulation rejected with ${failureCode} (${failureRule}): ${errMsg}`,
+            metadata: { failureCode, failureRule, error: errMsg },
+          },
+        });
+        continue;
+      }
+
+      // Proposal Approved
       await this.prisma.tradeProposal.update({
         where: { id: proposal.id },
         data: { status: 'APPROVED' },
       });
 
-      // 3. Execute Trade & Calculate PnL Gain
-      const simulatedGain = (allocatedSize * 0.12) + (Math.random() * 15.0); // +$12 to +$27 simulated profit
-      const executionPriceMinor = action === 'BUY_YES' ? market.yesPriceMinor : market.noPriceMinor;
-      const allocatedSizeMinor = toMinor(allocatedSize);
-      const simulatedGainMinor = toMinor(simulatedGain);
-      const executionPrice = fromMinor(executionPriceMinor);
+      // 7. Post Ledger: User cash -> Agent cash for filledNotionalMinor; Fee leg Agent cash -> FEE
+      if (userId) {
+        await this.ledgerService!.postExecutionFill({
+          userId,
+          agentId: agent.id,
+          proposalId: proposal.id,
+          filledNotionalMinor: fillResult.filledNotionalMinor,
+          feeMinor: fillResult.feeMinor,
+        });
+      }
 
+      // 8. Write Trade with filledQtyMilli, fillVwapMinor, feeMinor, slippageMinor, partial
       const trade = await this.prisma.trade.create({
         data: {
           agentId,
@@ -443,33 +677,51 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           userId: userId || undefined,
           action,
           sizeMinor: allocatedSizeMinor,
-          priceMinor: executionPriceMinor,
-          pnlMinor: simulatedGainMinor,
+          filledNotionalMinor: fillResult.filledNotionalMinor,
+          priceMinor: fillResult.fillVwapMinor,
+          pnlMinor: 0,
+          filledQtyMilli: fillResult.filledQtyMilli,
+          fillVwapMinor: fillResult.fillVwapMinor,
+          feeMinor: fillResult.feeMinor,
+          slippageMinor: fillResult.slippageMinor,
+          partial: fillResult.partial,
           status: 'EXECUTED',
           executionMode: agent.executionMode,
         },
       });
 
-      // 4. Create or Update Active Position
+      // 9. Upsert Position with qtyMilli and costMinor adjusted by the fill
       const existingPos = await this.prisma.position.findFirst({
         where: { agentId, marketId: market.id, status: 'OPEN', ...(userId ? { userId } : { userId: null }) },
       });
 
-      const currentPriceMinor = Math.round(executionPriceMinor * 1.05);
-
       if (existingPos) {
+        const newQtyMilli = existingPos.qtyMilli + fillResult.filledQtyMilli;
+        const newCostMinor = existingPos.costMinor + fillResult.filledNotionalMinor;
+        const newAvgCost =
+          newQtyMilli > 0
+            ? Math.round((newCostMinor * 1000) / newQtyMilli)
+            : fillResult.fillVwapMinor;
+
         await this.withRetry(() =>
           this.prisma.position.update({
             where: { id: existingPos.id },
             data: {
-              sizeMinor: existingPos.sizeMinor + allocatedSizeMinor,
-              unrealizedPnLMinor: existingPos.unrealizedPnLMinor + simulatedGainMinor,
-              realizedPnLMinor: existingPos.realizedPnLMinor,
-              currentPriceMinor,
+              qtyMilli: newQtyMilli,
+              costMinor: newCostMinor,
+              sizeMinor: newCostMinor,
+              averageEntryPriceMinor: newAvgCost,
+              currentPriceMinor: fillResult.fillVwapMinor,
+              unrealizedPnLMinor: 0,
             },
           }),
         );
       } else {
+        const avgCost =
+          fillResult.filledQtyMilli > 0
+            ? Math.round((fillResult.filledNotionalMinor * 1000) / fillResult.filledQtyMilli)
+            : fillResult.fillVwapMinor;
+
         await this.withRetry(() =>
           this.prisma.position.create({
             data: {
@@ -477,10 +729,12 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
               marketId: market.id,
               userId: userId || undefined,
               outcome: action === 'BUY_YES' ? 'YES' : 'NO',
-              sizeMinor: allocatedSizeMinor,
-              averageEntryPriceMinor: executionPriceMinor,
-              currentPriceMinor,
-              unrealizedPnLMinor: simulatedGainMinor,
+              qtyMilli: fillResult.filledQtyMilli,
+              costMinor: fillResult.filledNotionalMinor,
+              sizeMinor: fillResult.filledNotionalMinor,
+              averageEntryPriceMinor: avgCost,
+              currentPriceMinor: fillResult.fillVwapMinor,
+              unrealizedPnLMinor: 0,
               realizedPnLMinor: 0,
               status: 'OPEN',
             },
@@ -488,45 +742,211 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
-      // 5. Update Agent Aggregate Stats (wrapped in withRetry for MongoDB write conflicts)
+      // 10. No remainder chasing. If partial, post the filled portion and close the proposal with partial: true
+      // (Proposal was marked APPROVED above, filledNotionalMinor was posted to ledger and recorded to position)
+
+      // 11. Update Agent stats
       await this.withRetry(() =>
         this.prisma.agent.update({
           where: { id: agent.id },
           data: {
             totalTrades: { increment: 1 },
-            totalProfitMinor: { increment: simulatedGainMinor },
           },
         }),
       );
-
-      // 6. Update User Balance if trade was run in user context
-      if (userId) {
-        await this.withRetry(() =>
-          this.prisma.user.update({
-            where: { id: userId },
-            data: {
-              tradesToday: { increment: 1 },
-              testBalanceMinor: { increment: simulatedGainMinor },
-            },
-          }),
-        );
-      }
 
       await this.prisma.reasoningEvent.create({
         data: {
           agentId,
           marketId: market.id,
           type: 'TRADE_EXECUTED',
-          message: `TRADE EXECUTED: Filled ${action} for $${allocatedSize} at $${executionPrice}. Position recorded into portfolio ledger (+${Math.round((simulatedGain / allocatedSize) * 1e2)}% unrealized gain).`,
-          metadata: { tradeId: trade.id, allocatedSizeMinor, executionPriceMinor, pnlMinor: simulatedGainMinor },
+          message: `TRADE EXECUTED: Filled ${action} for $${(fillResult.filledNotionalMinor / 100).toFixed(2)} at ${fillResult.fillVwapMinor} cents. Cost recorded into position: ${fillResult.filledNotionalMinor} cents.`,
+          metadata: {
+            tradeId: trade.id,
+            filledNotionalMinor: fillResult.filledNotionalMinor,
+            fillVwapMinor: fillResult.fillVwapMinor,
+            partial: fillResult.partial,
+          },
         },
       });
 
-      // Break after first executed trade per cycle to prevent overtrading
       break;
     }
 
     return { success: true };
+  }
+
+  /**
+   * Close path:
+   * Sells via FillSimulator against opposite book.
+   * Realized PnL = proceeds - cost basis - fees.
+   * Posts cash back to user, books difference against platform PnL account
+   * (user profit debits PnL expense, user loss credits PnL expense).
+   */
+  async closePosition(
+    positionId: string,
+    options?: {
+      now?: Date | number;
+      snapshot?: BookSnapshotInput;
+      feeBps?: number;
+    },
+  ) {
+    const position = await this.prisma.position.findUnique({
+      where: { id: positionId },
+      include: { agent: true },
+    });
+    if (!position) {
+      throw new NotFoundException(`Position not found: ${positionId}`);
+    }
+    if (position.status !== 'OPEN') {
+      throw new BadRequestException(`Position is already closed: ${positionId}`);
+    }
+
+    let snapshot: BookSnapshotInput;
+    if (options?.snapshot) {
+      snapshot = options.snapshot;
+    } else {
+      const persisted = await this.captureAndPersistBookSnapshot(position.marketId);
+      snapshot = {
+        id: persisted.id,
+        marketId: persisted.marketId,
+        bids: persisted.bids,
+        asks: persisted.asks,
+        staleAfterMs: persisted.staleAfterMs,
+        capturedAt: persisted.capturedAt,
+      };
+    }
+
+    // Opposite book: for YES position, sell matches against bids
+    const side: OrderSide = 'SELL';
+    const bids = (snapshot.bids ?? [])
+      .filter((b) => b.priceMinor > 0 && b.sizeMinor > 0)
+      .sort((a, b) => b.priceMinor - a.priceMinor);
+
+    if (bids.length === 0) {
+      throw new BadRequestException('No bids available in order book to close position.');
+    }
+
+    // Walk bids to find exact notional needed for position.qtyMilli
+    let neededQtyMilli = position.qtyMilli;
+    let requestedNotionalMinor = 0;
+    for (const b of bids) {
+      if (neededQtyMilli <= 0) break;
+      const levelMaxQty = Math.round((b.sizeMinor * 1000) / b.priceMinor);
+      const qtyFromLevel = Math.min(neededQtyMilli, levelMaxQty);
+      const notionalFromLevel = Math.round((qtyFromLevel * b.priceMinor) / 1000);
+      requestedNotionalMinor += notionalFromLevel;
+      neededQtyMilli -= qtyFromLevel;
+    }
+
+    const fillResult = FillSimulator.simulate(snapshot, side, requestedNotionalMinor, {
+      now: options?.now,
+      feeBps: options?.feeBps ?? 0,
+    });
+
+    const proceedsMinor = fillResult.filledNotionalMinor;
+    const feeMinor = fillResult.feeMinor;
+    const costBasisMinor = position.costMinor;
+    const netProceedsMinor = proceedsMinor - feeMinor;
+    const realizedPnLMinor = netProceedsMinor - costBasisMinor;
+
+    // Post cash back to user, book difference against PnL account
+    if (position.userId) {
+      await this.ledgerService!.postPositionClose({
+        userId: position.userId,
+        agentId: position.agentId,
+        positionId: position.id,
+        proceedsMinor,
+        feeMinor,
+        costBasisMinor,
+      });
+    }
+
+    // Write Trade
+    const closeAction = position.outcome === 'YES' ? 'SELL_YES' : 'SELL_NO';
+    await this.prisma.trade.create({
+      data: {
+        agentId: position.agentId,
+        marketId: position.marketId,
+        userId: position.userId || undefined,
+        action: closeAction,
+        sizeMinor: requestedNotionalMinor,
+        filledNotionalMinor: proceedsMinor,
+        priceMinor: fillResult.fillVwapMinor,
+        pnlMinor: realizedPnLMinor,
+        filledQtyMilli: fillResult.filledQtyMilli,
+        fillVwapMinor: fillResult.fillVwapMinor,
+        feeMinor,
+        slippageMinor: fillResult.slippageMinor,
+        partial: fillResult.partial,
+        status: 'EXECUTED',
+        executionMode: position.agent.executionMode,
+      },
+    });
+
+    // Update Position to CLOSED
+    const closedPosition = await this.prisma.position.update({
+      where: { id: position.id },
+      data: {
+        status: 'CLOSED',
+        qtyMilli: 0,
+        costMinor: 0,
+        sizeMinor: 0,
+        realizedPnLMinor: { increment: realizedPnLMinor },
+        unrealizedPnLMinor: 0,
+        currentPriceMinor: fillResult.fillVwapMinor,
+      },
+    });
+
+    // Update Agent total profit
+    await this.prisma.agent.update({
+      where: { id: position.agentId },
+      data: {
+        totalProfitMinor: { increment: realizedPnLMinor },
+        totalTrades: { increment: 1 },
+      },
+    });
+
+    return {
+      success: true,
+      closedPosition,
+      fillResult,
+      proceedsMinor,
+      feeMinor,
+      costBasisMinor,
+      realizedPnLMinor,
+    };
+  }
+
+  /**
+   * Mark-to-market:
+   * Recompute unrealizedPnLMinor from qtyMilli and current best bid.
+   * Caches it on Position.
+   */
+  async markToMarket(positionId: string, currentBestBidMinor: number) {
+    const position = await this.prisma.position.findUnique({
+      where: { id: positionId },
+    });
+    if (!position) {
+      throw new NotFoundException(`Position not found: ${positionId}`);
+    }
+
+    const currentNotional = Math.round((position.qtyMilli * currentBestBidMinor) / 1000);
+    const unrealizedPnLMinor = currentNotional - position.costMinor;
+
+    const updated = await this.prisma.position.update({
+      where: { id: positionId },
+      data: {
+        unrealizedPnLMinor,
+        currentPriceMinor: currentBestBidMinor,
+      },
+    });
+
+    return {
+      position: updated,
+      unrealizedPnLMinor,
+      currentBestBidMinor,
+    };
   }
 
   async getPositions(userId?: string) {

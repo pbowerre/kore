@@ -85,10 +85,11 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
         marketsService,
       );
 
-      // Deterministic pseudo-random seed:
-      // random = 0.9 => noise = 0.9 * 0.32 - 0.16 = +0.128 => edge = 12.8% (exceeds 5% min edge)
-      // simulatedGain = (allocatedSize * 0.12) + (0.9 * 15.0) = (100 * 0.12) + 13.5 = 25.5 ($25.50 = 2550 cents)
-      const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0.9);
+      // Seed user ledger cash account so execution can post ledger transfer
+      const userCash = await agentEngineService['ledgerService']!.getOrCreateUserCashAccount(user.id);
+      const { treasury } = await agentEngineService['ledgerService']!.ensurePlatformAccounts();
+      await agentEngineService['ledgerService']!.postTransfer(treasury.id, userCash.id, 1000000);
+
       const reasoningSpy = jest
         .spyOn(agentEngineService as any, 'generateAgentReasoningWithLLM')
         .mockResolvedValue('Deterministic quantitative edge confirmed on orderbook.');
@@ -114,6 +115,8 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
         expect(typeof trade.sizeMinor).toBe('number');
         expect(Number.isInteger(trade.sizeMinor)).toBe(true);
         expect(trade.sizeMinor).toBe(10000); // 10,000 cents ($100.00)
+        expect(trade.filledNotionalMinor).toBe(10000);
+        expect(trade.filledNotionalMinor <= trade.sizeMinor).toBe(true);
 
         expect(trade.priceMinor).not.toBeNull();
         expect(typeof trade.priceMinor).toBe('number');
@@ -123,7 +126,7 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
         expect(trade.pnlMinor).not.toBeNull();
         expect(typeof trade.pnlMinor).toBe('number');
         expect(Number.isInteger(trade.pnlMinor)).toBe(true);
-        expect(trade.pnlMinor).toBe(2550); // 2,550 cents ($25.50 gain)
+        expect(trade.pnlMinor).toBe(0); // Open fill has 0 realized PnL
 
         // 7. Query created Position and verify monetary fields
         const positions = await prisma.position.findMany({ where: { agentId: agent.id } });
@@ -133,6 +136,7 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
         expect(typeof position.sizeMinor).toBe('number');
         expect(Number.isInteger(position.sizeMinor)).toBe(true);
         expect(position.sizeMinor).toBe(10000); // 10,000 cents
+        expect(position.costMinor).toBe(10000); // 10,000 cents
 
         expect(position.averageEntryPriceMinor).not.toBeNull();
         expect(typeof position.averageEntryPriceMinor).toBe('number');
@@ -142,12 +146,12 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
         expect(position.currentPriceMinor).not.toBeNull();
         expect(typeof position.currentPriceMinor).toBe('number');
         expect(Number.isInteger(position.currentPriceMinor)).toBe(true);
-        expect(position.currentPriceMinor).toBe(Math.round(65 * 1.05)); // 68 cents
+        expect(position.currentPriceMinor).toBe(65); // fill VWAP
 
         expect(position.unrealizedPnLMinor).not.toBeNull();
         expect(typeof position.unrealizedPnLMinor).toBe('number');
         expect(Number.isInteger(position.unrealizedPnLMinor)).toBe(true);
-        expect(position.unrealizedPnLMinor).toBe(2550); // 2,550 cents
+        expect(position.unrealizedPnLMinor).toBe(0);
 
         expect(position.realizedPnLMinor).not.toBeNull();
         expect(typeof position.realizedPnLMinor).toBe('number');
@@ -157,17 +161,13 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
         // 8. Query updated Agent aggregate stats
         const updatedAgent = await prisma.agent.findUnique({ where: { id: agent.id } });
         expect(updatedAgent).not.toBeNull();
-        expect(updatedAgent!.totalProfitMinor).not.toBeNull();
-        expect(typeof updatedAgent!.totalProfitMinor).toBe('number');
-        expect(Number.isInteger(updatedAgent!.totalProfitMinor)).toBe(true);
-        expect(updatedAgent!.totalProfitMinor).toBe(2550); // 2,550 cents
+        expect(updatedAgent!.totalTrades).toBe(1);
 
-        // 9. Query updated User balance
+        // 9. Query updated User balance (debited 10,000 cents from fill)
         const updatedUser = await prisma.user.findUnique({ where: { id: user.id } });
         expect(updatedUser).not.toBeNull();
-        expect(updatedUser!.testBalanceMinor).toBe(1000000 + 2550); // 1,002,550 cents
+        expect(updatedUser!.testBalanceMinor).toBe(1000000 - 10000); // 990,000 cents
       } finally {
-        randomSpy.mockRestore();
         reasoningSpy.mockRestore();
       }
     });
@@ -209,6 +209,42 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
       expect(reloadedUser!.testBalanceMinor).toBe(1025000);
 
       // The old float field testBalance MUST remain untouched at 10000.0
+      expect(reloadedUser!.testBalance).toBe(10000.0);
+    });
+  });
+
+  it('proves admin balance-adjust writes testBalanceMinor while leaving legacy testBalance float untouched', async () => {
+    await withTestDb(async ({ prisma }) => {
+      const initialUser = await prisma.user.create({
+        data: {
+          email: 'admin-adjust@kore.test',
+          name: 'Admin Adjust Float Tester',
+          plan: 'FREE',
+          mode: 'TEST',
+          testBalance: 10000.0,
+          testBalanceMinor: 1000000,
+          liveBalance: 0.0,
+          liveBalanceMinor: 0,
+        },
+      });
+
+      const authService = new AuthService(prisma);
+      const updated = await authService.updateUser(
+        initialUser.id,
+        { testBalance: 15000.0, reason: 'Admin adjustment for tester' },
+        'koreai-admin-secret-2026',
+      );
+
+      expect(updated.testBalanceMinor).toBe(1500000);
+
+      const reloadedUser = await prisma.user.findUnique({
+        where: { id: initialUser.id },
+      });
+
+      expect(reloadedUser).not.toBeNull();
+      // testBalanceMinor must reflect the updated balance in cents (1,500,000 cents = $15,000.00)
+      expect(reloadedUser!.testBalanceMinor).toBe(1500000);
+      // Legacy float testBalance must remain untouched at 10000.0
       expect(reloadedUser!.testBalance).toBe(10000.0);
     });
   });

@@ -45,6 +45,14 @@ export class AuthController {
     return this.authService.deposit(id, body.amount, body.mode, body.txHash);
   }
 
+  @Post('users/:id/withdraw')
+  async withdraw(
+    @Param('id') id: string,
+    @Body() body: { amount: number; mode?: 'TEST' | 'LIVE' },
+  ) {
+    return this.authService.withdraw(id, body.amount, body.mode);
+  }
+
   @Get('admin/users')
   async getAllUsers(@Query('secret') secret: string) {
     return this.authService.getAllUsers(secret);
@@ -59,7 +67,7 @@ export class AuthController {
   async updateUser(
     @Param('id') id: string,
     @Query('secret') secret: string,
-    @Body() body: { plan?: string; mode?: 'TEST' | 'LIVE'; testBalance?: number; liveBalance?: number },
+    @Body() body: { plan?: string; mode?: 'TEST' | 'LIVE'; testBalance?: number; liveBalance?: number; testBalanceMinor?: number; liveBalanceMinor?: number; reason?: string },
   ) {
     return this.authService.updateUser(id, body, secret);
   }

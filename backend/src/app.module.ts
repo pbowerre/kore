@@ -8,6 +8,7 @@ import { RiskModule } from './risk/risk.module';
 import { AgentEngineModule } from './agent-engine/agent-engine.module';
 import { WaitlistModule } from './waitlist/waitlist.module';
 import { AuthModule } from './auth/auth.module';
+import { LedgerModule } from './ledger/ledger.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { AuthModule } from './auth/auth.module';
     AgentEngineModule,
     WaitlistModule,
     AuthModule,
+    LedgerModule,
   ],
   controllers: [AppController],
   providers: [AppService],
