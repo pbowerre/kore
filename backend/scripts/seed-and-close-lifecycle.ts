@@ -92,9 +92,9 @@ async function main() {
         category: 'Crypto',
         status: 'ACTIVE',
         yesPrice: 0.65,
-        yesPriceMinor: 65,
+        yesPriceMillis: 650,
         noPrice: 0.35,
-        noPriceMinor: 35,
+        noPriceMillis: 350,
         volume: 1000000.0,
         volumeUsd: 1000000,
         liquidity: 500000.0,
@@ -206,8 +206,8 @@ async function main() {
       qtyMilli,
       costMinor: positionCostMinor,
       sizeMinor: positionCostMinor,
-      averageEntryPriceMinor: 65,
-      currentPriceMinor: 65,
+      averageEntryPriceMillis: 650,
+      currentPriceMillis: 650,
       status: 'OPEN',
     },
   });
@@ -241,8 +241,8 @@ async function main() {
     marketId: market.id,
     capturedAt: new Date(),
     staleAfterMs: 60000,
-    bids: [{ priceMinor: 80, sizeMinor: 10000 }], // 80 cents per contract
-    asks: [{ priceMinor: 81, sizeMinor: 10000 }],
+    bids: [{ priceMillis: 800, sizeMinor: 10000 }], // 800 mills per contract
+    asks: [{ priceMillis: 810, sizeMinor: 10000 }],
   };
 
   const closeResult = await agentEngineService.closePosition(position.id, {
@@ -293,8 +293,8 @@ async function main() {
       qtyMilli,
       costMinor: positionCostMinor,
       sizeMinor: positionCostMinor,
-      averageEntryPriceMinor: 65,
-      currentPriceMinor: 65,
+      averageEntryPriceMillis: 650,
+      currentPriceMillis: 650,
       status: 'OPEN',
     },
   });

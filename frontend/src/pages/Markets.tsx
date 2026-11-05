@@ -5,13 +5,13 @@ import { API_URL } from '../api';
 import { toPercentString } from '../utils/money';
 
 async function fetchMarkets() {
-  const res = await fetch(`${API_URL}/markets`);
+  const res = await fetch(`${API_URL}/markets`, { credentials: 'include' });
   if (!res.ok) throw new Error('Failed to fetch markets');
   return res.json();
 }
 
 async function syncLiveMarkets() {
-  const res = await fetch(`${API_URL}/markets/seed`, { method: 'POST' });
+  const res = await fetch(`${API_URL}/markets/seed`, { method: 'POST', credentials: 'include' });
   if (!res.ok) throw new Error('Failed to sync live markets');
   return res.json();
 }

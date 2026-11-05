@@ -17,16 +17,16 @@ export class QuantService {
 
     if (action === 'BUY_YES' || action === 'SELL_YES') {
       if (snapshot.asks && snapshot.asks.length > 0) {
-        marketPriceProb = Math.min(...snapshot.asks.map((a) => a.priceMinor)) / 100;
+        marketPriceProb = Math.min(...snapshot.asks.map((a) => a.priceMillis)) / 1000;
       } else if (snapshot.bids && snapshot.bids.length > 0) {
-        marketPriceProb = Math.max(...snapshot.bids.map((b) => b.priceMinor)) / 100;
+        marketPriceProb = Math.max(...snapshot.bids.map((b) => b.priceMillis)) / 1000;
       }
     } else {
       // BUY_NO or SELL_NO
       if (snapshot.asks && snapshot.asks.length > 0) {
-        marketPriceProb = 1.0 - Math.min(...snapshot.asks.map((a) => a.priceMinor)) / 100;
+        marketPriceProb = 1.0 - Math.min(...snapshot.asks.map((a) => a.priceMillis)) / 1000;
       } else if (snapshot.bids && snapshot.bids.length > 0) {
-        marketPriceProb = 1.0 - Math.max(...snapshot.bids.map((b) => b.priceMinor)) / 100;
+        marketPriceProb = 1.0 - Math.max(...snapshot.bids.map((b) => b.priceMillis)) / 1000;
       }
     }
 

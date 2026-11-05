@@ -8,18 +8,18 @@ import {
   ArrowDownRight, ShieldCheck, Wallet, CheckCircle2, TrendingUp,
   X, RefreshCw, AlertCircle
 } from 'lucide-react';
-import { fetchAgents, fetchGlobalReasoningFeed, API_URL } from '../api';
+import { fetchAgents, fetchGlobalReasoningFeed, API_URL, authFetch } from '../api';
 import { useAuth, type PlanType } from '../context/AuthContext';
 import { formatMoney, toMinor } from '../utils/money';
 
 async function triggerSimulate(id: string) {
-  const res = await fetch(`${API_URL}/agents/${id}/simulate`, { method: 'POST' });
+  const res = await authFetch(`${API_URL}/agents/${id}/simulate`, { method: 'POST' });
   if (!res.ok) throw new Error('Simulation failed');
   return res.json();
 }
 
 async function agentAction(id: string, action: 'pause' | 'stop') {
-  const res = await fetch(`${API_URL}/agents/${id}/${action}`, { method: 'POST' });
+  const res = await authFetch(`${API_URL}/agents/${id}/${action}`, { method: 'POST' });
   if (!res.ok) throw new Error('Action failed');
   return res.json();
 }

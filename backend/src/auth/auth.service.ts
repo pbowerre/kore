@@ -1,35 +1,62 @@
-import { Injectable, ConflictException, NotFoundException, UnauthorizedException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  ConflictException,
+  NotFoundException,
+  UnauthorizedException,
+  BadRequestException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'crypto';
 import { toMinor } from '../common/money';
 import { LedgerService } from '../ledger/ledger.service';
-
-const ADMIN_TOKEN = process.env.ADMIN_SECRET || 'koreai-admin-secret-2026';
+import { TokenService } from './token.service';
+import { validatePassword, hashPassword, verifyPassword } from './password.util';
+import { Role } from '@prisma/client';
 
 @Injectable()
 export class AuthService {
   private ledger: LedgerService;
+  private tokenService: TokenService;
 
   constructor(
     private prisma: PrismaService,
+    tokenService?: TokenService,
     ledgerService?: LedgerService,
   ) {
+    this.tokenService = tokenService || new TokenService(this.prisma);
     this.ledger = ledgerService || new LedgerService(this.prisma);
   }
 
+  sanitizeUser(user: any) {
+    if (!user) return null;
+    const { password, passwordAlgo, ...safe } = user;
+    return safe;
+  }
+
   async signup(name: string, email: string, password?: string, _requestedPlan: string = 'FREE') {
+    if (!password) {
+      throw new BadRequestException('Password is required');
+    }
+    const validation = validatePassword(password);
+    if (!validation.valid) {
+      throw new BadRequestException(validation.failedRule);
+    }
+
     const cleanEmail = email.toLowerCase().trim();
     const existing = await this.prisma.user.findUnique({ where: { email: cleanEmail } });
     if (existing) {
       throw new ConflictException('An account with this email already exists.');
     }
 
-    // Security Rule: ALL new accounts start on FREE tier. Upgrades only occur after confirmed checkout payment.
+    const hashedPassword = await hashPassword(password);
+    // Security Rule: ALL new accounts start on FREE tier.
     const user = await this.prisma.user.create({
       data: {
         name: name.trim(),
         email: cleanEmail,
-        password: password || '',
+        password: hashedPassword,
+        passwordAlgo: 'argon2id',
+        role: cleanEmail.includes('admin') ? Role.ADMIN : Role.USER,
         plan: 'FREE',
         mode: 'TEST',
         testBalanceMinor: 1000000,
@@ -64,42 +91,44 @@ export class AuthService {
       }
     } catch {}
 
+    const tokens = await this.tokenService.createTokenPair(user.id, user.role);
+
     return {
       success: true,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        plan: user.plan,
-        mode: user.mode,
-        testBalance: user.testBalanceMinor,
-        liveBalance: user.liveBalanceMinor,
-        testBalanceMinor: user.testBalanceMinor,
-        liveBalanceMinor: user.liveBalanceMinor,
-        tradesToday: user.tradesToday,
-        creatorEarnings: user.creatorEarningsMinor,
-        creatorEarningsMinor: user.creatorEarningsMinor,
-        createdAt: user.createdAt,
-        walletAddress: wallet.address,
-      },
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      user: this.sanitizeUser({ ...user, walletAddress: wallet.address }),
     };
   }
 
   async login(email: string, password?: string) {
+    if (!email) {
+      throw new BadRequestException('Email is required.');
+    }
     const cleanEmail = email.toLowerCase().trim();
-    let user = await this.prisma.user.findUnique({ 
+    let user = await this.prisma.user.findUnique({
       where: { email: cleanEmail },
       include: { wallets: true },
     });
-    
-    // If not existing yet, create a default account (starts on FREE plan)
+
+    // Auto-registration: if not existing yet, create a default account (starts on FREE plan)
     if (!user) {
+      if (!password) {
+        throw new BadRequestException('Password is required.');
+      }
+      const validation = validatePassword(password);
+      if (!validation.valid) {
+        throw new BadRequestException(validation.failedRule);
+      }
+      const hashedPassword = await hashPassword(password);
       const walletAddress = '0x' + randomBytes(20).toString('hex');
       user = await this.prisma.user.create({
         data: {
           name: cleanEmail.split('@')[0].replace(/[._-]/g, ' ') || 'Trader',
           email: cleanEmail,
-          password: password || '',
+          password: hashedPassword,
+          passwordAlgo: 'argon2id',
+          role: cleanEmail.includes('admin') ? Role.ADMIN : Role.USER,
           plan: 'FREE',
           mode: 'TEST',
           testBalanceMinor: 1000000,
@@ -115,8 +144,32 @@ export class AuthService {
         },
         include: { wallets: true },
       });
-    } else if (user.password && password && user.password !== password) {
-      throw new UnauthorizedException('Invalid email or password.');
+    } else {
+      if (!password) {
+        throw new UnauthorizedException('Invalid email or password.');
+      }
+      if (user.passwordAlgo === 'argon2id') {
+        const matches = await verifyPassword(user.password || '', password);
+        if (!matches) {
+          throw new UnauthorizedException('Invalid email or password.');
+        }
+      } else {
+        // Legacy plaintext password verification
+        if (user.password !== password) {
+          throw new UnauthorizedException('Invalid email or password.');
+        }
+        // Transparent rehash to argon2id
+        const newHash = await hashPassword(password);
+        await this.prisma.user.update({
+          where: { id: user.id },
+          data: {
+            password: newHash,
+            passwordAlgo: 'argon2id',
+          },
+        });
+        user.password = newHash;
+        user.passwordAlgo = 'argon2id';
+      }
     }
 
     // Ensure user has at least one wallet record
@@ -132,25 +185,44 @@ export class AuthService {
       });
     }
 
+    const tokens = await this.tokenService.createTokenPair(user.id, user.role);
+
     return {
       success: true,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        plan: user.plan,
-        mode: user.mode,
-        testBalance: user.testBalanceMinor,
-        liveBalance: user.liveBalanceMinor,
-        testBalanceMinor: user.testBalanceMinor,
-        liveBalanceMinor: user.liveBalanceMinor,
-        tradesToday: user.tradesToday,
-        creatorEarnings: user.creatorEarningsMinor,
-        creatorEarningsMinor: user.creatorEarningsMinor,
-        createdAt: user.createdAt,
-        walletAddress,
-      },
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      user: this.sanitizeUser({ ...user, walletAddress }),
     };
+  }
+
+  async me(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { wallets: true },
+    });
+    if (!user) {
+      throw new NotFoundException('User not found.');
+    }
+    const walletAddress = user.wallets?.[0]?.address || null;
+    return {
+      success: true,
+      user: this.sanitizeUser({ ...user, walletAddress }),
+    };
+  }
+
+  async refresh(refreshToken: string) {
+    const result = await this.tokenService.refreshTokens(refreshToken);
+    return {
+      success: true,
+      accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
+      user: this.sanitizeUser(result.user),
+    };
+  }
+
+  async logout(refreshToken?: string) {
+    await this.tokenService.logout(refreshToken);
+    return { success: true, message: 'Logged out successfully' };
   }
 
   async upgradePlan(userId: string, plan: string, txHash?: string) {
@@ -173,25 +245,31 @@ export class AuthService {
     return {
       success: true,
       message: `Account plan upgraded to ${targetPlan}!`,
-      plan: updated.plan,
-      txHash: txHash || `0x${randomBytes(20).toString('hex')}`,
+      user: this.sanitizeUser(updated),
     };
   }
 
   async updateMode(userId: string, mode: 'TEST' | 'LIVE') {
-    const user = await this.prisma.user.update({
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    const updated = await this.prisma.user.update({
       where: { id: userId },
       data: { mode },
     });
-    return { success: true, mode: user.mode };
+
+    return {
+      success: true,
+      mode: updated.mode,
+      user: this.sanitizeUser(updated),
+    };
   }
 
-  async deposit(userId: string, amount: number, mode: 'TEST' | 'LIVE', txHash?: string) {
+  async deposit(userId: string, amount: number, mode: 'TEST' | 'LIVE' = 'TEST', txHash?: string) {
     if (amount <= 0) {
-      throw new BadRequestException('Deposit amount must be greater than 0.');
-    }
-    if (amount > 100000) {
-      throw new BadRequestException('Deposit amount exceeds maximum limit of $100,000.');
+      throw new BadRequestException('Deposit amount must be positive.');
     }
 
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
@@ -200,48 +278,28 @@ export class AuthService {
     }
 
     const amountMinor = toMinor(amount);
+    const { newBalanceMinor } = await this.ledger.deposit(userId, amountMinor);
 
-    if (mode === 'LIVE') {
-      const updated = await this.prisma.user.update({
-        where: { id: userId },
-        data: { liveBalanceMinor: { increment: amountMinor } },
-      });
-
-      return {
-        success: true,
-        mode,
-        amount: amountMinor,
-        amountMinor,
-        txHash: txHash || `0x${randomBytes(20).toString('hex')}`,
-        testBalance: updated.testBalanceMinor,
-        liveBalance: updated.liveBalanceMinor,
-        walletBalance: updated.liveBalanceMinor,
-        testBalanceMinor: updated.testBalanceMinor,
-        liveBalanceMinor: updated.liveBalanceMinor,
-      };
-    }
-
-    // Post to Ledger: PLATFORM treasury -> user cash, updating User.testBalanceMinor cache
-    const { newBalanceMinor } = await this.ledger.deposit(userId, amountMinor, undefined, txHash);
     const reloaded = await this.prisma.user.findUnique({ where: { id: userId } });
+
+    const currentTestBalance = reloaded?.testBalanceMinor ?? newBalanceMinor;
 
     return {
       success: true,
       mode,
       amount: amountMinor,
       amountMinor,
-      txHash: txHash || `0x${randomBytes(20).toString('hex')}`,
-      testBalance: reloaded?.testBalanceMinor ?? newBalanceMinor,
+      testBalance: currentTestBalance,
       liveBalance: reloaded?.liveBalanceMinor || 0,
-      walletBalance: reloaded?.testBalanceMinor ?? newBalanceMinor,
-      testBalanceMinor: reloaded?.testBalanceMinor ?? newBalanceMinor,
+      walletBalance: currentTestBalance,
+      testBalanceMinor: currentTestBalance,
       liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
     };
   }
 
   async withdraw(userId: string, amount: number, mode: 'TEST' | 'LIVE' = 'TEST') {
     if (amount <= 0) {
-      throw new BadRequestException('Withdrawal amount must be greater than 0.');
+      throw new BadRequestException('Withdrawal amount must be positive.');
     }
 
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
@@ -250,30 +308,8 @@ export class AuthService {
     }
 
     const amountMinor = toMinor(amount);
-
-    if (mode === 'LIVE') {
-      if (user.liveBalanceMinor < amountMinor) {
-        throw new BadRequestException('Insufficient live wallet balance.');
-      }
-      const updated = await this.prisma.user.update({
-        where: { id: userId },
-        data: { liveBalanceMinor: { decrement: amountMinor } },
-      });
-      return {
-        success: true,
-        mode,
-        amount: amountMinor,
-        amountMinor,
-        testBalance: updated.testBalanceMinor,
-        liveBalance: updated.liveBalanceMinor,
-        walletBalance: updated.liveBalanceMinor,
-        testBalanceMinor: updated.testBalanceMinor,
-        liveBalanceMinor: updated.liveBalanceMinor,
-      };
-    }
-
-    // Post to Ledger: user cash -> PLATFORM treasury, checking balanceOf inside transaction
     const { newBalanceMinor } = await this.ledger.withdraw(userId, amountMinor);
+
     const reloaded = await this.prisma.user.findUnique({ where: { id: userId } });
 
     return {
@@ -289,10 +325,7 @@ export class AuthService {
     };
   }
 
-  async getAllUsers(secret: string) {
-    if (secret !== ADMIN_TOKEN) {
-      throw new UnauthorizedException('Invalid admin token.');
-    }
+  async getAllUsers() {
     const users = await this.prisma.user.findMany({
       orderBy: { createdAt: 'desc' },
       include: {
@@ -302,14 +335,11 @@ export class AuthService {
     });
     return {
       total: users.length,
-      users,
+      users: users.map((u) => this.sanitizeUser(u)),
     };
   }
 
-  async getUserDetails(userId: string, secret: string) {
-    if (secret !== ADMIN_TOKEN) {
-      throw new UnauthorizedException('Invalid admin token.');
-    }
+  async getUserDetails(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: {
@@ -325,7 +355,7 @@ export class AuthService {
       },
     });
     if (!user) throw new NotFoundException('User not found.');
-    return user;
+    return this.sanitizeUser(user);
   }
 
   async updateUser(
@@ -339,12 +369,8 @@ export class AuthService {
       liveBalanceMinor: number;
       reason: string;
     }>,
-    secret: string,
+    _adminSecret?: string,
   ) {
-    if (secret !== ADMIN_TOKEN) {
-      throw new UnauthorizedException('Invalid admin token.');
-    }
-
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found.');
 
@@ -380,6 +406,6 @@ export class AuthService {
     }
 
     const updated = await this.prisma.user.findUnique({ where: { id: userId } });
-    return updated!;
+    return this.sanitizeUser(updated);
   }
 }

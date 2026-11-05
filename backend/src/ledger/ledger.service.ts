@@ -56,9 +56,19 @@ export const TRANSACTION_OPTIONS = { timeout: 60000, maxWait: 20000 };
 
 @Injectable()
 export class LedgerService implements OnModuleInit {
-  private platformAccountsCache = new Map<string, { treasury: LedgerAccount; fee: LedgerAccount; pnl: LedgerAccount }>();
-  private userAccountsCache = new Map<string, LedgerAccount>();
-  private agentAccountsCache = new Map<string, LedgerAccount>();
+  private static platformAccountsCache = new Map<string, { treasury: LedgerAccount; fee: LedgerAccount; pnl: LedgerAccount }>();
+  private static userAccountsCache = new Map<string, LedgerAccount>();
+  private static agentAccountsCache = new Map<string, LedgerAccount>();
+
+  static clearCache(): void {
+    LedgerService.platformAccountsCache.clear();
+    LedgerService.userAccountsCache.clear();
+    LedgerService.agentAccountsCache.clear();
+  }
+
+  clearCache(): void {
+    LedgerService.clearCache();
+  }
 
   constructor(private prisma: PrismaService) {}
 
@@ -72,8 +82,18 @@ export class LedgerService implements OnModuleInit {
     fee: LedgerAccount;
     pnl: LedgerAccount;
   }> {
-    const cached = this.platformAccountsCache.get(currency);
-    if (cached) return cached;
+    const cached = LedgerService.platformAccountsCache.get(currency);
+    if (cached) {
+      // Re-resolve if the account record returns zero rows in the current database
+      const exists = await this.prisma.ledgerAccount.findUnique({
+        where: { id: cached.treasury.id },
+        select: { id: true },
+      });
+      if (exists) {
+        return cached;
+      }
+      LedgerService.platformAccountsCache.delete(currency);
+    }
     const treasury = await this.prisma.ledgerAccount.upsert({
       where: {
         ownerType_ownerId_currency: {
@@ -126,7 +146,7 @@ export class LedgerService implements OnModuleInit {
     });
 
     const result = { treasury, fee, pnl };
-    this.platformAccountsCache.set(currency, result);
+    LedgerService.platformAccountsCache.set(currency, result);
     return result;
   }
 
@@ -136,10 +156,18 @@ export class LedgerService implements OnModuleInit {
     tx?: Prisma.TransactionClient,
   ): Promise<LedgerAccount> {
     const cacheKey = `${userId}:${currency}`;
-    if (!tx && this.userAccountsCache.has(cacheKey)) {
-      return this.userAccountsCache.get(cacheKey)!;
-    }
     const client = tx || this.prisma;
+    if (!tx && LedgerService.userAccountsCache.has(cacheKey)) {
+      const cached = LedgerService.userAccountsCache.get(cacheKey)!;
+      const exists = await client.ledgerAccount.findUnique({
+        where: { id: cached.id },
+        select: { id: true },
+      });
+      if (exists) {
+        return cached;
+      }
+      LedgerService.userAccountsCache.delete(cacheKey);
+    }
     const account = await client.ledgerAccount.upsert({
       where: {
         ownerType_ownerId_currency: {
@@ -156,7 +184,7 @@ export class LedgerService implements OnModuleInit {
         kind: LedgerAccountKind.LIABILITY,
       },
     });
-    if (!tx) this.userAccountsCache.set(cacheKey, account);
+    if (!tx) LedgerService.userAccountsCache.set(cacheKey, account);
     return account;
   }
 
@@ -166,10 +194,18 @@ export class LedgerService implements OnModuleInit {
     tx?: Prisma.TransactionClient,
   ): Promise<LedgerAccount> {
     const cacheKey = `${agentId}:${currency}`;
-    if (!tx && this.agentAccountsCache.has(cacheKey)) {
-      return this.agentAccountsCache.get(cacheKey)!;
-    }
     const client = tx || this.prisma;
+    if (!tx && LedgerService.agentAccountsCache.has(cacheKey)) {
+      const cached = LedgerService.agentAccountsCache.get(cacheKey)!;
+      const exists = await client.ledgerAccount.findUnique({
+        where: { id: cached.id },
+        select: { id: true },
+      });
+      if (exists) {
+        return cached;
+      }
+      LedgerService.agentAccountsCache.delete(cacheKey);
+    }
     const account = await client.ledgerAccount.upsert({
       where: {
         ownerType_ownerId_currency: {
@@ -186,7 +222,7 @@ export class LedgerService implements OnModuleInit {
         kind: LedgerAccountKind.LIABILITY,
       },
     });
-    if (!tx) this.agentAccountsCache.set(cacheKey, account);
+    if (!tx) LedgerService.agentAccountsCache.set(cacheKey, account);
     return account;
   }
 

@@ -1,7 +1,7 @@
 import { AgentEngineService } from './agent-engine.service';
 import { withTestDb } from '../../test/test-db';
 import { PrismaService } from '../prisma/prisma.service';
-import { toMinor } from '../common/money';
+import { toMinor, toMillis } from '../common/money';
 
 describe('Portfolio Isolation / Scope Leak (Step 1.2 — In-Memory Test Harness)', () => {
   // Helper to seed standard multi-tenant test data into the isolated in-memory DB
@@ -48,8 +48,8 @@ describe('Portfolio Isolation / Scope Leak (Step 1.2 — In-Memory Test Harness)
         title: 'Will BTC reach $100k by year end?',
         category: 'Crypto',
         status: 'ACTIVE',
-        yesPriceMinor: toMinor(0.72),
-        noPriceMinor: toMinor(0.28),
+        yesPriceMillis: toMillis(0.72),
+        noPriceMillis: toMillis(0.28),
         volumeUsd: 15000000,
         liquidityUsd: 500000,
         source: 'Polymarket',
@@ -64,8 +64,8 @@ describe('Portfolio Isolation / Scope Leak (Step 1.2 — In-Memory Test Harness)
         userId: userA.id,
         outcome: 'YES',
         sizeMinor: toMinor(100),
-        averageEntryPriceMinor: toMinor(0.70),
-        currentPriceMinor: toMinor(0.72),
+        averageEntryPriceMillis: toMillis(0.70),
+        currentPriceMillis: toMillis(0.72),
         unrealizedPnLMinor: toMinor(20),
         realizedPnLMinor: 0,
         status: 'OPEN',
@@ -79,8 +79,8 @@ describe('Portfolio Isolation / Scope Leak (Step 1.2 — In-Memory Test Harness)
         userId: userA.id,
         outcome: 'NO',
         sizeMinor: toMinor(50),
-        averageEntryPriceMinor: toMinor(0.25),
-        currentPriceMinor: toMinor(0.28),
+        averageEntryPriceMillis: toMillis(0.25),
+        currentPriceMillis: toMillis(0.28),
         unrealizedPnLMinor: toMinor(6),
         realizedPnLMinor: 0,
         status: 'OPEN',
@@ -94,8 +94,8 @@ describe('Portfolio Isolation / Scope Leak (Step 1.2 — In-Memory Test Harness)
         userId: userB.id,
         outcome: 'YES',
         sizeMinor: toMinor(200),
-        averageEntryPriceMinor: toMinor(0.65),
-        currentPriceMinor: toMinor(0.72),
+        averageEntryPriceMillis: toMillis(0.65),
+        currentPriceMillis: toMillis(0.72),
         unrealizedPnLMinor: toMinor(70),
         realizedPnLMinor: 0,
         status: 'OPEN',
@@ -110,7 +110,7 @@ describe('Portfolio Isolation / Scope Leak (Step 1.2 — In-Memory Test Harness)
         userId: userA.id,
         action: 'BUY_YES',
         sizeMinor: toMinor(100),
-        priceMinor: toMinor(0.70),
+        priceMillis: toMillis(0.70),
         pnlMinor: toMinor(20),
         status: 'EXECUTED',
         executionMode: 'PAPER',
@@ -124,7 +124,7 @@ describe('Portfolio Isolation / Scope Leak (Step 1.2 — In-Memory Test Harness)
         userId: userB.id,
         action: 'BUY_YES',
         sizeMinor: toMinor(200),
-        priceMinor: toMinor(0.65),
+        priceMillis: toMillis(0.65),
         pnlMinor: toMinor(70),
         status: 'EXECUTED',
         executionMode: 'PAPER',

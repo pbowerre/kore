@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { toMinor, toUsd } from '../common/money';
+import { toMinor, toMillis, toUsd } from '../common/money';
 
 @Injectable()
 export class MarketsService {
@@ -64,6 +64,26 @@ export class MarketsService {
           noPrice = 0.5;
         }
 
+        // Ingestion: Parse clobTokenIds, persist yesTokenId and noTokenId on Market.
+        // Markets missing either are rejected at ingestion with a logged reason.
+        let tokens: string[] = [];
+        if (Array.isArray(item.clobTokenIds)) {
+          tokens = item.clobTokenIds;
+        } else if (typeof item.clobTokenIds === 'string') {
+          try {
+            tokens = JSON.parse(item.clobTokenIds);
+          } catch {
+            tokens = [];
+          }
+        }
+        const yesTokenId = typeof tokens[0] === 'string' && tokens[0].trim().length > 0 ? tokens[0].trim() : undefined;
+        const noTokenId = typeof tokens[1] === 'string' && tokens[1].trim().length > 0 ? tokens[1].trim() : undefined;
+
+        if (!yesTokenId || !noTokenId) {
+          this.logger.warn(`Rejected market "${item.question}" at ingestion: missing yesTokenId or noTokenId`);
+          continue;
+        }
+
         const category = item.events?.[0]?.category || item.groupItemTitle || 'Macro';
         const volume = parseFloat(item.volume) || parseFloat(item.volumeNum) || 0;
         const liquidity = parseFloat(item.liquidity) || parseFloat(item.liquidityNum) || 0;
@@ -79,10 +99,12 @@ export class MarketsService {
           await this.prisma.market.update({
             where: { id: existing.id },
             data: {
-              yesPriceMinor: toMinor(yesPrice),
-              noPriceMinor: toMinor(noPrice),
+              yesPriceMillis: toMillis(yesPrice),
+              noPriceMillis: toMillis(noPrice),
               volumeUsd: toUsd(volume),
               liquidityUsd: toUsd(liquidity),
+              yesTokenId,
+              noTokenId,
               status: item.active ? 'ACTIVE' : 'RESOLVED',
               source: 'Polymarket Live',
             },
@@ -94,10 +116,12 @@ export class MarketsService {
               description,
               category,
               status: 'ACTIVE',
-              yesPriceMinor: toMinor(yesPrice),
-              noPriceMinor: toMinor(noPrice),
+              yesPriceMillis: toMillis(yesPrice),
+              noPriceMillis: toMillis(noPrice),
               volumeUsd: toUsd(volume),
               liquidityUsd: toUsd(liquidity),
+              yesTokenId,
+              noTokenId,
               endDate,
               source: 'Polymarket Live',
             },

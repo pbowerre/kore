@@ -1,8 +1,8 @@
-import { Body, Controller, Get, Post, Query, HttpCode, HttpStatus, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, Post, HttpCode, HttpStatus, UseGuards } from '@nestjs/common';
 import { WaitlistService } from './waitlist.service';
-
-// Simple admin token guard (no auth module needed for V1)
-const ADMIN_TOKEN = process.env.ADMIN_SECRET || 'koreai-admin-secret-2026';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 
 @Controller('waitlist')
 export class WaitlistController {
@@ -23,10 +23,11 @@ export class WaitlistController {
     return this.waitlistService.getCount();
   }
 
-  /** GET /waitlist/admin — protected by ?secret=ADMIN_TOKEN */
+  /** GET /waitlist/admin — protected by JwtAuthGuard and RolesGuard */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
   @Get('admin')
-  async admin(@Query('secret') secret: string) {
-    if (secret !== ADMIN_TOKEN) throw new UnauthorizedException('Invalid admin token.');
+  async admin() {
     return this.waitlistService.getAll();
   }
 }

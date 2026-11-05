@@ -3,11 +3,27 @@ import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { PrismaModule } from '../prisma/prisma.module';
 import { LedgerModule } from '../ledger/ledger.module';
+import { TokenService } from './token.service';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { RolesGuard } from './guards/roles.guard';
+import { OwnershipGuard } from './guards/ownership.guard';
 
 @Module({
   imports: [PrismaModule, LedgerModule],
   controllers: [AuthController],
-  providers: [AuthService],
-  exports: [AuthService],
+  providers: [
+    AuthService,
+    TokenService,
+    JwtAuthGuard,
+    RolesGuard,
+    OwnershipGuard,
+  ],
+  exports: [
+    AuthService,
+    TokenService,
+    JwtAuthGuard,
+    RolesGuard,
+    OwnershipGuard,
+  ],
 })
 export class AuthModule {}

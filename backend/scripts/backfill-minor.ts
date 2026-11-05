@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import { toMinor } from '../src/common/money';
+import { toMinor, toMillis } from '../src/common/money';
 
 const prisma = new PrismaClient();
 
@@ -109,8 +109,8 @@ export async function runBackfill(force = false): Promise<Record<string, number>
       prisma.market.update({
         where: { id: m.id },
         data: {
-          yesPriceMinor: toMinor(m.yesPrice),
-          noPriceMinor: toMinor(m.noPrice),
+          yesPriceMillis: toMillis(m.yesPrice),
+          noPriceMillis: toMillis(m.noPrice),
           volumeUsd: Math.round(m.volume),
           liquidityUsd: Math.round(m.liquidity),
         },
@@ -125,8 +125,8 @@ export async function runBackfill(force = false): Promise<Record<string, number>
       prisma.marketSnapshot.update({
         where: { id: s.id },
         data: {
-          yesPriceMinor: toMinor(s.yesPrice),
-          noPriceMinor: toMinor(s.noPrice),
+          yesPriceMillis: toMillis(s.yesPrice),
+          noPriceMillis: toMillis(s.noPrice),
           volumeUsd: Math.round(s.volume),
           liquidityUsd: Math.round(s.liquidity),
         },
@@ -155,7 +155,7 @@ export async function runBackfill(force = false): Promise<Record<string, number>
         where: { id: t.id },
         data: {
           sizeMinor: toMinor(t.size),
-          priceMinor: toMinor(t.price),
+          priceMillis: toMillis(t.price),
           pnlMinor: t.pnl !== null && t.pnl !== undefined ? toMinor(t.pnl) : 0,
         },
       }),
@@ -170,8 +170,8 @@ export async function runBackfill(force = false): Promise<Record<string, number>
         where: { id: pos.id },
         data: {
           sizeMinor: toMinor(pos.size),
-          averageEntryPriceMinor: toMinor(pos.averageEntryPrice),
-          currentPriceMinor: toMinor(pos.currentPrice),
+          averageEntryPriceMillis: toMillis(pos.averageEntryPrice),
+          currentPriceMillis: toMillis(pos.currentPrice),
           unrealizedPnLMinor: toMinor(pos.unrealizedPnL),
           realizedPnLMinor: toMinor(pos.realizedPnL),
         },

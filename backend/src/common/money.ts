@@ -46,3 +46,23 @@ export function fromUsd(usd: number): number {
   return usd;
 }
 
+/**
+ * Converts standard currency dollars (or probability [0..1]) to integer mills (1 USD = 1,000 mills).
+ */
+export function toMillis(dollars: number): number {
+  if (!Number.isFinite(dollars)) {
+    return 0;
+  }
+  return Math.round(dollars * 1000);
+}
+
+/**
+ * Converts integer mills to standard currency dollars (or probability [0..1]).
+ */
+export function fromMillis(millis: number): number {
+  if (!Number.isFinite(millis)) {
+    return 0;
+  }
+  return millis / 1000;
+}
+

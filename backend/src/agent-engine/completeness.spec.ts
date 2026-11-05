@@ -63,14 +63,16 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
           category: 'Crypto',
           status: 'ACTIVE',
           yesPrice: 0.65,
-          yesPriceMinor: toMinor(0.65), // 65 cents
+          yesPriceMillis: 650, // 650 mills ($0.65)
           noPrice: 0.35,
-          noPriceMinor: toMinor(0.35),  // 35 cents
+          noPriceMillis: 350,  // 350 mills ($0.35)
           volume: 25000000.0,
           volumeUsd: 25000000,
           liquidity: 750000.0,
           liquidityUsd: 750000,
           source: 'Polymarket',
+          yesTokenId: 'eth-yes-token-id',
+          noTokenId: 'eth-no-token-id',
         },
       });
 
@@ -93,6 +95,20 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
       const reasoningSpy = jest
         .spyOn(agentEngineService as any, 'generateAgentReasoningWithLLM')
         .mockResolvedValue('Deterministic quantitative edge confirmed on orderbook.');
+
+      jest.spyOn(agentEngineService.bookFeedService!, 'fetchBook').mockImplementation(async (tokenId: string) => ({
+        tokenId,
+        capturedAt: new Date(),
+        staleAfterMs: 60000,
+        bids: [
+          { side: 'BID', priceMillis: market.yesPriceMillis - 10, sizeMinor: 50000, qty: 781 },
+          { side: 'BID', priceMillis: market.yesPriceMillis - 30, sizeMinor: 100000, qty: 1613 },
+        ],
+        asks: [
+          { side: 'ASK', priceMillis: market.yesPriceMillis, sizeMinor: 50000, qty: 769 },
+          { side: 'ASK', priceMillis: market.yesPriceMillis + 20, sizeMinor: 100000, qty: 1493 },
+        ],
+      }));
 
       try {
         const cycleResult = await agentEngineService.runAgentCycle(agent.id, user.id, 100);
@@ -118,10 +134,10 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
         expect(trade.filledNotionalMinor).toBe(10000);
         expect(trade.filledNotionalMinor <= trade.sizeMinor).toBe(true);
 
-        expect(trade.priceMinor).not.toBeNull();
-        expect(typeof trade.priceMinor).toBe('number');
-        expect(Number.isInteger(trade.priceMinor)).toBe(true);
-        expect(trade.priceMinor).toBe(65); // 65 cents ($0.65)
+        expect(trade.priceMillis).not.toBeNull();
+        expect(typeof trade.priceMillis).toBe('number');
+        expect(Number.isInteger(trade.priceMillis)).toBe(true);
+        expect(trade.priceMillis).toBe(650); // 650 mills ($0.65)
 
         expect(trade.pnlMinor).not.toBeNull();
         expect(typeof trade.pnlMinor).toBe('number');
@@ -138,15 +154,15 @@ describe('Completeness Verification (Step 5.4 — End-to-End Money Field Integri
         expect(position.sizeMinor).toBe(10000); // 10,000 cents
         expect(position.costMinor).toBe(10000); // 10,000 cents
 
-        expect(position.averageEntryPriceMinor).not.toBeNull();
-        expect(typeof position.averageEntryPriceMinor).toBe('number');
-        expect(Number.isInteger(position.averageEntryPriceMinor)).toBe(true);
-        expect(position.averageEntryPriceMinor).toBe(65); // 65 cents
+        expect(position.averageEntryPriceMillis).not.toBeNull();
+        expect(typeof position.averageEntryPriceMillis).toBe('number');
+        expect(Number.isInteger(position.averageEntryPriceMillis)).toBe(true);
+        expect(position.averageEntryPriceMillis).toBe(650); // 650 mills
 
-        expect(position.currentPriceMinor).not.toBeNull();
-        expect(typeof position.currentPriceMinor).toBe('number');
-        expect(Number.isInteger(position.currentPriceMinor)).toBe(true);
-        expect(position.currentPriceMinor).toBe(65); // fill VWAP
+        expect(position.currentPriceMillis).not.toBeNull();
+        expect(typeof position.currentPriceMillis).toBe('number');
+        expect(Number.isInteger(position.currentPriceMillis)).toBe(true);
+        expect(position.currentPriceMillis).toBe(650); // fill VWAP
 
         expect(position.unrealizedPnLMinor).not.toBeNull();
         expect(typeof position.unrealizedPnLMinor).toBe('number');

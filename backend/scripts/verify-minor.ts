@@ -105,15 +105,15 @@ export async function runVerify(): Promise<VerificationReport> {
   // 5. Markets
   const markets = await prisma.market.findMany();
   for (const m of markets) {
-    check('Market', m.id, 'yesPrice', m.yesPrice, m.yesPriceMinor);
-    check('Market', m.id, 'noPrice', m.noPrice, m.noPriceMinor);
+    check('Market', m.id, 'yesPrice', m.yesPrice, m.yesPriceMillis / 10);
+    check('Market', m.id, 'noPrice', m.noPrice, m.noPriceMillis / 10);
   }
 
   // 6. MarketSnapshots
   const snapshots = await prisma.marketSnapshot.findMany();
   for (const s of snapshots) {
-    check('MarketSnapshot', s.id, 'yesPrice', s.yesPrice, s.yesPriceMinor);
-    check('MarketSnapshot', s.id, 'noPrice', s.noPrice, s.noPriceMinor);
+    check('MarketSnapshot', s.id, 'yesPrice', s.yesPrice, s.yesPriceMillis / 10);
+    check('MarketSnapshot', s.id, 'noPrice', s.noPrice, s.noPriceMillis / 10);
   }
 
   // 7. TradeProposals
@@ -126,7 +126,7 @@ export async function runVerify(): Promise<VerificationReport> {
   const trades = await prisma.trade.findMany();
   for (const t of trades) {
     check('Trade', t.id, 'size', t.size, t.sizeMinor);
-    check('Trade', t.id, 'price', t.price, t.priceMinor);
+    check('Trade', t.id, 'price', t.price, t.priceMillis / 10);
     check('Trade', t.id, 'pnl', t.pnl, t.pnlMinor);
   }
 
@@ -134,8 +134,8 @@ export async function runVerify(): Promise<VerificationReport> {
   const positions = await prisma.position.findMany();
   for (const pos of positions) {
     check('Position', pos.id, 'size', pos.size, pos.sizeMinor);
-    check('Position', pos.id, 'averageEntryPrice', pos.averageEntryPrice, pos.averageEntryPriceMinor);
-    check('Position', pos.id, 'currentPrice', pos.currentPrice, pos.currentPriceMinor);
+    check('Position', pos.id, 'averageEntryPrice', pos.averageEntryPrice, pos.averageEntryPriceMillis / 10);
+    check('Position', pos.id, 'currentPrice', pos.currentPrice, pos.currentPriceMillis / 10);
     check('Position', pos.id, 'unrealizedPnL', pos.unrealizedPnL, pos.unrealizedPnLMinor);
     check('Position', pos.id, 'realizedPnL', pos.realizedPnL, pos.realizedPnLMinor);
   }

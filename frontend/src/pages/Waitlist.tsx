@@ -86,7 +86,7 @@ export function Waitlist() {
   // Fetch live count on mount and sync
   useEffect(() => {
     let isMounted = true;
-    fetch(`${API_URL}/waitlist/count`)
+    fetch(`${API_URL}/waitlist/count`, { credentials: 'include' })
       .then(r => r.json())
       .then(d => {
         if (isMounted && typeof d.count === 'number') {
@@ -110,6 +110,7 @@ export function Waitlist() {
       const res = await fetch(`${API_URL}/waitlist`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ name: name.trim(), email: email.trim().toLowerCase() }),
       });
       const data = await res.json();

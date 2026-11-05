@@ -7,7 +7,7 @@ import {
   Wallet, Activity, Check, Copy, ExternalLink
 } from 'lucide-react';
 import koreLogo from '../assets/kore-logo.jpg';
-import { API_URL } from '../api';
+import { API_URL, getAccessToken } from '../api';
 import { formatMoney } from '../utils/money';
 
 const STORED_KEY = 'koreai_admin_token';
@@ -101,7 +101,11 @@ export function AdminDashboard() {
 
   const fetchRealUsers = async (token: string) => {
     try {
-      const res = await fetch(`${API_URL}/admin/users?secret=${encodeURIComponent(token)}`);
+      const tokenHeader = token || getAccessToken() || '';
+      const res = await fetch(`${API_URL}/admin/users`, {
+        headers: tokenHeader ? { Authorization: `Bearer ${tokenHeader}` } : {},
+        credentials: 'include',
+      });
       if (res.ok) {
         const data = await res.json();
         setRealUsers(data.users || []);
@@ -112,8 +116,12 @@ export function AdminDashboard() {
   };
 
   const fetchWaitlistData = async (token: string) => {
-    const res = await fetch(`${API_URL}/waitlist/admin?secret=${encodeURIComponent(token)}`);
-    if (res.status === 401) throw new Error('Invalid admin token.');
+    const tokenHeader = token || getAccessToken() || '';
+    const res = await fetch(`${API_URL}/waitlist/admin`, {
+      headers: tokenHeader ? { Authorization: `Bearer ${tokenHeader}` } : {},
+      credentials: 'include',
+    });
+    if (res.status === 401 || res.status === 403) throw new Error('Invalid admin token.');
     if (!res.ok) throw new Error('Server error. Check backend.');
     const data = await res.json();
     setEntries(data.entries || []);
@@ -168,7 +176,11 @@ export function AdminDashboard() {
     setUserModalOpen(true);
     // Fetch full expanded details
     try {
-      const res = await fetch(`${API_URL}/admin/users/${user.id}?secret=${encodeURIComponent(secret)}`);
+      const tokenHeader = secret || getAccessToken() || '';
+      const res = await fetch(`${API_URL}/admin/users/${user.id}`, {
+        headers: tokenHeader ? { Authorization: `Bearer ${tokenHeader}` } : {},
+        credentials: 'include',
+      });
       if (res.ok) {
         const fullDetails = await res.json();
         setSelectedUser(fullDetails);
@@ -180,9 +192,14 @@ export function AdminDashboard() {
     if (!selectedUser) return;
     setUpdatingUser(true);
     try {
-      const res = await fetch(`${API_URL}/admin/users/${selectedUser.id}?secret=${encodeURIComponent(secret)}`, {
+      const tokenHeader = secret || getAccessToken() || '';
+      const res = await fetch(`${API_URL}/admin/users/${selectedUser.id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(tokenHeader ? { Authorization: `Bearer ${tokenHeader}` } : {}),
+        },
+        credentials: 'include',
         body: JSON.stringify(updates),
       });
       if (res.ok) {

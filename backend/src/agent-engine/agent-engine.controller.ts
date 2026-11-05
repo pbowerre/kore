@@ -1,16 +1,20 @@
-import { Controller, Post, Get, Param, Query, Body } from '@nestjs/common';
+import { Controller, Post, Get, Param, Query, Body, Req, UseGuards, NotFoundException } from '@nestjs/common';
 import { AgentEngineService } from './agent-engine.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OwnershipGuard } from '../auth/guards/ownership.guard';
 
 @Controller()
 export class AgentEngineController {
   constructor(private readonly agentEngineService: AgentEngineService) {}
 
+  @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Post('agents/:id/simulate')
   async simulate(@Param('id') id: string, @Query('userId') userId?: string) {
     await this.agentEngineService.runAgentCycle(id, userId);
     return { success: true, message: 'Agent simulation cycle completed successfully.' };
   }
 
+  @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Post('agents/:id/deploy')
   async deploy(
     @Param('id') id: string,
@@ -30,15 +34,21 @@ export class AgentEngineController {
     return this.agentEngineService.getPlatformSummary();
   }
 
-  // TODO(phase-2): derive userId from JWT, 401 when absent
+  @UseGuards(JwtAuthGuard)
   @Get('portfolio/positions')
-  async getPositions(@Query('userId') userId?: string) {
-    return this.agentEngineService.getPositions(userId);
+  async getPositions(@Req() req: any, @Query('userId') queryUserId?: string) {
+    if (queryUserId && queryUserId !== req.user.sub) {
+      throw new NotFoundException(`User portfolio not found.`);
+    }
+    return this.agentEngineService.getPositions(req.user.sub);
   }
 
-  // TODO(phase-2): derive userId from JWT, 401 when absent
+  @UseGuards(JwtAuthGuard)
   @Get('portfolio/trades')
-  async getTrades(@Query('userId') userId?: string) {
-    return this.agentEngineService.getTrades(userId);
+  async getTrades(@Req() req: any, @Query('userId') queryUserId?: string) {
+    if (queryUserId && queryUserId !== req.user.sub) {
+      throw new NotFoundException(`User portfolio not found.`);
+    }
+    return this.agentEngineService.getTrades(req.user.sub);
   }
 }

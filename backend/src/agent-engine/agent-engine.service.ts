@@ -13,12 +13,15 @@ import { MarketsService } from '../markets/markets.service';
 import { QuantService } from '../trading/quant.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { FillSimulator, BookSnapshotInput, FillResult, OrderSide } from '../trading/fill-simulator';
+import { BookFeedService } from '../trading/book-feed.service';
 import { Position, TradeProposal } from '@prisma/client';
-import { toMinor, fromMinor } from '../common/money';
+import { toMinor, fromMinor, toMillis, fromMillis } from '../common/money';
+import { CircuitBreaker } from './circuit-breaker';
 
 @Injectable()
 export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AgentEngineService.name);
+  public readonly circuitBreaker = new CircuitBreaker();
   private backgroundTimeout: NodeJS.Timeout | null = null;
   private isCycleRunning = false;
   // 30-minute in-memory cache to prevent burning Groq / Gemini API rate limits
@@ -31,12 +34,16 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     private marketsService: MarketsService,
     private quantService?: QuantService,
     private ledgerService?: LedgerService,
+    public bookFeedService?: BookFeedService,
   ) {
     if (!this.quantService) {
       this.quantService = new QuantService();
     }
     if (!this.ledgerService) {
       this.ledgerService = new LedgerService(this.prisma);
+    }
+    if (!this.bookFeedService) {
+      this.bookFeedService = new BookFeedService();
     }
   }
 
@@ -307,14 +314,14 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  // SYNTHETIC DEPTH: two-level book derived from yesPrice/noPrice. Real CLOB depth in Phase 3.
   async captureAndPersistBookSnapshot(
     marketId: string,
     options?: {
-      bids?: Array<{ priceMinor: number; sizeMinor: number }>;
-      asks?: Array<{ priceMinor: number; sizeMinor: number }>;
+      bids?: Array<{ priceMillis: number; sizeMinor: number; qty?: number }>;
+      asks?: Array<{ priceMillis: number; sizeMinor: number; qty?: number }>;
       staleAfterMs?: number;
       capturedAt?: Date;
+      tokenId?: string;
     },
   ) {
     const market = await this.prisma.market.findUnique({ where: { id: marketId } });
@@ -323,22 +330,21 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     const staleAfterMs = options?.staleAfterMs ?? 60000;
     const capturedAt = options?.capturedAt ?? new Date();
 
-    const yesAskPrice = market.yesPriceMinor;
-    const yesBidPrice = Math.max(1, market.yesPriceMinor - 1);
+    let bidsData: Array<{ priceMillis: number; sizeMinor: number; qty?: number }>;
+    let asksData: Array<{ priceMillis: number; sizeMinor: number; qty?: number }>;
 
-    const bidsData =
-      options?.bids ??
-      [
-        { priceMinor: yesBidPrice, sizeMinor: 50000 },
-        { priceMinor: Math.max(1, yesBidPrice - 2), sizeMinor: 100000 },
-      ];
-
-    const asksData =
-      options?.asks ??
-      [
-        { priceMinor: yesAskPrice, sizeMinor: 50000 },
-        { priceMinor: Math.min(99, yesAskPrice + 2), sizeMinor: 100000 },
-      ];
+    if (options?.bids && options?.asks) {
+      bidsData = options.bids;
+      asksData = options.asks;
+    } else {
+      const tokenId = options?.tokenId || market.yesTokenId;
+      if (!tokenId) {
+        throw new Error(`STALE_BOOK: Market ${marketId} has no clob tokenId`);
+      }
+      const feedBook = await this.bookFeedService!.fetchBook(tokenId);
+      bidsData = feedBook.bids;
+      asksData = feedBook.asks;
+    }
 
     const snapshot = await this.prisma.bookSnapshot.create({
       data: {
@@ -348,17 +354,17 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         bids: {
           create: bidsData.map((b) => ({
             side: 'BID',
-            priceMinor: b.priceMinor,
+            priceMillis: b.priceMillis,
             sizeMinor: b.sizeMinor,
-            qtyMilli: Math.round((b.sizeMinor * 1000) / b.priceMinor),
+            qty: b.qty ?? Math.round((b.sizeMinor * 10) / (b.priceMillis || 1)),
           })),
         },
         asks: {
           create: asksData.map((a) => ({
             side: 'ASK',
-            priceMinor: a.priceMinor,
+            priceMillis: a.priceMillis,
             sizeMinor: a.sizeMinor,
-            qtyMilli: Math.round((a.sizeMinor * 1000) / a.priceMinor),
+            qty: a.qty ?? Math.round((a.sizeMinor * 10) / (a.priceMillis || 1)),
           })),
         },
       },
@@ -443,7 +449,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       : await this.prisma.market.findMany({ where: { status: 'ACTIVE' }, take: 3 });
 
     for (const market of markets) {
-      const marketYesPrice = fromMinor(market.yesPriceMinor);
+      const marketYesPrice = fromMillis(market.yesPriceMillis);
       const action = options?.proposalOverride?.action ?? 'BUY_YES';
 
       // 1. Capture BookSnapshot immediately before evaluation and persist it
@@ -451,22 +457,55 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       if (options?.proposalOverride?.snapshotInput) {
         snapshot = options.proposalOverride.snapshotInput;
       } else {
-        const persisted = await this.captureAndPersistBookSnapshot(market.id);
-        snapshot = {
-          id: persisted.id,
-          marketId: persisted.marketId,
-          bids: persisted.bids,
-          asks: persisted.asks,
-          staleAfterMs: persisted.staleAfterMs,
-          capturedAt: persisted.capturedAt,
-        };
+        try {
+          const persisted = await this.captureAndPersistBookSnapshot(market.id);
+          snapshot = {
+            id: persisted.id,
+            marketId: persisted.marketId,
+            bids: persisted.bids,
+            asks: persisted.asks,
+            staleAfterMs: persisted.staleAfterMs,
+            capturedAt: persisted.capturedAt,
+          };
+        } catch (err: any) {
+          const errMsg = err?.message || '';
+          const failureCode = 'STALE_BOOK';
+          const failureRule = 'staleAfterMs';
+
+          await this.prisma.tradeProposal.create({
+            data: {
+              agentId,
+              marketId: market.id,
+              action,
+              estimatedProbability: 0.5,
+              marketProbability: marketYesPrice,
+              edge: 0,
+              confidence: 0,
+              suggestedSizeMinor: 0,
+              status: 'REJECTED',
+              failureCode,
+              failureRule,
+              reasoning: `Orderbook feed failure: ${errMsg}`,
+            },
+          });
+          await this.prisma.reasoningEvent.create({
+            data: {
+              agentId,
+              marketId: market.id,
+              type: 'REJECTED',
+              message: `Orderbook feed rejection: ${failureCode} (${failureRule}): ${errMsg}`,
+              metadata: { failureCode, failureRule, error: errMsg },
+            },
+          });
+          continue;
+        }
       }
 
       // Model probability from proposal / override or deterministic strategy estimate (no synthesized randomness)
       const modelProbability =
         options?.proposalOverride?.estimatedProbability !== undefined
           ? options.proposalOverride.estimatedProbability
-          : Math.min(0.95, (market.yesPriceMinor + 15) / 100);
+          : Math.min(0.95, (market.yesPriceMillis + 150) / 1000);
 
       // Confidence from model
       const confidence =
@@ -669,7 +708,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         });
       }
 
-      // 8. Write Trade with filledQtyMilli, fillVwapMinor, feeMinor, slippageMinor, partial
+      // 8. Write Trade with filledQtyMilli, fillVwapMillis, feeMinor, slippageMinor, partial
       const trade = await this.prisma.trade.create({
         data: {
           agentId,
@@ -678,10 +717,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           action,
           sizeMinor: allocatedSizeMinor,
           filledNotionalMinor: fillResult.filledNotionalMinor,
-          priceMinor: fillResult.fillVwapMinor,
+          priceMillis: fillResult.fillVwapMillis,
           pnlMinor: 0,
           filledQtyMilli: fillResult.filledQtyMilli,
-          fillVwapMinor: fillResult.fillVwapMinor,
+          fillVwapMillis: fillResult.fillVwapMillis,
           feeMinor: fillResult.feeMinor,
           slippageMinor: fillResult.slippageMinor,
           partial: fillResult.partial,
@@ -700,8 +739,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         const newCostMinor = existingPos.costMinor + fillResult.filledNotionalMinor;
         const newAvgCost =
           newQtyMilli > 0
-            ? Math.round((newCostMinor * 1000) / newQtyMilli)
-            : fillResult.fillVwapMinor;
+            ? Math.round((newCostMinor * 10000) / newQtyMilli)
+            : fillResult.fillVwapMillis;
 
         await this.withRetry(() =>
           this.prisma.position.update({
@@ -710,8 +749,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
               qtyMilli: newQtyMilli,
               costMinor: newCostMinor,
               sizeMinor: newCostMinor,
-              averageEntryPriceMinor: newAvgCost,
-              currentPriceMinor: fillResult.fillVwapMinor,
+              averageEntryPriceMillis: newAvgCost,
+              currentPriceMillis: fillResult.fillVwapMillis,
               unrealizedPnLMinor: 0,
             },
           }),
@@ -719,8 +758,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       } else {
         const avgCost =
           fillResult.filledQtyMilli > 0
-            ? Math.round((fillResult.filledNotionalMinor * 1000) / fillResult.filledQtyMilli)
-            : fillResult.fillVwapMinor;
+            ? Math.round((fillResult.filledNotionalMinor * 10000) / fillResult.filledQtyMilli)
+            : fillResult.fillVwapMillis;
 
         await this.withRetry(() =>
           this.prisma.position.create({
@@ -732,8 +771,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
               qtyMilli: fillResult.filledQtyMilli,
               costMinor: fillResult.filledNotionalMinor,
               sizeMinor: fillResult.filledNotionalMinor,
-              averageEntryPriceMinor: avgCost,
-              currentPriceMinor: fillResult.fillVwapMinor,
+              averageEntryPriceMillis: avgCost,
+              currentPriceMillis: fillResult.fillVwapMillis,
               unrealizedPnLMinor: 0,
               realizedPnLMinor: 0,
               status: 'OPEN',
@@ -760,11 +799,11 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           agentId,
           marketId: market.id,
           type: 'TRADE_EXECUTED',
-          message: `TRADE EXECUTED: Filled ${action} for $${(fillResult.filledNotionalMinor / 100).toFixed(2)} at ${fillResult.fillVwapMinor} cents. Cost recorded into position: ${fillResult.filledNotionalMinor} cents.`,
+          message: `TRADE EXECUTED: Filled ${action} for $${(fillResult.filledNotionalMinor / 100).toFixed(2)} at ${fillResult.fillVwapMillis} mills. Cost recorded into position: ${fillResult.filledNotionalMinor} cents.`,
           metadata: {
             tradeId: trade.id,
             filledNotionalMinor: fillResult.filledNotionalMinor,
-            fillVwapMinor: fillResult.fillVwapMinor,
+            fillVwapMillis: fillResult.fillVwapMillis,
             partial: fillResult.partial,
           },
         },
@@ -820,8 +859,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     // Opposite book: for YES position, sell matches against bids
     const side: OrderSide = 'SELL';
     const bids = (snapshot.bids ?? [])
-      .filter((b) => b.priceMinor > 0 && b.sizeMinor > 0)
-      .sort((a, b) => b.priceMinor - a.priceMinor);
+      .filter((b) => b.priceMillis > 0 && b.sizeMinor > 0)
+      .sort((a, b) => b.priceMillis - a.priceMillis);
 
     if (bids.length === 0) {
       throw new BadRequestException('No bids available in order book to close position.');
@@ -832,9 +871,9 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     let requestedNotionalMinor = 0;
     for (const b of bids) {
       if (neededQtyMilli <= 0) break;
-      const levelMaxQty = Math.round((b.sizeMinor * 1000) / b.priceMinor);
+      const levelMaxQty = Math.round((b.sizeMinor * 10000) / b.priceMillis);
       const qtyFromLevel = Math.min(neededQtyMilli, levelMaxQty);
-      const notionalFromLevel = Math.round((qtyFromLevel * b.priceMinor) / 1000);
+      const notionalFromLevel = Math.round((qtyFromLevel * b.priceMillis) / 10000);
       requestedNotionalMinor += notionalFromLevel;
       neededQtyMilli -= qtyFromLevel;
     }
@@ -872,10 +911,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         action: closeAction,
         sizeMinor: requestedNotionalMinor,
         filledNotionalMinor: proceedsMinor,
-        priceMinor: fillResult.fillVwapMinor,
+        priceMillis: fillResult.fillVwapMillis,
         pnlMinor: realizedPnLMinor,
         filledQtyMilli: fillResult.filledQtyMilli,
-        fillVwapMinor: fillResult.fillVwapMinor,
+        fillVwapMillis: fillResult.fillVwapMillis,
         feeMinor,
         slippageMinor: fillResult.slippageMinor,
         partial: fillResult.partial,
@@ -894,7 +933,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         sizeMinor: 0,
         realizedPnLMinor: { increment: realizedPnLMinor },
         unrealizedPnLMinor: 0,
-        currentPriceMinor: fillResult.fillVwapMinor,
+        currentPriceMillis: fillResult.fillVwapMillis,
       },
     });
 
@@ -920,10 +959,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Mark-to-market:
-   * Recompute unrealizedPnLMinor from qtyMilli and current best bid.
+   * Recompute unrealizedPnLMinor from qtyMilli and current best bid in mills.
    * Caches it on Position.
    */
-  async markToMarket(positionId: string, currentBestBidMinor: number) {
+  async markToMarket(positionId: string, currentBestBidMillis: number) {
     const position = await this.prisma.position.findUnique({
       where: { id: positionId },
     });
@@ -931,21 +970,21 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException(`Position not found: ${positionId}`);
     }
 
-    const currentNotional = Math.round((position.qtyMilli * currentBestBidMinor) / 1000);
+    const currentNotional = Math.round((position.qtyMilli * currentBestBidMillis) / 10000);
     const unrealizedPnLMinor = currentNotional - position.costMinor;
 
     const updated = await this.prisma.position.update({
       where: { id: positionId },
       data: {
         unrealizedPnLMinor,
-        currentPriceMinor: currentBestBidMinor,
+        currentPriceMillis: currentBestBidMillis,
       },
     });
 
     return {
       position: updated,
       unrealizedPnLMinor,
-      currentBestBidMinor,
+      currentBestBidMillis,
     };
   }
 
@@ -1075,7 +1114,100 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  // Real LLM Reasoning Engine (Powered by Groq LLaMA/Qwen & Google Gemini Free Tiers) with 30-min Cache
+  async executeLlmTier(
+    model: string,
+    prompt: string,
+    timeoutMs = 6000,
+  ): Promise<string | null> {
+    const isGoogle = model.toLowerCase().includes('gemini');
+    const provider = isGoogle ? 'google' : 'groq';
+
+    if (!this.circuitBreaker.canExecute(provider, model)) {
+      this.logger.warn(`Circuit breaker OPEN for [${provider}/${model}], skipping`);
+      return null;
+    }
+
+    if (isGoogle) {
+      const geminiKey = process.env.GEMINI_API_KEY || process.env.gemini_api_key;
+      if (!geminiKey) return null;
+
+      try {
+        const modelParam = model.startsWith('models/') ? model : `models/${model}`;
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/${modelParam}:generateContent?key=${geminiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: { maxOutputTokens: 50, temperature: 0.3 },
+            }),
+            signal: AbortSignal.timeout(timeoutMs),
+          },
+        );
+
+        if (res.ok) {
+          const data = await res.json();
+          const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          if (text) {
+            this.circuitBreaker.recordSuccess(provider, model);
+            return text;
+          }
+        }
+
+        const isProviderFailure = res.status === 401 || res.status === 403;
+        this.circuitBreaker.recordFailure(provider, model, { isProviderFailure });
+        this.logger.warn(`LLM [${provider}/${model}] returned HTTP ${res.status}`);
+      } catch (err: any) {
+        this.circuitBreaker.recordFailure(provider, model, { isProviderFailure: false });
+        this.logger.warn(`LLM [${provider}/${model}] error: ${err.message}`);
+      }
+      return null;
+    }
+
+    // Groq / OpenAI-compatible
+    const groqKey = process.env.GROQ_API_KEY || process.env.groq_api_key;
+    if (!groqKey) return null;
+
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${groqKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: 'You are an algorithmic quantitative trader. Keep explanations concise, professional, and tactical under 30 words.' },
+            { role: 'user', content: prompt },
+          ],
+          max_tokens: 50,
+          temperature: 0.3,
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const content = data.choices?.[0]?.message?.content?.trim();
+        if (content) {
+          this.circuitBreaker.recordSuccess(provider, model);
+          return content;
+        }
+      }
+
+      const isProviderFailure = res.status === 401 || res.status === 403;
+      this.circuitBreaker.recordFailure(provider, model, { isProviderFailure });
+      this.logger.warn(`LLM [${provider}/${model}] returned HTTP ${res.status}`);
+    } catch (err: any) {
+      this.circuitBreaker.recordFailure(provider, model, { isProviderFailure: false });
+      this.logger.warn(`LLM [${provider}/${model}] error: ${err.message}`);
+    }
+    return null;
+  }
+
+  // Real LLM Reasoning Engine (Primary -> Secondary -> Tertiary -> Deterministic) with Circuit Breakers & 30-min Cache
   async generateAgentReasoningWithLLM(
     agentName: string,
     specialty: string,
@@ -1092,77 +1224,46 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       return cached.rationale;
     }
 
-    const groqKey = process.env.GROQ_API_KEY || process.env.groq_api_key;
-    const geminiKey = process.env.GEMINI_API_KEY || process.env.gemini_api_key;
-
     const prompt = `You are ${agentName}, an autonomous ${specialty} trading agent for prediction markets.
 Market contract: "${marketTitle}"
 Current YES price: ${(yesPrice * 1e2).toFixed(1)}%.
 Chosen action: ${action} with +${edge.toFixed(1)}% statistical edge.
 Provide a concise, 1-2 sentence tactical rationale explaining why this trade was triggered based on orderbook spread and probability mispricing. Keep under 30 words.`;
 
-    // 1. Try Groq (Ultra-fast inference ~10ms with qwen3.8-27b)
-    if (groqKey) {
-      try {
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${groqKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'qwen/qwen3.8-27b',
-            messages: [
-              { role: 'system', content: 'You are an algorithmic quantitative trader. Keep explanations concise, professional, and tactical under 30 words.' },
-              { role: 'user', content: prompt },
-            ],
-            max_tokens: 50,
-            temperature: 0.3,
-          }),
-          signal: AbortSignal.timeout(6000),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const content = data.choices?.[0]?.message?.content?.trim();
-          if (content) {
-            this.reasoningCache.set(cacheKey, { rationale: content, timestamp: now });
-            return content;
-          }
-        }
-      } catch (err: any) {
-        this.logger.warn(`Groq LLM fallback: ${err.message}`);
+    const primaryModel = process.env.LLM_PRIMARY;
+    const secondaryModel = process.env.LLM_SECONDARY;
+    const tertiaryModel = process.env.LLM_TERTIARY;
+
+    // Chain: primary -> secondary -> tertiary -> deterministic
+
+    // 1. Primary
+    if (primaryModel) {
+      const rationale = await this.executeLlmTier(primaryModel, prompt);
+      if (rationale) {
+        this.reasoningCache.set(cacheKey, { rationale, timestamp: now });
+        return rationale;
       }
     }
 
-    // 2. Try Gemini 3.8 Flash
-    if (geminiKey) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${geminiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: prompt }] }],
-              generationConfig: { maxOutputTokens: 50, temperature: 0.3 },
-            }),
-            signal: AbortSignal.timeout(6000),
-          },
-        );
-        if (res.ok) {
-          const data = await res.json();
-          const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-          if (text) {
-            this.reasoningCache.set(cacheKey, { rationale: text, timestamp: now });
-            return text;
-          }
-        }
-      } catch (err: any) {
-        this.logger.warn(`Gemini LLM fallback: ${err.message}`);
+    // 2. Secondary
+    if (secondaryModel) {
+      const rationale = await this.executeLlmTier(secondaryModel, prompt);
+      if (rationale) {
+        this.reasoningCache.set(cacheKey, { rationale, timestamp: now });
+        return rationale;
       }
     }
 
-    // 3. Deterministic quantitative fallback
+    // 3. Tertiary
+    if (tertiaryModel) {
+      const rationale = await this.executeLlmTier(tertiaryModel, prompt);
+      if (rationale) {
+        this.reasoningCache.set(cacheKey, { rationale, timestamp: now });
+        return rationale;
+      }
+    }
+
+    // 4. Deterministic quantitative fallback
     const fallbackRationale = `${specialty} pattern confirmed: ${action} edge of +${edge.toFixed(1)}% exceeds threshold with high orderbook liquidity.`;
     this.reasoningCache.set(cacheKey, { rationale: fallbackRationale, timestamp: now });
     return fallbackRationale;

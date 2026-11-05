@@ -1,4 +1,4 @@
-// TYPE DECISION: All monetary fields are Int, unit = cents, except volumeUsd and liquidityUsd which are Int, unit = whole dollars (to prevent 32-bit integer overflow on large volume markets). No BigInt, no Decimal, no floats. 6-decimal USDC conversion happens only at the Phase 6 chain boundary.
+// TYPE DECISION: Monetary fields are Int: price fields in mills (1 USD = 1,000 mills), balance/cost/size/pnl fields in cents (minor), volumeUsd and liquidityUsd in whole dollars. No BigInt, no Decimal, no floats. 6-decimal USDC conversion happens only at the Phase 6 chain boundary.
 
 generator client {
   provider = "prisma-client-js"
@@ -14,6 +14,8 @@ model User {
   email               String   @unique
   name                String
   password            String?
+  passwordAlgo        String?
+  role                Role     @default(USER)
   plan                String   @default("FREE")
   mode                String   @default("TEST")
   // DEPRECATED: read testBalanceMinor
@@ -30,8 +32,9 @@ model User {
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
   
-  wallets   Wallet[]
-  agents    Agent[]
+  wallets       Wallet[]
+  agents        Agent[]
+  refreshTokens RefreshToken[]
 }
 
 model Wallet {
@@ -57,6 +60,7 @@ model Agent {
   role              String   @default("TRADING") // TRADING, SYSTEM_ANALYST, RISK_GUARDIAN
   specialty         String   @default("ARBITRAGE") // ARBITRAGE, MOMENTUM, SENTIMENT, MARKET_INTELLIGENCE, RISK_GUARDIAN
   isSystemAgent     Boolean  @default(false)
+  isPlatform        Boolean  @default(false)
   winRate           Float    @default(68.5)
   totalTrades       Int      @default(0)
   // DEPRECATED: read totalProfitMinor
@@ -131,12 +135,12 @@ model Market {
   description       String?
   category          String
   status            String
-  // DEPRECATED: read yesPriceMinor
+  // DEPRECATED: read yesPriceMillis
   yesPrice          Float    @default(0.0)
-  yesPriceMinor     Int
-  // DEPRECATED: read noPriceMinor
+  yesPriceMillis    Int
+  // DEPRECATED: read noPriceMillis
   noPrice           Float    @default(0.0)
-  noPriceMinor      Int
+  noPriceMillis     Int
   // DEPRECATED: read volumeUsd
   volume            Float    @default(0.0)
   volumeUsd         Int      @default(0)
@@ -145,6 +149,8 @@ model Market {
   liquidityUsd      Int      @default(0)
   endDate           DateTime?
   source            String
+  yesTokenId        String?
+  noTokenId         String?
   
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
@@ -156,12 +162,12 @@ model Market {
 model MarketSnapshot {
   id                String   @id @default(auto()) @map("_id") @db.ObjectId
   marketId          String   @db.ObjectId
-  // DEPRECATED: read yesPriceMinor
+  // DEPRECATED: read yesPriceMillis
   yesPrice          Float    @default(0.0)
-  yesPriceMinor     Int
-  // DEPRECATED: read noPriceMinor
+  yesPriceMillis    Int
+  // DEPRECATED: read noPriceMillis
   noPrice           Float    @default(0.0)
-  noPriceMinor      Int
+  noPriceMillis     Int
   // DEPRECATED: read volumeUsd
   volume            Float    @default(0.0)
   volumeUsd         Int      @default(0)
@@ -211,14 +217,14 @@ model Trade {
   size              Float    @default(0.0)
   sizeMinor         Int
   filledNotionalMinor Int    @default(0)
-  // DEPRECATED: read priceMinor
+  // DEPRECATED: read priceMillis
   price             Float    @default(0.0)
-  priceMinor        Int
+  priceMillis       Int
   // DEPRECATED: read pnlMinor
   pnl               Float?   @default(0.0)
   pnlMinor          Int?     @default(0)
   filledQtyMilli    Int?     @default(0)
-  fillVwapMinor     Int?     @default(0)
+  fillVwapMillis    Int?     @default(0)
   feeMinor          Int?     @default(0)
   slippageMinor     Int?     @default(0)
   partial           Boolean  @default(false)
@@ -241,13 +247,13 @@ model Position {
   // DEPRECATED: read sizeMinor
   size                   Float    @default(0.0)
   sizeMinor              Int
-  // DERIVED: display only (costMinor / qtyMilli)
-  // DEPRECATED: read averageEntryPriceMinor
+  // DERIVED: display only (costMinor * 10000 / qtyMilli)
+  // DEPRECATED: read averageEntryPriceMillis
   averageEntryPrice      Float    @default(0.0)
-  averageEntryPriceMinor Int
-  // DEPRECATED: read currentPriceMinor
+  averageEntryPriceMillis Int
+  // DEPRECATED: read currentPriceMillis
   currentPrice           Float    @default(0.0)
-  currentPriceMinor      Int
+  currentPriceMillis     Int
   // DEPRECATED: read unrealizedPnLMinor
   unrealizedPnL          Float    @default(0.0)
   unrealizedPnLMinor     Int      @default(0)
@@ -352,9 +358,9 @@ model BookLevel {
   snapshotBidId String?       @db.ObjectId
   snapshotAskId String?       @db.ObjectId
   side          String        // BID or ASK
-  priceMinor    Int
+  priceMillis   Int
   sizeMinor     Int
-  qtyMilli      Int           @default(0)
+  qty           Int           @default(0)
 
   bidSnapshot   BookSnapshot? @relation("SnapshotBids", fields: [snapshotBidId], references: [id], onDelete: Cascade)
   askSnapshot   BookSnapshot? @relation("SnapshotAsks", fields: [snapshotAskId], references: [id], onDelete: Cascade)
@@ -370,3 +376,28 @@ model BookSnapshot {
   checksum     String?
   capturedAt   DateTime      @default(now())
 }
+
+enum Role {
+  USER
+  ADMIN
+}
+
+model RefreshToken {
+  id             String    @id @default(auto()) @map("_id") @db.ObjectId
+  tokenHash      String    @unique
+  userId         String    @db.ObjectId
+  familyId       String
+  consumed       Boolean   @default(false)
+  consumedAt     DateTime?
+  successorHash  String?
+  // SECURITY DECISION: successorToken is the single plaintext credential at rest,
+  // stored strictly within the 10s grace window to allow concurrent in-flight clients
+  // to receive their successor pair without family revocation. It is nulled when the successor is consumed.
+  successorToken String?
+  revoked        Boolean   @default(false)
+  expiresAt      DateTime
+  createdAt      DateTime  @default(now())
+
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+

@@ -1,8 +1,101 @@
 export const API_URL = import.meta.env.VITE_API_URL !== undefined && import.meta.env.VITE_API_URL !== ''
   ? import.meta.env.VITE_API_URL
   : (import.meta.env.DEV ? '' : 'http://localhost:3500');
+
+// Memory-only access token storage
+let inMemoryAccessToken: string | null = null;
+let onAuthFailureCallback: (() => void) | null = null;
+let refreshPromise: Promise<string | null> | null = null;
+
+export function setAccessToken(token: string | null) {
+  inMemoryAccessToken = token;
+}
+
+export function getAccessToken(): string | null {
+  return inMemoryAccessToken;
+}
+
+export function registerAuthFailureHandler(callback: () => void) {
+  onAuthFailureCallback = callback;
+}
+
+export async function silentRefresh(): Promise<string | null> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    try {
+      const response = await fetch(`${API_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+      });
+
+      if (!response.ok) {
+        setAccessToken(null);
+        return null;
+      }
+
+      const data = await response.json();
+      if (data.accessToken) {
+        setAccessToken(data.accessToken);
+        return data.accessToken;
+      }
+      return null;
+    } catch {
+      setAccessToken(null);
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
+}
+
+export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers || {});
+  if (inMemoryAccessToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${inMemoryAccessToken}`);
+  }
+  init.credentials = 'include';
+  init.headers = headers;
+
+  let response = await fetch(input, init);
+
+  if (response.status === 401) {
+    // Attempt one silent refresh
+    const newToken = await silentRefresh();
+    if (newToken) {
+      // Replay the original request once
+      const retryHeaders = new Headers(init.headers || {});
+      retryHeaders.set('Authorization', `Bearer ${newToken}`);
+      init.headers = retryHeaders;
+      response = await fetch(input, init);
+    } else {
+      // Redirect to login if silent refresh fails
+      if (onAuthFailureCallback) {
+        onAuthFailureCallback();
+      } else if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+        window.location.href = '/login';
+      }
+    }
+  }
+
+  return response;
+}
+
+export async function fetchMe() {
+  const response = await authFetch(`${API_URL}/auth/me`);
+  if (!response.ok) {
+    throw new Error('Failed to fetch user profile');
+  }
+  return response.json();
+}
+
 export async function createAgent(data: any) {
-  const response = await fetch(`${API_URL}/agents`, {
+  const response = await authFetch(`${API_URL}/agents`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -19,39 +112,37 @@ export async function createAgent(data: any) {
 
 export async function fetchAgents(role?: string) {
   const url = role && role !== 'ALL' ? `${API_URL}/agents?role=${role}` : `${API_URL}/agents`;
-  const response = await fetch(url);
+  const response = await authFetch(url);
   if (!response.ok) throw new Error('Failed to fetch agents');
   return response.json();
 }
 
 export async function fetchGlobalReasoningFeed() {
-  const response = await fetch(`${API_URL}/agents/feed/global`);
+  const response = await fetch(`${API_URL}/agents/feed/global`, { credentials: 'include' });
   if (!response.ok) throw new Error('Failed to fetch feed');
   return response.json();
 }
 
 export async function fetchSystemSummary() {
-  const response = await fetch(`${API_URL}/system/summary`);
+  const response = await fetch(`${API_URL}/system/summary`, { credentials: 'include' });
   if (!response.ok) throw new Error('Failed to fetch system summary');
   return response.json();
 }
 
-export async function fetchPositions(userId?: string) {
-  const url = userId ? `${API_URL}/portfolio/positions?userId=${encodeURIComponent(userId)}` : `${API_URL}/portfolio/positions`;
-  const response = await fetch(url);
+export async function fetchPositions() {
+  const response = await authFetch(`${API_URL}/portfolio/positions`);
   if (!response.ok) throw new Error('Failed to fetch positions');
   return response.json();
 }
 
-export async function fetchTrades(userId?: string) {
-  const url = userId ? `${API_URL}/portfolio/trades?userId=${encodeURIComponent(userId)}` : `${API_URL}/portfolio/trades`;
-  const response = await fetch(url);
+export async function fetchTrades() {
+  const response = await authFetch(`${API_URL}/portfolio/trades`);
   if (!response.ok) throw new Error('Failed to fetch trades');
   return response.json();
 }
 
 export async function triggerAllCycles() {
-  const response = await fetch(`${API_URL}/agents/run-cycle`, {
+  const response = await authFetch(`${API_URL}/agents/run-cycle`, {
     method: 'POST',
   });
   if (!response.ok) throw new Error('Failed to trigger agent cycles');
@@ -59,7 +150,7 @@ export async function triggerAllCycles() {
 }
 
 export async function triggerAgentCycle(agentId: string) {
-  const response = await fetch(`${API_URL}/agents/${agentId}/simulate`, {
+  const response = await authFetch(`${API_URL}/agents/${agentId}/simulate`, {
     method: 'POST',
   });
   if (!response.ok) throw new Error('Failed to simulate agent cycle');
@@ -67,7 +158,7 @@ export async function triggerAgentCycle(agentId: string) {
 }
 
 export async function pauseAgent(id: string) {
-  const response = await fetch(`${API_URL}/agents/${id}/pause`, {
+  const response = await authFetch(`${API_URL}/agents/${id}/pause`, {
     method: 'POST',
   });
   if (!response.ok) throw new Error('Failed to pause agent');
@@ -75,7 +166,7 @@ export async function pauseAgent(id: string) {
 }
 
 export async function resumeAgent(id: string) {
-  const response = await fetch(`${API_URL}/agents/${id}/resume`, {
+  const response = await authFetch(`${API_URL}/agents/${id}/resume`, {
     method: 'POST',
   });
   if (!response.ok) throw new Error('Failed to resume agent');
@@ -83,7 +174,7 @@ export async function resumeAgent(id: string) {
 }
 
 export async function stopAgent(id: string) {
-  const response = await fetch(`${API_URL}/agents/${id}/stop`, {
+  const response = await authFetch(`${API_URL}/agents/${id}/stop`, {
     method: 'POST',
   });
   if (!response.ok) throw new Error('Failed to stop agent');
@@ -94,7 +185,7 @@ export async function depositFundsApi(
   userId: string,
   data: { amount: number; mode: 'TEST' | 'LIVE'; txHash?: string }
 ) {
-  const response = await fetch(`${API_URL}/users/${userId}/deposit`, {
+  const response = await authFetch(`${API_URL}/users/${userId}/deposit`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -110,7 +201,7 @@ export async function deployAgentApi(
   agentId: string,
   data: { userId?: string; allocatedCapital: number; maxPositionSize?: number; executionMode?: 'PAPER' | 'LIVE' }
 ) {
-  const response = await fetch(`${API_URL}/agents/${agentId}/deploy`, {
+  const response = await authFetch(`${API_URL}/agents/${agentId}/deploy`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -126,7 +217,7 @@ export async function upgradePlanApi(
   userId: string,
   data: { plan: string; txHash?: string }
 ) {
-  const response = await fetch(`${API_URL}/users/${userId}/plan`, {
+  const response = await authFetch(`${API_URL}/users/${userId}/plan`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),

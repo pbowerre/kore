@@ -1,7 +1,7 @@
 export interface BookLevel {
-  priceMinor: number; // Price per contract in cents (e.g. 50 = $0.50)
-  sizeMinor: number;  // Available notional depth at this level in cents (e.g. 1000 = $10.00)
-  qtyMilli?: number | null; // Quantity in milli-contracts (1 contract = 1,000 milli-contracts)
+  priceMillis: number; // Price per contract in mills (e.g. 500 = $0.50, 610 = $0.61, 1 = $0.001)
+  sizeMinor: number;   // Available notional depth at this level in cents (e.g. 1000 = $10.00)
+  qty?: number | null; // Quantity in whole shares
 }
 
 export interface BookSnapshotInput {
@@ -24,7 +24,7 @@ export interface SimulateFillOptions {
 }
 
 export interface ConsumedLevel {
-  priceMinor: number;
+  priceMillis: number;
   consumedNotionalMinor: number;
   qtyMilli: number;
 }
@@ -32,7 +32,7 @@ export interface ConsumedLevel {
 export interface FillResult {
   filledNotionalMinor: number;
   filledQtyMilli: number;
-  fillVwapMinor: number;
+  fillVwapMillis: number;
   slippageMinor: number;
   feeMinor: number;
   partial: boolean;
@@ -74,11 +74,11 @@ export class FillSimulator {
     const bids = snapshot.bids ?? [];
     const asks = snapshot.asks ?? [];
     if (bids.length > 0 && asks.length > 0) {
-      const bestBid = Math.max(...bids.map((b) => b.priceMinor));
-      const bestAsk = Math.min(...asks.map((a) => a.priceMinor));
+      const bestBid = Math.max(...bids.map((b) => b.priceMillis));
+      const bestAsk = Math.min(...asks.map((a) => a.priceMillis));
       if (bestBid > bestAsk) {
         throw new Error(
-          `Book is crossed: best bid (${bestBid} cents) exceeds best ask (${bestAsk} cents).`,
+          `Book is crossed: best bid (${bestBid} mills) exceeds best ask (${bestAsk} mills).`,
         );
       }
     }
@@ -94,16 +94,17 @@ export class FillSimulator {
     }
 
     // Filter valid levels with positive size and price
+    // Defensive sorting: sorts defensively so a bad/un-sorted caller cannot poison execution
     const levelsToWalk = candidateLevels
-      .filter((l) => l.sizeMinor > 0 && l.priceMinor > 0)
-      .sort((a, b) => (side === 'BUY' ? a.priceMinor - b.priceMinor : b.priceMinor - a.priceMinor));
+      .filter((l) => l.sizeMinor > 0 && l.priceMillis > 0)
+      .sort((a, b) => (side === 'BUY' ? a.priceMillis - b.priceMillis : b.priceMillis - a.priceMillis));
 
     // 4. Handle zero-depth book
     if (levelsToWalk.length === 0 || requestedNotionalMinor <= 0) {
       return {
         filledNotionalMinor: 0,
         filledQtyMilli: 0,
-        fillVwapMinor: 0,
+        fillVwapMillis: 0,
         slippageMinor: 0,
         feeMinor: 0,
         partial: true,
@@ -111,7 +112,7 @@ export class FillSimulator {
       };
     }
 
-    const topOfBookPrice = levelsToWalk[0].priceMinor;
+    const topOfBookPrice = levelsToWalk[0].priceMillis;
     let remainingNotional = requestedNotionalMinor;
     let filledNotionalMinor = 0;
     let filledQtyMilli = 0;
@@ -129,32 +130,33 @@ export class FillSimulator {
         continue;
       }
 
-      // qty = notional / price; in milli-units: (consumed * 1000) / price
-      const levelQtyMilli = Math.round((consumed * 1000) / level.priceMinor);
+      // qty in milli-contracts: (consumed_cents * 10_mills_per_cent / priceMillis) * 1000 = (consumed * 10000) / priceMillis
+      const levelQtyMilli = Math.round((consumed * 10000) / level.priceMillis);
 
       filledNotionalMinor += consumed;
       filledQtyMilli += levelQtyMilli;
-      weightedPriceSum += consumed * level.priceMinor;
+      weightedPriceSum += consumed * level.priceMillis;
       remainingNotional -= consumed;
 
       levelsConsumed.push({
-        priceMinor: level.priceMinor,
+        priceMillis: level.priceMillis,
         consumedNotionalMinor: consumed,
         qtyMilli: levelQtyMilli,
       });
     }
 
-    // 6. Compute VWAP (notional-weighted, rounded to nearest cent)
-    const fillVwapMinor =
+    // 6. Compute VWAP (notional-weighted, in mills)
+    const fillVwapMillis =
       filledNotionalMinor > 0 ? Math.round(weightedPriceSum / filledNotionalMinor) : 0;
 
-    // 7. Slippage (VWAP minus top-of-book, in cents)
-    const slippageMinor =
+    // 7. Slippage (VWAP minus top-of-book, converted from mills to cents)
+    const slippageMillis =
       filledNotionalMinor > 0
         ? side === 'BUY'
-          ? fillVwapMinor - topOfBookPrice
-          : topOfBookPrice - fillVwapMinor
+          ? fillVwapMillis - topOfBookPrice
+          : topOfBookPrice - fillVwapMillis
         : 0;
+    const slippageMinor = Math.round(slippageMillis / 10);
 
     // 8. Fee calculation (bps parameter, rounded up)
     const feeBps = options?.feeBps ?? 0;
@@ -169,7 +171,7 @@ export class FillSimulator {
     return {
       filledNotionalMinor,
       filledQtyMilli,
-      fillVwapMinor,
+      fillVwapMillis,
       slippageMinor,
       feeMinor,
       partial,

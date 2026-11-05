@@ -16,7 +16,7 @@ export function Landing() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
   useEffect(() => {
-    fetch(`${API_URL}/waitlist/count`)
+    fetch(`${API_URL}/waitlist/count`, { credentials: 'include' })
       .then(res => res.json())
       .then(data => {
         if (data?.count) setWaitlistCount(data.count);

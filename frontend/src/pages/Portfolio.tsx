@@ -16,14 +16,14 @@ export function Portfolio() {
   const isLive = user.mode === 'LIVE';
 
   const { data: positions = [], isLoading: posLoading } = useQuery({
-    queryKey: ['portfolio-positions', user?.id],
-    queryFn: () => fetchPositions(user?.id),
+    queryKey: ['portfolio-positions'],
+    queryFn: () => fetchPositions(),
     refetchInterval: 6000,
   });
 
   const { data: trades = [], isLoading: tradesLoading } = useQuery({
-    queryKey: ['portfolio-trades', user?.id],
-    queryFn: () => fetchTrades(user?.id),
+    queryKey: ['portfolio-trades'],
+    queryFn: () => fetchTrades(),
     refetchInterval: 6000,
   });
 

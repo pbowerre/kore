@@ -96,6 +96,12 @@ export async function withTestDb<T>(
   try {
     return await callback(ctx);
   } finally {
+    try {
+      const { LedgerService } = await import('../src/ledger/ledger.service');
+      LedgerService.clearCache();
+    } catch {
+      // Ignore if not loaded
+    }
     await ctx.cleanup();
   }
 }

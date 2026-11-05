@@ -1,5 +1,13 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { API_URL, depositFundsApi } from '../api';
+import { 
+  API_URL, 
+  depositFundsApi, 
+  setAccessToken, 
+  silentRefresh, 
+  fetchMe, 
+  authFetch, 
+  registerAuthFailureHandler 
+} from '../api';
 import { toMinor, fromMinor, formatMoney } from '../utils/money';
 
 export type PlanType = 'FREE' | 'PREMIUM' | 'PREMIUM_PLUS';
@@ -172,44 +180,65 @@ export const AuthContext = createContext<AuthContextType>({
   depositFunds: async () => ({ success: true, message: '', newBalance: 10000 }),
 });
 
-const STORAGE_KEY = 'kore_auth_user_v3';
-const AUTH_ACTIVE_KEY = 'kore_auth_active_v3';
 const SIMULATION_MODAL_SHOWN_KEY = 'kore_simulation_onboarded_v1';
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(AUTH_ACTIVE_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  const [user, setUser] = useState<UserProfile>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        const mode = parsed.mode || 'TEST';
-        const testBal = typeof parsed.testBalance === 'number' ? parsed.testBalance : 10000.0;
-        const liveBal = typeof parsed.liveBalance === 'number' ? parsed.liveBalance : 0.0;
-        return {
-          ...DEFAULT_USER,
-          ...parsed,
-          mode,
-          testBalance: testBal,
-          liveBalance: liveBal,
-          walletBalance: mode === 'LIVE' ? liveBal : testBal,
-        };
-      }
-    } catch {}
-    return DEFAULT_USER;
-  });
-
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [user, setUser] = useState<UserProfile>(DEFAULT_USER);
   const [showSimulationModal, setShowSimulationModal] = useState<boolean>(false);
   const [fundModalOpen, setFundModalOpen] = useState<boolean>(false);
   const [deployModalOpen, setDeployModalOpen] = useState<boolean>(false);
   const [selectedAgentForDeployment, setSelectedAgentForDeployment] = useState<any>(null);
+
+  // Boot hydration from /auth/me
+  useEffect(() => {
+    registerAuthFailureHandler(() => {
+      setIsAuthenticated(false);
+      setUser(DEFAULT_USER);
+    });
+
+    let isMounted = true;
+    async function hydrateAuth() {
+      try {
+        const token = await silentRefresh();
+        if (token) {
+          const me = await fetchMe();
+          if (isMounted && me) {
+            const mode = (me.mode as OperatingMode) || 'TEST';
+            const testBal = typeof me.testBalance === 'number' ? me.testBalance : 10000.0;
+            const liveBal = typeof me.liveBalance === 'number' ? me.liveBalance : 0.0;
+            setUser({
+              id: me.id,
+              name: me.name,
+              email: me.email,
+              plan: (me.plan as PlanType) || 'FREE',
+              mode,
+              testBalance: testBal,
+              liveBalance: liveBal,
+              walletBalance: mode === 'LIVE' ? liveBal : testBal,
+              tradesToday: me.tradesToday ?? 0,
+              creatorEarnings: me.creatorEarnings ?? 0.0,
+              monetizedAgentsCount: me.monetizedAgentsCount ?? 0,
+              createdAt: me.createdAt,
+              walletAddress: me.walletAddress,
+            });
+            setIsAuthenticated(true);
+          }
+        }
+      } catch {
+        if (isMounted) {
+          setIsAuthenticated(false);
+          setUser(DEFAULT_USER);
+        }
+      }
+    }
+
+    hydrateAuth();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   const depositFunds = async (amount: number, txHash?: string) => {
     if (amount <= 0) {
@@ -256,12 +285,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
-    } catch {}
-  }, [user]);
-
   const setMode = async (newMode: OperatingMode) => {
     setUser(prev => {
       const activeBal = newMode === 'LIVE' ? prev.liveBalance : prev.testBalance;
@@ -274,7 +297,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (user.id) {
       try {
-        await fetch(`${API_URL}/users/${user.id}/mode`, {
+        await authFetch(`${API_URL}/users/${user.id}/mode`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ mode: newMode }),
@@ -286,9 +309,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const login = (userData?: Partial<UserProfile>) => {
-    try {
-      localStorage.setItem(AUTH_ACTIVE_KEY, 'true');
-    } catch {}
     setIsAuthenticated(true);
     if (userData) {
       setUser(prev => {
@@ -323,6 +343,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch(`${API_URL}/auth/signup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify(data),
       });
       const resData = await res.json().catch(() => ({}));
@@ -330,6 +351,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { success: false, error: resData.message || 'Signup failed' };
       }
       
+      if (resData.accessToken) {
+        setAccessToken(resData.accessToken);
+      }
+
       const u = resData.user;
       login({
         id: u.id,
@@ -359,11 +384,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch(`${API_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify(data),
       });
       const resData = await res.json().catch(() => ({}));
       if (!res.ok) {
         return { success: false, error: resData.message || 'Login failed' };
+      }
+
+      if (resData.accessToken) {
+        setAccessToken(resData.accessToken);
       }
 
       const u = resData.user;
@@ -388,11 +418,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const logout = () => {
+  const logout = async () => {
     try {
-      localStorage.removeItem(AUTH_ACTIVE_KEY);
+      await fetch(`${API_URL}/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+      });
     } catch {}
+    setAccessToken(null);
     setIsAuthenticated(false);
+    setUser(DEFAULT_USER);
   };
 
   const setPlan = (plan: PlanType) => {
