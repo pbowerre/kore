@@ -4,8 +4,10 @@ import {
   ExecutionContext,
   NotFoundException,
   UnauthorizedException,
+  BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { isValidObjectId } from '../../common/pipes/parse-object-id.pipe';
 
 @Injectable()
 export class OwnershipGuard implements CanActivate {
@@ -22,6 +24,13 @@ export class OwnershipGuard implements CanActivate {
     const { id } = request.params;
     if (!id) {
       return true;
+    }
+
+    // Invariant: Malformed ID must not reach Prisma inside the guard (returns 400 Bad Request)
+    if (!isValidObjectId(id)) {
+      throw new BadRequestException(
+        `Invalid ObjectId format: "${id}". Expected a 24-character hexadecimal string.`,
+      );
     }
 
     const path = request.path || request.url || '';

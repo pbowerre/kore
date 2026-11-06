@@ -13,6 +13,11 @@ export class CustomThrottlerGuard extends ThrottlerGuard {
       return `${ip}:${cleanEmail}`;
     }
 
+    // Key authenticated requests per user
+    if (req.user && req.user.sub) {
+      return `user:${req.user.sub}`;
+    }
+
     return ip;
   }
 }

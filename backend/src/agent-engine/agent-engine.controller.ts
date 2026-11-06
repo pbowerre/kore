@@ -1,7 +1,27 @@
-import { Controller, Post, Get, Param, Query, Body, Req, UseGuards, NotFoundException } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Get,
+  Param,
+  Query,
+  Body,
+  Req,
+  UseGuards,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { AgentEngineService } from './agent-engine.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OwnershipGuard } from '../auth/guards/ownership.guard';
+import { ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
+import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
+import {
+  SimulateAgentSchema,
+  SimulateAgentDto,
+  DeployAgentSchema,
+  DeployAgentDto,
+} from './dto/agent-engine.dto';
 
 @Controller()
 export class AgentEngineController {
@@ -9,20 +29,45 @@ export class AgentEngineController {
 
   @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Post('agents/:id/simulate')
-  async simulate(@Param('id') id: string, @Query('userId') userId?: string) {
-    await this.agentEngineService.runAgentCycle(id, userId);
+  async simulate(
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Req() req: any,
+    @Body(new ZodValidationPipe(SimulateAgentSchema)) body?: SimulateAgentDto,
+    @Query('userId') queryUserId?: string,
+  ) {
+    // Invariant 9: Caller identity comes from req.user.sub.
+    // Reject with 400 if client attempts to pass a mismatched userId
+    if (body?.userId && body.userId !== req.user.sub) {
+      throw new BadRequestException('userId in request body does not match authenticated user.');
+    }
+    if (queryUserId && queryUserId !== req.user.sub) {
+      throw new BadRequestException('userId in query parameters does not match authenticated user.');
+    }
+
+    await this.agentEngineService.runAgentCycle(id, req.user.sub);
     return { success: true, message: 'Agent simulation cycle completed successfully.' };
   }
 
   @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Post('agents/:id/deploy')
   async deploy(
-    @Param('id') id: string,
-    @Body() body: { userId?: string; allocatedCapital: number; maxPositionSize?: number; executionMode?: 'PAPER' | 'LIVE' },
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Req() req: any,
+    @Body(new ZodValidationPipe(DeployAgentSchema)) body: DeployAgentDto,
   ) {
-    return this.agentEngineService.deployAgent(id, body);
+    // Invariant 9: Reject with 400 if body carries a mismatched userId
+    if (body.userId && body.userId !== req.user.sub) {
+      throw new BadRequestException('userId in request body does not match authenticated user.');
+    }
+
+    return this.agentEngineService.deployAgent(id, {
+      ...body,
+      userId: req.user.sub,
+    });
   }
 
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 2, ttl: 60000 } })
   @Post('agents/run-cycle')
   async runAllCycles() {
     await this.agentEngineService.runAllActiveCycles();

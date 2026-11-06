@@ -1,4 +1,5 @@
 import { Injectable, OnModuleInit, BadRequestException, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   LedgerAccount,
@@ -442,7 +443,9 @@ export class LedgerService implements OnModuleInit {
   ): Promise<LedgerTransaction & { entries: LedgerEntry[] }> {
     const idempotencyKey =
       ref?.idempotencyKey ||
-      `transfer:${fromAccountId}:${toAccountId}:${Date.now()}:${Math.random().toString(36).substring(2, 9)}`;
+      (ref?.refType && ref?.refId
+        ? `transfer:${ref.refType}:${ref.refId}`
+        : `transfer:${fromAccountId}:${toAccountId}:${Date.now()}:${randomUUID()}`);
 
     return this.post({
       idempotencyKey,
@@ -694,7 +697,9 @@ export class LedgerService implements OnModuleInit {
     const { treasury } = await this.ensurePlatformAccounts(DEFAULT_CURRENCY);
     const userAccount = await this.getOrCreateUserCashAccount(userId, DEFAULT_CURRENCY);
 
-    const txKey = idempotencyKey || `deposit:${userId}:${Date.now()}:${Math.random().toString(36).substring(2, 9)}`;
+    const txKey =
+      idempotencyKey ||
+      (refId ? `deposit:${userId}:${refId}` : `deposit:${userId}:${amountMinor}:${Date.now()}`);
 
     const ledgerTx = await this.postTransfer(treasury.id, userAccount.id, amountMinor, {
       idempotencyKey: txKey,
@@ -728,7 +733,9 @@ export class LedgerService implements OnModuleInit {
     const { treasury } = await this.ensurePlatformAccounts(DEFAULT_CURRENCY);
     const userAccount = await this.getOrCreateUserCashAccount(userId, DEFAULT_CURRENCY);
 
-    const txKey = idempotencyKey || `withdraw:${userId}:${Date.now()}:${Math.random().toString(36).substring(2, 9)}`;
+    const txKey =
+      idempotencyKey ||
+      (refId ? `withdraw:${userId}:${refId}` : `withdraw:${userId}:${amountMinor}:${Date.now()}`);
 
     const ledgerTx = await this.prisma.$transaction(async (tx) => {
       // Check idempotency first
@@ -816,9 +823,10 @@ export class LedgerService implements OnModuleInit {
     const { treasury } = await this.ensurePlatformAccounts(DEFAULT_CURRENCY);
     const userAccount = await this.getOrCreateUserCashAccount(userId, DEFAULT_CURRENCY);
 
+    const safeReason = reason.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
     const txKey =
       idempotencyKey ||
-      `admin-adjust:${userId}:${Date.now()}:${Math.random().toString(36).substring(2, 9)}`;
+      `admin-adjust:${userId}:${deltaMinor}:${safeReason}:${Date.now()}`;
 
     let ledgerTx: LedgerTransaction;
 
@@ -967,7 +975,8 @@ export class LedgerService implements OnModuleInit {
     const { treasury } = await this.ensurePlatformAccounts(DEFAULT_CURRENCY);
     const userAccount = await this.getOrCreateUserCashAccount(userId, DEFAULT_CURRENCY);
 
-    const idempotencyKey = `correction:${userId}:${Date.now()}:${Math.random().toString(36).substring(2, 9)}`;
+    const safeReason = reason.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const idempotencyKey = `correction:${userId}:${deltaMinor}:${safeReason}:${Date.now()}`;
 
     if (deltaMinor > 0) {
       return this.postTransfer(treasury.id, userAccount.id, deltaMinor, {

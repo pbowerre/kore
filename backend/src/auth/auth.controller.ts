@@ -25,6 +25,28 @@ import {
   getRefreshCookieClearOptions,
 } from './token.service';
 import { Throttle } from '@nestjs/throttler';
+import { ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
+import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
+import {
+  SignupSchema,
+  SignupDto,
+  LoginSchema,
+  LoginDto,
+  RefreshSchema,
+  RefreshDto,
+  LogoutSchema,
+  LogoutDto,
+  UpdateModeSchema,
+  UpdateModeDto,
+  UpdatePlanSchema,
+  UpdatePlanDto,
+  DepositSchema,
+  DepositDto,
+  WithdrawSchema,
+  WithdrawDto,
+  AdminUpdateUserSchema,
+  AdminUpdateUserDto,
+} from './dto/auth.dto';
 
 @Controller()
 export class AuthController {
@@ -34,7 +56,7 @@ export class AuthController {
   @Post(['auth/signup', 'auth/register'])
   @HttpCode(HttpStatus.CREATED)
   async signup(
-    @Body() body: { name: string; email: string; password?: string; plan?: string },
+    @Body(new ZodValidationPipe(SignupSchema)) body: SignupDto,
     @Res({ passthrough: true }) res: Response,
   ) {
     const result = await this.authService.signup(body.name, body.email, body.password, body.plan);
@@ -50,7 +72,7 @@ export class AuthController {
   @Post('auth/login')
   @HttpCode(HttpStatus.OK)
   async login(
-    @Body() body: { email: string; password?: string },
+    @Body(new ZodValidationPipe(LoginSchema)) body: LoginDto,
     @Res({ passthrough: true }) res: Response,
   ) {
     const result = await this.authService.login(body.email, body.password);
@@ -67,7 +89,7 @@ export class AuthController {
   async refresh(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
-    @Body() body?: { refreshToken?: string },
+    @Body(new ZodValidationPipe(RefreshSchema)) body?: RefreshDto,
   ) {
     if (process.env.COOKIE_CROSS_SITE === 'true') {
       const originHeader = req.headers.origin;
@@ -108,7 +130,7 @@ export class AuthController {
   async logout(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
-    @Body() body?: { refreshToken?: string },
+    @Body(new ZodValidationPipe(LogoutSchema)) body?: LogoutDto,
   ) {
     if (process.env.COOKIE_CROSS_SITE === 'true') {
       const originHeader = req.headers.origin;
@@ -146,8 +168,8 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Patch('users/:id/mode')
   async updateMode(
-    @Param('id') id: string,
-    @Body() body: { mode: 'TEST' | 'LIVE' },
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Body(new ZodValidationPipe(UpdateModeSchema)) body: UpdateModeDto,
   ) {
     return this.authService.updateMode(id, body.mode);
   }
@@ -155,8 +177,8 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Patch('users/:id/plan')
   async upgradePlan(
-    @Param('id') id: string,
-    @Body() body: { plan: string; txHash?: string },
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Body(new ZodValidationPipe(UpdatePlanSchema)) body: UpdatePlanDto,
   ) {
     // UNVERIFIED: real billing in Phase 5
     return this.authService.upgradePlan(id, body.plan, body.txHash);
@@ -165,8 +187,8 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Post('users/:id/deposit')
   async deposit(
-    @Param('id') id: string,
-    @Body() body: { amount: number; mode: 'TEST' | 'LIVE'; txHash?: string },
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Body(new ZodValidationPipe(DepositSchema)) body: DepositDto,
   ) {
     // FAKE: real chain verification in Phase 6
     return this.authService.deposit(id, body.amount, body.mode, body.txHash);
@@ -175,8 +197,8 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Post('users/:id/withdraw')
   async withdraw(
-    @Param('id') id: string,
-    @Body() body: { amount: number; mode?: 'TEST' | 'LIVE' },
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Body(new ZodValidationPipe(WithdrawSchema)) body: WithdrawDto,
   ) {
     return this.authService.withdraw(id, body.amount, body.mode);
   }
@@ -191,7 +213,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN')
   @Get('admin/users/:id')
-  async getUserDetails(@Param('id') id: string) {
+  async getUserDetails(@Param('id', ParseObjectIdPipe) id: string) {
     return this.authService.getUserDetails(id);
   }
 
@@ -199,8 +221,8 @@ export class AuthController {
   @Roles('ADMIN')
   @Patch('admin/users/:id')
   async updateUser(
-    @Param('id') id: string,
-    @Body() body: { plan?: string; mode?: 'TEST' | 'LIVE'; testBalance?: number; liveBalance?: number; testBalanceMinor?: number; liveBalanceMinor?: number; reason?: string },
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Body(new ZodValidationPipe(AdminUpdateUserSchema)) body: AdminUpdateUserDto,
   ) {
     return this.authService.updateUser(id, body);
   }

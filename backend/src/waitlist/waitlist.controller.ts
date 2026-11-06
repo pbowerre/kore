@@ -3,6 +3,8 @@ import { WaitlistService } from './waitlist.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
+import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
+import { JoinWaitlistSchema, JoinWaitlistDto } from './dto/waitlist.dto';
 
 @Controller('waitlist')
 export class WaitlistController {
@@ -12,7 +14,7 @@ export class WaitlistController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   async join(
-    @Body() body: { name: string; email: string; referredBy?: string },
+    @Body(new ZodValidationPipe(JoinWaitlistSchema)) body: JoinWaitlistDto,
   ) {
     return this.waitlistService.join(body.name, body.email, body.referredBy);
   }

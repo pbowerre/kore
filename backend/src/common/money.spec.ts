@@ -56,5 +56,29 @@ describe('Money Conversion Utilities (Step 1.3)', () => {
     const overflowCents = rawVolume * 1e2; // 5,000,000,000 > 2,147,483,647
     expect(overflowCents).toBeGreaterThan(2_147_483_647);
   });
+
+  describe('calculateSizeMinor and Int32 Guards', () => {
+    it('boundary test: 20M shares x 999 mills fits Int32 without overflow', () => {
+      const { calculateSizeMinor, INT32_MAX } = require('./money');
+      const qty = 20_000_000; // 20M shares
+      const priceMillis = 999; // 999 mills ($0.999)
+
+      // Expected size: (20,000,000 * 999) / 10 = 1,998,000,000 cents ($19,980,000.00)
+      const sizeMinor = calculateSizeMinor(qty, priceMillis);
+
+      expect(sizeMinor).toBe(1_998_000_000);
+      expect(sizeMinor).toBeLessThanOrEqual(INT32_MAX);
+      expect(sizeMinor).toBeGreaterThan(0);
+    });
+
+    it('computes in BigInt and clamps to INT32_MAX when product exceeds 32-bit limit', () => {
+      const { calculateSizeMinor, INT32_MAX } = require('./money');
+      const qty = 30_000_000; // 30M shares
+      const priceMillis = 999; // (30M * 999) / 10 = 2,997,000,000 > INT32_MAX (2,147,483,647)
+
+      const sizeMinor = calculateSizeMinor(qty, priceMillis);
+      expect(sizeMinor).toBe(INT32_MAX);
+    });
+  });
 });
 

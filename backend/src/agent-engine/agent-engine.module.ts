@@ -9,10 +9,25 @@ import { QuantService } from '../trading/quant.service';
 import { BookFeedService } from '../trading/book-feed.service';
 import { AuthModule } from '../auth/auth.module';
 
+import { ReasoningContextService } from './reasoning-context.service';
+import { StructuredOutputService } from './structured-output.service';
+
 @Module({
   imports: [RiskModule, AgentsModule, MarketsModule, LedgerModule, AuthModule],
   controllers: [AgentEngineController],
-  providers: [AgentEngineService, QuantService, BookFeedService],
-  exports: [AgentEngineService, QuantService, BookFeedService],
+  providers: [
+    AgentEngineService,
+    QuantService,
+    BookFeedService,
+    ReasoningContextService,
+    StructuredOutputService,
+  ],
+  exports: [
+    AgentEngineService,
+    QuantService,
+    BookFeedService,
+    ReasoningContextService,
+    StructuredOutputService,
+  ],
 })
 export class AgentEngineModule {}

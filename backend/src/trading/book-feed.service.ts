@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { calculateSizeMinor } from '../common/money';
 
 export interface PolymarketRawLevel {
   price: string;
@@ -179,7 +180,7 @@ export class BookFeedService {
       .map((b) => {
         const priceMillis = Math.round(parseFloat(b.price) * 1000);
         const qty = Math.round(parseFloat(b.size));
-        const sizeMinor = Math.round((qty * priceMillis) / 10);
+        const sizeMinor = calculateSizeMinor(qty, priceMillis);
         return { side: 'BID' as const, priceMillis, qty, sizeMinor };
       })
       .filter((b) => b.priceMillis > 0 && b.qty > 0)
@@ -189,7 +190,7 @@ export class BookFeedService {
       .map((a) => {
         const priceMillis = Math.round(parseFloat(a.price) * 1000);
         const qty = Math.round(parseFloat(a.size));
-        const sizeMinor = Math.round((qty * priceMillis) / 10);
+        const sizeMinor = calculateSizeMinor(qty, priceMillis);
         return { side: 'ASK' as const, priceMillis, qty, sizeMinor };
       })
       .filter((a) => a.priceMillis > 0 && a.qty > 0)
@@ -204,11 +205,17 @@ export class BookFeedService {
     // Host call succeeded
     this.recordHostSuccess();
 
+    // 6. Staleness validates against the payload timestamp, not local capture time
+    const payloadTimestampMs = rawResponse.timestamp
+      ? parseInt(rawResponse.timestamp, 10)
+      : Date.now();
+    const capturedAt = new Date(payloadTimestampMs);
+
     const book: MappedBook = {
       tokenId,
       bids: mappedBids,
       asks: mappedAsks,
-      capturedAt: new Date(),
+      capturedAt,
       staleAfterMs: 60_000,
     };
 

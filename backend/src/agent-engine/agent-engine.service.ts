@@ -5,9 +5,12 @@ import {
   OnModuleDestroy,
   BadRequestException,
   NotFoundException,
+  HttpException,
+  HttpStatus,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiskService } from '../risk/risk.service';
+import { getTierLimits, getUtcDateKey } from '../config/tiers';
 import { AgentsService } from '../agents/agents.service';
 import { MarketsService } from '../markets/markets.service';
 import { QuantService } from '../trading/quant.service';
@@ -17,6 +20,9 @@ import { BookFeedService } from '../trading/book-feed.service';
 import { Position, TradeProposal } from '@prisma/client';
 import { toMinor, fromMinor, toMillis, fromMillis } from '../common/money';
 import { CircuitBreaker } from './circuit-breaker';
+
+import { ReasoningContextService } from './reasoning-context.service';
+import { StructuredOutputService } from './structured-output.service';
 
 @Injectable()
 export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
@@ -35,6 +41,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     private quantService?: QuantService,
     private ledgerService?: LedgerService,
     public bookFeedService?: BookFeedService,
+    public reasoningContextService?: ReasoningContextService,
+    public structuredOutputService?: StructuredOutputService,
   ) {
     if (!this.quantService) {
       this.quantService = new QuantService();
@@ -44,6 +52,12 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     }
     if (!this.bookFeedService) {
       this.bookFeedService = new BookFeedService();
+    }
+    if (!this.reasoningContextService) {
+      this.reasoningContextService = new ReasoningContextService(this.prisma);
+    }
+    if (!this.structuredOutputService) {
+      this.structuredOutputService = new StructuredOutputService();
     }
   }
 
@@ -84,7 +98,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
   }
 
   // Automatic retry wrapper for MongoDB optimistic locking / WiredTiger WriteConflict errors
-  private async withRetry<T>(operation: () => Promise<T>, maxRetries = 3, baseDelayMs = 150): Promise<T> {
+  async withRetry<T>(operation: () => Promise<T>, maxRetries = 3, baseDelayMs = 150): Promise<T> {
     let attempt = 0;
     while (true) {
       try {
@@ -328,7 +342,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     if (!market) throw new NotFoundException(`Market not found: ${marketId}`);
 
     const staleAfterMs = options?.staleAfterMs ?? 60000;
-    const capturedAt = options?.capturedAt ?? new Date();
+    let capturedAt = options?.capturedAt;
 
     let bidsData: Array<{ priceMillis: number; sizeMinor: number; qty?: number }>;
     let asksData: Array<{ priceMillis: number; sizeMinor: number; qty?: number }>;
@@ -336,6 +350,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     if (options?.bids && options?.asks) {
       bidsData = options.bids;
       asksData = options.asks;
+      if (!capturedAt) capturedAt = new Date();
     } else {
       const tokenId = options?.tokenId || market.yesTokenId;
       if (!tokenId) {
@@ -344,6 +359,9 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       const feedBook = await this.bookFeedService!.fetchBook(tokenId);
       bidsData = feedBook.bids;
       asksData = feedBook.asks;
+      if (!capturedAt) {
+        capturedAt = feedBook.capturedAt;
+      }
     }
 
     const snapshot = await this.prisma.bookSnapshot.create({
@@ -516,11 +534,21 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       // Recompute edge in QuantService from snapshot
       const edge = this.quantService!.computeEdge(modelProbability, snapshot, action);
 
-      const baseSize = agent.riskConfig?.maxPositionSizeMinor
-        ? fromMinor(agent.riskConfig.maxPositionSizeMinor)
-        : 100;
-      const allocatedSize = customSize ? Math.min(customSize, 250.0) : Math.min(baseSize, 100.0);
-      const allocatedSizeMinor = options?.proposalOverride?.suggestedSizeMinor ?? toMinor(allocatedSize);
+      let ownerPlan = (agent as any).owner?.plan;
+      if (!ownerPlan && (userId || agent.ownerId)) {
+        const owner = await this.prisma.user.findUnique({
+          where: { id: userId || agent.ownerId! },
+          select: { plan: true },
+        });
+        ownerPlan = owner?.plan;
+      }
+      const ownerTier = getTierLimits(ownerPlan);
+
+      const configuredSizeMinor = agent.riskConfig?.maxPositionSizeMinor ?? ownerTier.maxPositionMinor;
+      const baseSizeMinor = customSize ? toMinor(customSize) : configuredSizeMinor;
+      // Clamped to owner's tier maxPositionMinor as a hard cap
+      const clampedSizeMinor = this.riskService.clampToTierMaxPosition(baseSizeMinor, ownerPlan);
+      const allocatedSizeMinor = options?.proposalOverride?.suggestedSizeMinor ?? clampedSizeMinor;
 
       // 1. Create Trade Proposal in PENDING state
       const proposal = await this.prisma.tradeProposal.create({
@@ -599,6 +627,59 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           },
         });
         continue;
+      }
+
+      // 3.5 Invariant 2 Rejection Code: TRADE_LIMIT — daily trade counter keyed (userId, UTC date), resets midnight UTC
+      if (userId) {
+        const user = await this.prisma.user.findUnique({
+          where: { id: userId },
+          select: { plan: true },
+        });
+        const userPlan = user?.plan || 'FREE';
+        const tier = getTierLimits(userPlan);
+
+        if (tier.tradesPerDay !== null) {
+          const utcDateKey = getUtcDateKey();
+          const startOfUtcDay = new Date(`${utcDateKey}T00:00:00.000Z`);
+          const endOfUtcDay = new Date(`${utcDateKey}T23:59:59.999Z`);
+
+          const todayTradesCount = await this.prisma.trade.count({
+            where: {
+              userId,
+              status: 'EXECUTED',
+              createdAt: {
+                gte: startOfUtcDay,
+                lte: endOfUtcDay,
+              },
+            },
+          });
+
+          if (todayTradesCount >= tier.tradesPerDay) {
+            await this.prisma.tradeProposal.update({
+              where: { id: proposal.id },
+              data: {
+                status: 'REJECTED',
+                failureCode: 'TRADE_LIMIT',
+                failureRule: 'tradesPerDay',
+              },
+            });
+            await this.prisma.reasoningEvent.create({
+              data: {
+                agentId,
+                marketId: market.id,
+                type: 'REJECTED',
+                message: `Daily trade limit reached: ${todayTradesCount}/${tier.tradesPerDay} trades on UTC date ${utcDateKey}.`,
+                metadata: {
+                  tradesToday: todayTradesCount,
+                  limit: tier.tradesPerDay,
+                  utcDate: utcDateKey,
+                  failureCode: 'TRADE_LIMIT',
+                },
+              },
+            });
+            continue;
+          }
+        }
       }
 
       // 4. Invariant 2 Rejection Codes: RISK_POSITION_LIMIT, RISK_DRAWDOWN, RISK_OPEN_LIMIT
@@ -1048,30 +1129,37 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       throw new Error('Agent not found');
     }
 
-    // Enforce Free tier 1 active trading agent limit
+    // Enforce active trading agent limit from tiers.ts
     if (data.userId && agent.role === 'TRADING') {
       const user = await this.prisma.user.findUnique({
         where: { id: data.userId },
+        select: { plan: true },
       });
-      if (user && user.plan === 'FREE') {
-        const activeCount = await this.prisma.agent.count({
-          where: {
-            status: 'ACTIVE',
-            role: 'TRADING',
-            OR: [
-              { ownerId: data.userId },
-              { isSystemAgent: true },
-            ],
-          },
-        });
-        if (activeCount >= 1 && agent.status !== 'ACTIVE') {
-          throw new Error('Free plan includes 1 active trading agent. Upgrade to Premium to deploy up to 3 agents simultaneously.');
-        }
+      const tier = getTierLimits(user?.plan);
+      const activeCount = await this.prisma.agent.count({
+        where: {
+          status: 'ACTIVE',
+          role: 'TRADING',
+          OR: [
+            { ownerId: data.userId },
+            { isSystemAgent: true },
+          ],
+        },
+      });
+      if (activeCount >= tier.agents && agent.status !== 'ACTIVE') {
+        throw new HttpException(
+          { statusCode: 402, message: 'ACTIVE_AGENT_LIMIT', error: 'Payment Required' },
+          HttpStatus.PAYMENT_REQUIRED,
+        );
       }
     }
 
     const executionMode = data.executionMode || 'PAPER';
-    const positionSize = data.maxPositionSize || Math.min(data.allocatedCapital, 100);
+    const userForDeploy = data.userId
+      ? await this.prisma.user.findUnique({ where: { id: data.userId }, select: { plan: true } })
+      : null;
+    const deployTier = getTierLimits(userForDeploy?.plan);
+    const positionSize = data.maxPositionSize || Math.min(data.allocatedCapital, fromMinor(deployTier.maxPositionMinor));
 
     // Update agent status and execution mode with conflict retry
     await this.withRetry(() =>

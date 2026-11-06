@@ -35,6 +35,9 @@ model User {
   wallets       Wallet[]
   agents        Agent[]
   refreshTokens RefreshToken[]
+  payments      Payment[]
+  subscription  Subscription?
+  creditBalance CreditBalance?
 }
 
 model Wallet {
@@ -137,6 +140,7 @@ model Market {
   status            String
   // DEPRECATED: read yesPriceMillis
   yesPrice          Float    @default(0.0)
+  // DISPLAY ONLY: never used for edge or fills
   yesPriceMillis    Int
   // DEPRECATED: read noPriceMillis
   noPrice           Float    @default(0.0)
@@ -234,6 +238,8 @@ model Trade {
   createdAt         DateTime @default(now())
 
   agent             Agent    @relation(fields: [agentId], references: [id])
+
+  @@index([userId, createdAt])
 }
 
 model Position {
@@ -399,5 +405,66 @@ model RefreshToken {
   createdAt      DateTime  @default(now())
 
   user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Payment {
+  id               String    @id @default(auto()) @map("_id") @db.ObjectId
+  userId           String    @db.ObjectId
+  plan             String
+  priceAmountMinor Int       // USD cents
+  months           Int
+  orderId          String    @unique
+  invoiceId        String
+  paymentId        String?   @unique
+  payCurrency      String?
+  payAmount        String?
+  status           String    // waiting, confirming, confirmed, finished, partially_paid, failed, expired, refunded
+  confirmations    Int       @default(0)
+  rawPayload       String?
+  createdAt        DateTime  @default(now())
+  creditedAt       DateTime?
+
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Subscription {
+  id                String             @id @default(auto()) @map("_id") @db.ObjectId
+  userId            String             @unique @db.ObjectId
+  plan              String
+  status            SubscriptionStatus @default(ACTIVE)
+  periodStart       DateTime           @default(now())
+  periodEnd         DateTime
+  monthsPurchased   Int                @default(1)
+  source            SubscriptionSource @default(CRYPTO)
+  cancelAtPeriodEnd Boolean            @default(false)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model CreditBalance {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String   @unique @db.ObjectId
+  monthsRemaining Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  EXPIRED
+}
+
+enum SubscriptionSource {
+  CRYPTO
+  CARD
+  ADMIN
 }
 

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Agent, AgentRiskConfig, TradeProposal } from '@prisma/client';
 import { fromMinor } from '../common/money';
+import { getTierLimits } from '../config/tiers';
 
 export interface RiskCheck {
   rule: string;
@@ -21,9 +22,14 @@ export interface RiskEvaluationResult {
 export class RiskService {
   constructor(private prisma: PrismaService) {}
 
+  clampToTierMaxPosition(configuredMinor: number, plan?: string | null): number {
+    const tier = getTierLimits(plan);
+    return Math.min(configuredMinor, tier.maxPositionMinor);
+  }
+
   async evaluateProposal(
     proposal: TradeProposal, 
-    agent: Agent & { riskConfig: AgentRiskConfig | null; currentDrawdownPct?: number }
+    agent: Agent & { riskConfig: AgentRiskConfig | null; currentDrawdownPct?: number; owner?: { plan?: string } | null }
   ): Promise<RiskEvaluationResult> {
     const checks: RiskCheck[] = [];
     const reasons: string[] = [];
@@ -67,18 +73,32 @@ export class RiskService {
       };
     }
 
-    // 3. Maximum Position Size
-    if (proposal.suggestedSizeMinor > agent.riskConfig.maxPositionSizeMinor) {
+    // 3. Maximum Position Size — hard cap from owner's tier
+    let ownerPlan = agent.owner?.plan;
+    if (!ownerPlan && agent.ownerId) {
+      const owner = await this.prisma.user.findUnique({
+        where: { id: agent.ownerId },
+        select: { plan: true },
+      });
+      ownerPlan = owner?.plan;
+    }
+    const tier = getTierLimits(ownerPlan);
+    const effectiveLimitMinor = Math.min(
+      agent.riskConfig.maxPositionSizeMinor,
+      tier.maxPositionMinor,
+    );
+
+    if (proposal.suggestedSizeMinor > effectiveLimitMinor) {
       checks.push({
         rule: 'maxPositionSizeMinor',
         passed: false,
-        message: `Suggested size $${fromMinor(proposal.suggestedSizeMinor)} exceeds limit $${fromMinor(agent.riskConfig.maxPositionSizeMinor)}`,
+        message: `Suggested size $${fromMinor(proposal.suggestedSizeMinor)} exceeds effective limit $${fromMinor(effectiveLimitMinor)} (tier cap $${fromMinor(tier.maxPositionMinor)})`,
       });
       return {
         approved: false,
         failureCode: 'RISK_POSITION_LIMIT',
         failureRule: 'maxPositionSizeMinor',
-        reasons: ['Position limit exceeded'],
+        reasons: ['Position limit exceeded (hard cap from owner tier)'],
         checks,
       };
     }

@@ -1,43 +1,21 @@
-import { IsString, IsNotEmpty, IsNumber, IsArray, IsOptional } from 'class-validator';
+import { z } from 'zod';
 
-export class CreateAgentDto {
-  // TODO(phase-3): replace definite-assignment assertions with Zod-validated DTO
-  @IsString()
-  @IsNotEmpty()
-  name!: string;
+export const CreateAgentSchema = z.object({
+  name: z.string().min(1, 'Name is required'),
+  slug: z.string().optional(),
+  description: z.string().optional(),
+  role: z.enum(['TRADING', 'ANALYSIS', 'ARBITRAGE', 'SENTINEL']).optional(),
+  specialty: z.enum(['PREDICTION', 'ARBITRAGE', 'MOMENTUM', 'VALUE', 'RISK']).optional(),
+  marketCategories: z.union([z.string(), z.array(z.string())]).optional(),
+  minProbabilityEdge: z.number().min(0).max(100).optional(),
+  minConfidence: z.number().min(0).max(100).optional(),
+  liquidityPreference: z.string().optional(),
+  maxPositionSize: z.number().positive().optional(),
+  maxDailyLoss: z.number().positive().optional(),
+  maxDrawdown: z.number().min(0).max(100).optional(),
+  maxOpenPositions: z.number().int().positive().optional(),
+  ownerId: z.string().optional(),
+  userId: z.string().optional(),
+});
 
-  @IsString()
-  @IsNotEmpty()
-  slug!: string;
-
-  @IsString()
-  @IsOptional()
-  description!: string;
-
-  // Strategy config
-  @IsArray()
-  @IsString({ each: true })
-  marketCategories!: string[];
-
-  @IsNumber()
-  minProbabilityEdge!: number;
-
-  @IsNumber()
-  minConfidence!: number;
-
-  @IsString()
-  liquidityPreference!: string;
-
-  // Risk config
-  @IsNumber()
-  maxPositionSize!: number;
-
-  @IsNumber()
-  maxDailyLoss!: number;
-
-  @IsNumber()
-  maxDrawdown!: number;
-
-  @IsNumber()
-  maxOpenPositions!: number;
-}
+export type CreateAgentDto = z.infer<typeof CreateAgentSchema>;

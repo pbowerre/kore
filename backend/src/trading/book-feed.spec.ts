@@ -4,6 +4,7 @@ import { BookFeedService } from './book-feed.service';
 import { withTestDb } from '../../test/test-db';
 import { setupExecutionFixture } from '../agent-engine/execution-fixture';
 import { FillSimulator } from './fill-simulator';
+import { QuantService } from './quant.service';
 
 describe('BookFeedService & Phase 3.1 / 3.1a Requirements', () => {
   let feedService: BookFeedService;
@@ -322,7 +323,7 @@ describe('BookFeedService & Phase 3.1 / 3.1a Requirements', () => {
     const mappedBook = await feedService.fetchBook(liveSample.asset_id);
 
     // $100 buy = 10,000 cents (minor)
-    const fillResult = FillSimulator.simulate(mappedBook, 'BUY', 10000);
+    const fillResult = FillSimulator.simulate(mappedBook, 'BUY', 10000, { now: mappedBook.capturedAt });
 
     // Consumes 0.61 ask first
     expect(fillResult.levelsConsumed.length).toBe(1);
@@ -397,4 +398,61 @@ describe('BookFeedService & Phase 3.1 / 3.1a Requirements', () => {
     expect(Number.isSafeInteger(fillResult.filledQtyMilli)).toBe(true);
     expect(Number.isNaN(fillResult.filledQtyMilli)).toBe(false);
   });
+
+  it('3.1a Requirement 3: QuantService.computeEdge takes snapshot — buy prices off best ask (0.61), edge is negative or small into 59-point spread, not large and positive', async () => {
+    const fixturePath = path.resolve(__dirname, '../../../docs/probes/2026-11-05/book-sample.json');
+    const liveSample = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => liveSample,
+    } as any);
+
+    const book = await feedService.fetchBook(liveSample.asset_id);
+    const quantService = new QuantService();
+
+    // Spread in real fixture: best ask 0.61 (610 mills) vs best bid 0.018 (18 mills) -> 59.2 point spread
+    // 1. Model thinks prob is 60.0% (0.60)
+    // Buy prices off best ask (0.61): edge = (0.60 - 0.61) * 100 = -1.0% (NEGATIVE!)
+    const edgeNegative = quantService.computeEdge(0.60, book, 'BUY_YES');
+    expect(edgeNegative).toBe(-1.0);
+    expect(edgeNegative).toBeLessThan(0); // MUST be negative, not large positive
+
+    // 2. Model thinks prob is 62.0% (0.62)
+    // Buy prices off best ask (0.61): edge = (0.62 - 0.61) * 100 = +1.0% (SMALL!)
+    const edgeSmall = quantService.computeEdge(0.62, book, 'BUY_YES');
+    expect(edgeSmall).toBe(1.0);
+    expect(edgeSmall).toBeLessThan(5.0); // Small, not huge +60.2%
+
+    // 3. Selling prices off best bid (0.018)
+    const edgeSell = quantService.computeEdge(0.60, book, 'SELL_YES');
+    expect(edgeSell).toBe(-58.2); // (0.018 - 0.60) * 100
+  });
+
+  it('3.1a Requirement 4: Staleness validates against payload timestamp, not local capture time', async () => {
+    const now = Date.now();
+    const stalePayloadTimestamp = String(now - 120_000); // 120 seconds old payload
+
+    const staleResponse = {
+      asset_id: 'token-stale-payload',
+      timestamp: stalePayloadTimestamp,
+      bids: [{ price: '0.40', size: '1000' }],
+      asks: [{ price: '0.60', size: '1000' }],
+    };
+
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => staleResponse,
+    } as any);
+
+    const book = await feedService.fetchBook('token-stale-payload');
+    // capturedAt must be initialized from the payload timestamp, NOT local new Date()
+    expect(book.capturedAt.getTime()).toBe(Number(stalePayloadTimestamp));
+
+    // Fill simulator validates against this payload timestamp
+    expect(() => {
+      FillSimulator.simulate(book, 'BUY', 1000, { now });
+    }).toThrow(/Snapshot is stale: age 120000ms exceeds staleAfterMs=60000ms/);
+  });
 });
+

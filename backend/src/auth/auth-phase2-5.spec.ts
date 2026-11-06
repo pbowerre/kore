@@ -1,4 +1,4 @@
-import { withTestDb } from '../../test/test-db';
+import { createTestDb, TestDbContext } from '../../test/test-db';
 import { AuthService } from './auth.service';
 import { TokenService, getRefreshCookieOptions, getRefreshCookieClearOptions } from './token.service';
 import { AuthController } from './auth.controller';
@@ -10,7 +10,18 @@ import { ForbiddenException, NotFoundException, ExecutionContext, UnauthorizedEx
 import { Role } from '@prisma/client';
 
 describe('Phase 2.5 — Production Blockers Specification', () => {
+  let testCtx: TestDbContext;
+  let prisma: any;
   const originalEnv = { ...process.env };
+
+  beforeAll(async () => {
+    testCtx = await createTestDb();
+    prisma = testCtx.prisma;
+  });
+
+  afterAll(async () => {
+    await testCtx.cleanup();
+  });
 
   afterEach(() => {
     process.env = { ...originalEnv };
@@ -67,7 +78,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
     });
 
     it('returns 403 Forbidden on POST /auth/refresh when cross-site origin does not match allowlist', async () => {
-      await withTestDb(async ({ prisma }) => {
+      await (async () => {
         process.env.COOKIE_CROSS_SITE = 'true';
         process.env.CORS_ORIGIN = 'http://allowed-app.kore.com,http://localhost:5173';
 
@@ -108,7 +119,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
         const res = await controller.refresh(reqAllowed, mockRes);
         expect(res.success).toBe(true);
         expect(res.accessToken).toBeDefined();
-      });
+      })();
     });
   });
 
@@ -117,7 +128,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
   // --------------------------------------------------------------------------
   describe('Requirement 3: Refresh Grace Window & Concurrent Rotation', () => {
     it('handles two concurrent refreshes with Promise.all: both succeed, family survives, third replay after window revokes', async () => {
-      await withTestDb(async ({ prisma }) => {
+      await (async () => {
         const tokenService = new TokenService(prisma);
         const user = await prisma.user.create({
           data: { email: 'grace-test@kore.test', name: 'Grace User' },
@@ -176,7 +187,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
         for (const token of revokedFamily) {
           expect(token.revoked).toBe(true);
         }
-      });
+      })();
     });
   });
 
@@ -185,7 +196,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
   // --------------------------------------------------------------------------
   describe('Requirement 4: Agent.isPlatform & OwnershipGuard Platform Simulation', () => {
     it('free user can simulate platform agent; custom agent belonging to another user still 404s', async () => {
-      await withTestDb(async ({ prisma }) => {
+      await (async () => {
         const ownershipGuard = new OwnershipGuard(prisma);
 
         const freeUser = await prisma.user.create({
@@ -236,7 +247,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
         };
         const ctxCustom = createMockContext(reqCustomSim);
         await expect(ownershipGuard.canActivate(ctxCustom)).rejects.toThrow(NotFoundException);
-      });
+      })();
     });
   });
 
@@ -245,7 +256,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
   // --------------------------------------------------------------------------
   describe('Requirement 5: scripts/promote-admin.ts idempotent promotion', () => {
     it('promotes user to ADMIN idempotently', async () => {
-      await withTestDb(async ({ prisma }) => {
+      await (async () => {
         const email = 'admin-candidate@kore.test';
         const user = await prisma.user.create({
           data: {
@@ -273,7 +284,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
         await expect(promoteUserToAdmin('non-existent-user@kore.test', prisma)).rejects.toThrow(
           'not found',
         );
-      });
+      })();
     });
   });
 
@@ -282,7 +293,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
   // --------------------------------------------------------------------------
   describe('Requirement 8: Logout Family Revocation', () => {
     it('revokes entire token family on logout and asserts cookies are cleared with Path=/auth', async () => {
-      await withTestDb(async ({ prisma }) => {
+      await (async () => {
         const tokenService = new TokenService(prisma);
         const authService = new AuthService(prisma, tokenService);
         const controller = new AuthController(authService);
@@ -300,7 +311,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
           where: { familyId: initial.familyId },
         });
         expect(beforeLogoutTokens.length).toBe(2);
-        expect(beforeLogoutTokens.some((t) => t.revoked)).toBe(false);
+        expect(beforeLogoutTokens.some((t: any) => t.revoked)).toBe(false);
 
         // Call logout via controller
         const clearCookieMock = jest.fn();
@@ -337,7 +348,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
         await expect(tokenService.refreshTokens(initial.refreshToken)).rejects.toThrow(
           UnauthorizedException,
         );
-      });
+      })();
     });
   });
 
@@ -346,7 +357,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
   // --------------------------------------------------------------------------
   describe('Requirement 6: Security Guards & Client Cookie Round-Trip', () => {
     it("stopping, pausing, resuming, or deploying another user's agent returns 404 NotFound", async () => {
-      await withTestDb(async ({ prisma }) => {
+      await (async () => {
         const ownershipGuard = new OwnershipGuard(prisma);
 
         const userA = await prisma.user.create({
@@ -405,11 +416,11 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
         await expect(ownershipGuard.canActivate(createMockContext(reqDeploy))).rejects.toThrow(
           NotFoundException,
         );
-      });
+      })();
     });
 
     it('logout from a bad origin returns 403 Forbidden when COOKIE_CROSS_SITE=true', async () => {
-      await withTestDb(async ({ prisma }) => {
+      await (async () => {
         process.env.COOKIE_CROSS_SITE = 'true';
         process.env.CORS_ORIGIN = 'http://localhost:5173,http://localhost:3000';
 
@@ -445,11 +456,11 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
         const res = await controller.logout(reqAllowed, mockRes);
         expect(res.success).toBe(true);
         expect(mockRes.clearCookie).toHaveBeenCalled();
-      });
+      })();
     });
 
     it('cookie round-trip works end to end through the frontend client flow and nulls successorToken upon consumption', async () => {
-      await withTestDb(async ({ prisma }) => {
+      await (async () => {
         const tokenService = new TokenService(prisma);
         const authService = new AuthService(prisma, tokenService);
         const controller = new AuthController(authService);
@@ -529,7 +540,7 @@ describe('Phase 2.5 — Production Blockers Specification', () => {
         expect(meProfile.success).toBe(true);
         expect(meProfile.user.id).toBe(authResult.user.id);
         expect(meProfile.user.email).toBe('e2e-user@kore.test');
-      });
+      })();
     });
   });
 });

@@ -1,28 +1,99 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  HttpException,
+  HttpStatus,
+  Logger,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAgentDto } from './dto/create-agent.dto';
-import { toMinor } from '../common/money';
+import { toMinor, fromMinor } from '../common/money';
+import { TIERS, getTierLimits, PlanType } from '../config/tiers';
 
 @Injectable()
 export class AgentsService {
+  private readonly logger = new Logger(AgentsService.name);
+
   constructor(private prisma: PrismaService) {}
 
   async create(createAgentDto: any, userId?: string) {
+    const specialty = createAgentDto.specialty || 'ARBITRAGE';
+    let tier = TIERS.FREE;
+    let plan: PlanType = 'FREE';
+
+    if (userId) {
+      // Invariant: fresh DB read to avoid stale token plan caching
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { plan: true },
+      });
+      plan = (user?.plan || 'FREE') as PlanType;
+      tier = getTierLimits(plan);
+
+      // Allowed specialty restriction (e.g. Free tier allowedSpecialties = ['ARBITRAGE'])
+      if (tier.allowedSpecialties && !tier.allowedSpecialties.includes(specialty)) {
+        throw new HttpException(
+          { statusCode: 402, message: 'CUSTOM_AGENT_LIMIT', error: 'Payment Required' },
+          HttpStatus.PAYMENT_REQUIRED,
+        );
+      }
+
+      // Advanced risk controls: return 402 with upgrade code below Plus
+      const hasCustomRisk =
+        createAgentDto.maxDrawdown !== undefined ||
+        createAgentDto.maxDailyLoss !== undefined ||
+        createAgentDto.maxOpenPositions !== undefined;
+      if (hasCustomRisk && !tier.advancedRisk) {
+        throw new HttpException(
+          { statusCode: 402, message: 'ADVANCED_RISK_LIMIT', error: 'Payment Required' },
+          HttpStatus.PAYMENT_REQUIRED,
+        );
+      }
+
+      // Count existing custom agents for this user
+      const existingCustomAgents = await this.prisma.agent.count({
+        where: {
+          ownerId: userId,
+          isPlatform: false,
+          isSystemAgent: false,
+        },
+      });
+
+      // Uniform check for all tiers: 402 CUSTOM_AGENT_LIMIT when >= tier.customAgents
+      if (existingCustomAgents >= tier.customAgents) {
+        throw new HttpException(
+          { statusCode: 402, message: 'CUSTOM_AGENT_LIMIT', error: 'Payment Required' },
+          HttpStatus.PAYMENT_REQUIRED,
+        );
+      }
+    }
+
     const {
       name,
       slug,
       description,
       role = 'TRADING',
-      specialty = 'ARBITRAGE',
       marketCategories = ['Crypto'],
       minProbabilityEdge = 15,
       minConfidence = 70,
       liquidityPreference = 'High',
-      maxPositionSize = 100,
+      maxPositionSize = fromMinor(tier.maxPositionMinor),
       maxDailyLoss = 200,
       maxDrawdown = 15,
       maxOpenPositions = 5,
     } = createAgentDto;
+
+    const requestedMaxPosMinor = toMinor(
+      Number(maxPositionSize) || fromMinor(tier.maxPositionMinor),
+    );
+
+    let effectiveMaxPosMinor = requestedMaxPosMinor;
+    if (requestedMaxPosMinor > tier.maxPositionMinor) {
+      this.logger.warn(
+        `Agent creation: requested maxPositionSize $${fromMinor(requestedMaxPosMinor)} (${requestedMaxPosMinor} minor) exceeds ${plan} tier limit $${fromMinor(tier.maxPositionMinor)} (${tier.maxPositionMinor} minor). Clamping to tier limit.`,
+      );
+      effectiveMaxPosMinor = tier.maxPositionMinor;
+    }
 
     const safeSlug = slug || (name ? name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : `agent-${Date.now()}`);
 
@@ -47,7 +118,7 @@ export class AgentsService {
         },
         riskConfig: {
           create: {
-            maxPositionSizeMinor: toMinor(Number(maxPositionSize) || 100),
+            maxPositionSizeMinor: effectiveMaxPosMinor,
             maxDailyLossMinor: toMinor(Number(maxDailyLoss) || 200),
             maxDrawdown: Number(maxDrawdown) || 15,
             maxOpenPositions: Number(maxOpenPositions) || 5,
