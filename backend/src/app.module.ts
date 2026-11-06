@@ -11,6 +11,7 @@ import { AgentEngineModule } from './agent-engine/agent-engine.module';
 import { WaitlistModule } from './waitlist/waitlist.module';
 import { AuthModule } from './auth/auth.module';
 import { LedgerModule } from './ledger/ledger.module';
+import { BillingModule } from './billing/billing.module';
 import { CustomThrottlerGuard } from './auth/guards/custom-throttler.guard';
 
 @Module({
@@ -30,6 +31,7 @@ import { CustomThrottlerGuard } from './auth/guards/custom-throttler.guard';
     WaitlistModule,
     AuthModule,
     LedgerModule,
+    BillingModule,
   ],
   controllers: [AppController],
   providers: [

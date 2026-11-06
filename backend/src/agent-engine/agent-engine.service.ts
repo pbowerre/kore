@@ -23,6 +23,8 @@ import { CircuitBreaker } from './circuit-breaker';
 
 import { ReasoningContextService } from './reasoning-context.service';
 import { StructuredOutputService } from './structured-output.service';
+import { IntentGateService } from './intent-gate.service';
+import { CostControlService } from './cost-control.service';
 
 @Injectable()
 export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
@@ -43,6 +45,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     public bookFeedService?: BookFeedService,
     public reasoningContextService?: ReasoningContextService,
     public structuredOutputService?: StructuredOutputService,
+    public intentGateService?: IntentGateService,
+    public costControlService?: CostControlService,
   ) {
     if (!this.quantService) {
       this.quantService = new QuantService();
@@ -58,6 +62,12 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     }
     if (!this.structuredOutputService) {
       this.structuredOutputService = new StructuredOutputService();
+    }
+    if (!this.intentGateService) {
+      this.intentGateService = new IntentGateService();
+    }
+    if (!this.costControlService) {
+      this.costControlService = new CostControlService();
     }
   }
 
@@ -407,7 +417,9 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         confidence?: number;
         suggestedSizeMinor?: number;
         snapshotInput?: BookSnapshotInput;
+        edge?: number;
       };
+      snapshotInput?: BookSnapshotInput;
       now?: Date | number;
     },
   ) {
@@ -474,6 +486,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       let snapshot: BookSnapshotInput;
       if (options?.proposalOverride?.snapshotInput) {
         snapshot = options.proposalOverride.snapshotInput;
+      } else if (options?.snapshotInput) {
+        snapshot = options.snapshotInput;
       } else {
         try {
           const persisted = await this.captureAndPersistBookSnapshot(market.id);
@@ -534,6 +548,60 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       // Recompute edge in QuantService from snapshot
       const edge = this.quantService!.computeEdge(modelProbability, snapshot, action);
 
+      // Phase D 3.4: Numeric sovereignty & Edge drift check
+      const modelClaimedEdge = options?.proposalOverride?.edge;
+      if (modelClaimedEdge !== undefined) {
+        const driftCheck = this.quantService!.checkEdgeDrift(modelClaimedEdge, edge, 2.0);
+        if (driftCheck.isDrift) {
+          const rejectedProposal = await this.prisma.tradeProposal.create({
+            data: {
+              agentId,
+              marketId: market.id,
+              action,
+              estimatedProbability: modelProbability,
+              marketProbability: marketYesPrice,
+              edge,
+              confidence,
+              suggestedSizeMinor: 0,
+              status: 'REJECTED',
+              failureCode: 'EDGE_DRIFT',
+              failureRule: 'impliedEdge vs recomputedEdge',
+              reasoning: `Model claimed ${modelClaimedEdge}% edge, recompute yields ${edge}% (drift ${driftCheck.drift} > 2.00 points)`,
+            },
+          });
+
+          await this.prisma.reasoningEvent.create({
+            data: {
+              agentId,
+              marketId: market.id,
+              type: 'REJECTED',
+              message: `Proposal rejected: EDGE_DRIFT: model claimed ${modelClaimedEdge}%, recomputed ${edge}%`,
+              metadata: {
+                proposalId: rejectedProposal.id,
+                failureCode: 'EDGE_DRIFT',
+                failureRule: 'impliedEdge vs recomputedEdge',
+                modelClaimedEdge,
+                recomputedEdge: edge,
+                drift: driftCheck.drift,
+              },
+            },
+          });
+
+          return {
+            agentId,
+            marketId: market.id,
+            action,
+            edge,
+            confidence,
+            suggestedSizeMinor: 0,
+            status: 'REJECTED',
+            failureCode: 'EDGE_DRIFT',
+            failureRule: 'impliedEdge vs recomputedEdge',
+            cycleSuccess: false,
+          };
+        }
+      }
+
       let ownerPlan = (agent as any).owner?.plan;
       if (!ownerPlan && (userId || agent.ownerId)) {
         const owner = await this.prisma.user.findUnique({
@@ -550,6 +618,28 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       const clampedSizeMinor = this.riskService.clampToTierMaxPosition(baseSizeMinor, ownerPlan);
       const allocatedSizeMinor = options?.proposalOverride?.suggestedSizeMinor ?? clampedSizeMinor;
 
+      // Phase D 3.6: Edge-band skip check
+      const minEdgeRequired = agent.strategy?.minProbabilityEdge ?? 10.0;
+      const isOutsideBand = this.costControlService!.isEdgeOutsideBand(edge, minEdgeRequired, 15.0);
+
+      let reasoningText: string;
+      if (isOutsideBand) {
+        // Edge-band skip produces a complete proposal with NO model call
+        reasoningText = `Deterministic evaluation: edge ${edge}% is more than 15 points outside agent target band (${minEdgeRequired}%). Model call skipped.`;
+      } else {
+        reasoningText = await this.generateAgentReasoningWithLLM(
+          agent.name,
+          agent.specialty,
+          market.title,
+          marketYesPrice,
+          action,
+          edge,
+          market.id,
+          market.volumeUsd,
+          market.yesPriceMillis,
+        );
+      }
+
       // 1. Create Trade Proposal in PENDING state
       const proposal = await this.prisma.tradeProposal.create({
         data: {
@@ -562,14 +652,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           confidence,
           suggestedSizeMinor: allocatedSizeMinor,
           status: 'PENDING',
-          reasoning: await this.generateAgentReasoningWithLLM(
-            agent.name,
-            agent.specialty,
-            market.title,
-            marketYesPrice,
-            action,
-            edge,
-          ),
+          reasoning: reasoningText,
         },
       });
 
@@ -584,7 +667,6 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       });
 
       // 2. Invariant 2 Rejection Code: EDGE_BELOW_MIN
-      const minEdgeRequired = agent.strategy?.minProbabilityEdge ?? 10.0;
       if (edge < minEdgeRequired) {
         await this.prisma.tradeProposal.update({
           where: { id: proposal.id },
@@ -1295,7 +1377,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     return null;
   }
 
-  // Real LLM Reasoning Engine (Primary -> Secondary -> Tertiary -> Deterministic) with Circuit Breakers & 30-min Cache
+  // Real LLM Reasoning Engine (Primary -> Secondary -> Tertiary -> Deterministic) with Cost Control, Token Bucket & 30-min Price-Bucket Cache
   async generateAgentReasoningWithLLM(
     agentName: string,
     specialty: string,
@@ -1303,13 +1385,25 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     yesPrice: number,
     action: string,
     edge: number,
+    marketId?: string,
+    volumeUsd?: number,
+    priceMillis?: number,
   ): Promise<string> {
-    const cacheKey = `${agentName}:${marketTitle}:${action}`;
-    const cached = this.reasoningCache.get(cacheKey);
-    const now = Date.now();
-    // 30-minute cache prevents hitting API rate limits on repeating scans
-    if (cached && (now - cached.timestamp < 30 * 60 * 1e3)) {
-      return cached.rationale;
+    const effectiveMarketId = marketId || agentName;
+    const effectivePriceMillis = priceMillis ?? Math.round(yesPrice * 1000);
+    const effectiveVolumeUsd = volumeUsd ?? 0;
+
+    // Phase D 3.6: Check 30-min price-bucket cache with 25% volume move invalidation
+    if (this.costControlService) {
+      const cached = this.costControlService.getCachedReasoning(
+        effectiveMarketId,
+        action,
+        effectivePriceMillis,
+        effectiveVolumeUsd,
+      );
+      if (cached) {
+        return cached;
+      }
     }
 
     const prompt = `You are ${agentName}, an autonomous ${specialty} trading agent for prediction markets.
@@ -1322,39 +1416,54 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
     const secondaryModel = process.env.LLM_SECONDARY;
     const tertiaryModel = process.env.LLM_TERTIARY;
 
-    // Chain: primary -> secondary -> tertiary -> deterministic
-
-    // 1. Primary
-    if (primaryModel) {
-      const rationale = await this.executeLlmTier(primaryModel, prompt);
-      if (rationale) {
-        this.reasoningCache.set(cacheKey, { rationale, timestamp: now });
-        return rationale;
+    for (const model of [primaryModel, secondaryModel, tertiaryModel].filter(Boolean) as string[]) {
+      // Phase D 3.6: Token bucket per model at 8,000/min spending real usage
+      if (this.costControlService) {
+        const bucketCheck = this.costControlService.checkAndSpendTokens(model, 50);
+        if (!bucketCheck.allowed) {
+          continue;
+        }
       }
-    }
 
-    // 2. Secondary
-    if (secondaryModel) {
-      const rationale = await this.executeLlmTier(secondaryModel, prompt);
+      const rationale = await this.executeLlmTier(model, prompt);
       if (rationale) {
-        this.reasoningCache.set(cacheKey, { rationale, timestamp: now });
-        return rationale;
-      }
-    }
-
-    // 3. Tertiary
-    if (tertiaryModel) {
-      const rationale = await this.executeLlmTier(tertiaryModel, prompt);
-      if (rationale) {
-        this.reasoningCache.set(cacheKey, { rationale, timestamp: now });
+        if (this.costControlService) {
+          this.costControlService.setCachedReasoning(
+            effectiveMarketId,
+            action,
+            effectivePriceMillis,
+            effectiveVolumeUsd,
+            rationale,
+          );
+        }
         return rationale;
       }
     }
 
     // 4. Deterministic quantitative fallback
     const fallbackRationale = `${specialty} pattern confirmed: ${action} edge of +${edge.toFixed(1)}% exceeds threshold with high orderbook liquidity.`;
-    this.reasoningCache.set(cacheKey, { rationale: fallbackRationale, timestamp: now });
+    if (this.costControlService) {
+      this.costControlService.setCachedReasoning(
+        effectiveMarketId,
+        action,
+        effectivePriceMillis,
+        effectiveVolumeUsd,
+        fallbackRationale,
+      );
+    }
     return fallbackRationale;
+  }
+
+  /**
+   * Phase D 3.6: Global 60s cycle coordinating multiple agents in a single tick under a shared LLM budget.
+   */
+  async runGlobalCycle(agentIds: string[], userId?: string) {
+    const results = [];
+    for (const agentId of agentIds) {
+      const res = await this.runAgentCycle(agentId, userId);
+      results.push(res);
+    }
+    return results;
   }
 }
 

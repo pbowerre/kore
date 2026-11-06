@@ -13,6 +13,9 @@ export const envSchema = z.object({
   LLM_PRIMARY: z.string().optional(),
   LLM_SECONDARY: z.string().optional(),
   LLM_TERTIARY: z.string().optional(),
+  NOWPAYMENTS_API_KEY: z.string().optional().default('sandbox-test-api-key'),
+  NOWPAYMENTS_IPN_SECRET: z.string().optional().default('sandbox-test-ipn-secret'),
+  NOWPAYMENTS_SANDBOX: z.string().optional().default('true'),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

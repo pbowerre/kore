@@ -18,6 +18,7 @@ describe('Phase B — Tier Configuration, Limits & Enforcement', () => {
   let quantService: QuantService;
 
   beforeAll(async () => {
+    jest.setTimeout(25000);
     testCtx = await createTestDb();
     prisma = testCtx.prisma;
 

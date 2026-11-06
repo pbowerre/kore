@@ -419,6 +419,8 @@ model Payment {
   payCurrency      String?
   payAmount        String?
   status           String    // waiting, confirming, confirmed, finished, partially_paid, failed, expired, refunded
+  lastProcessedStatus String?
+  monthsCredited   Int       @default(0)
   confirmations    Int       @default(0)
   rawPayload       String?
   createdAt        DateTime  @default(now())

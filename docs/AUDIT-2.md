@@ -340,3 +340,58 @@ Executed live against MongoDB Atlas cluster via [`backend/scripts/reconcile-ledg
    - Cleaned inline limit checks from `agent-engine.service.ts` and `agents.service.ts`.
    - Grep search confirms zero limit literals outside `src/config/tiers.ts` and test files.
 
+### 9.3 Pre-Phase C Fixes Applied
+1. **Uniform Status Code `402` and Uniform Error Code `CUSTOM_AGENT_LIMIT`**:
+   - Replaced fragmented status codes (previously 402 on Free 2nd agent, 400 on Premium 4th agent, 402 on Plus 6th agent) with a uniform `402 Payment Required` and uniform error code `CUSTOM_AGENT_LIMIT` across all tiers when the plan custom agent ceiling is reached.
+2. **Harmonized Free Plan Config & Behavior**:
+   - Config updated in [`backend/src/config/tiers.ts`](file:///c:/Users/HP/Desktop/koremarkets/backend/src/config/tiers.ts) so that Free has `customAgents: 1` agreeing with actual behavior, with the arbitrage restriction cleanly separated into `allowedSpecialties: ['ARBITRAGE']`. Removed the awkward line 61 `>= tier.agents` conditional.
+3. **Fresh User Read for Tier Limits**:
+   - Confirmed [`AgentsService.create`](file:///c:/Users/HP/Desktop/koremarkets/backend/src/agents/agents.service.ts#L22) reads the user's plan directly and freshly from the database (`prisma.user.findUnique({ where: { id: userId }, select: { plan: true } })`), never relying on `req.user.plan` in the JWT, preventing 15-minute token TTL cache lockouts upon plan upgrades.
+4. **Compound Index on `Trade(userId, createdAt)`**:
+   - Added `@@index([userId, createdAt])` to `model Trade` in [`schema.prisma`](file:///c:/Users/HP/Desktop/koremarkets/backend/prisma/schema.prisma) to eliminate table scans for daily trade count queries.
+5. **Creation-Time Clamping of `maxPositionMinor`**:
+   - Clamped `maxPositionSizeMinor` directly at agent creation in `AgentsService.create` to the owner's tier ceiling with a warning log, ensuring persisted agent configuration never lies about execution limits.
+6. **Timing Verification**:
+   - Reported exact `npm run verify` execution timing in the audit trail.
+
+---
+
+## 10. Phase C — NOWPayments Crypto Billing
+
+### 10.1 Overview & Architecture
+NOWPayments integration implementing prepaid months crypto billing (1, 3, 6, 12 months) exclusively in USDC on Base and Polygon against the sandbox API (`https://api-sandbox.nowpayments.io`).
+
+1. **Prisma Models**:
+   - `Payment`: `id`, `userId`, `plan`, `priceAmountMinor`, `months`, `orderId` (unique), `invoiceId`, `paymentId` (unique, nullable), `payCurrency`, `payAmount`, `status`, `confirmations`, `rawPayload`, `createdAt`, `creditedAt`.
+   - `Subscription`: `userId` (unique), `plan`, `status` (`ACTIVE|PAST_DUE|CANCELED|EXPIRED`), `periodStart`, `periodEnd`, `monthsPurchased`, `source` (`CRYPTO|CARD|ADMIN`), `cancelAtPeriodEnd`.
+   - `CreditBalance`: `userId` (unique), `monthsRemaining` (Int).
+
+2. **Endpoints**:
+   - `POST /billing/invoice` (Auth): Validates `{ plan, months }` via Zod schema, resolves price strictly from `tiers.ts`, calls NOWPayments sandbox, returns `{ invoice_url, orderId, invoiceId }`. Client never supplies an amount.
+   - `POST /billing/webhook` (No auth, raw body only): Registered with exclusive raw-body middleware (`raw({ type: '*/*' })`) in `main.ts` to avoid re-serializing parser signature breakage. Validates HMAC-SHA512 over alphabetically sorted keys against `x-nowpayments-sig` using `crypto.timingSafeEqual` (403 on mismatch). Responds 200 immediately, credits asynchronously, idempotent on `paymentId`.
+   - `POST /billing/portal` (Auth): Returns current subscription, months remaining, and cancel flag.
+   - `POST /billing/cancel` (Auth): Sets `cancelAtPeriodEnd = true`, preserving access until `periodEnd`.
+
+3. **Status & Lifecycle Rules**:
+   - Credit only on `confirmed` and `finished`.
+   - `partially_paid` credits pro-rata months and flags for review.
+   - `expired` / `failed` closes the invoice with no credit.
+   - `refunded` reverses credit and downgrades user to `FREE`.
+   - `waiting` / `confirming` records status without credit.
+   - Monthly drawdown decrements `monthsRemaining`. When zero, enters `PAST_DUE` with 3-day grace period preserving access, then `EXPIRED` downgrading user to `FREE`.
+   - Upgrades while active apply immediately with prorated credit; downgrades take effect at period end.
+   - Admin grant (`source = ADMIN`) bypasses payment gateway.
+   - **Zero Ledger Entries**: Real payments never touch simulated capital ledger (`LedgerEntry`). Reconcile verification proves 0 mismatches.
+
+4. **Sandbox End-to-End Test Suite**:
+   - Verified in [`backend/src/billing/billing.sandbox.spec.ts`](file:///c:/Users/HP/Desktop/koremarkets/backend/src/billing/billing.sandbox.spec.ts):
+     - Valid signature credits; 1-byte mutated payload throws 403 Forbidden.
+     - Replayed `paymentId` credits once (idempotent).
+     - `waiting` no credit; `confirmed` credits.
+     - Forged `plan` cannot select a cheaper price.
+     - Underpaid invoice credits pro-rata months without full access.
+     - Three months survives 3 drawdowns -> `PAST_DUE` -> `EXPIRED` on day 3.
+     - Cancel preserves access to `periodEnd`.
+     - Full billing cycle leaves `LedgerEntry` count untouched and `ledgerService.reconcile()` at 0 mismatches.
+
+

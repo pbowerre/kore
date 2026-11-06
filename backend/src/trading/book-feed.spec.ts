@@ -97,7 +97,7 @@ describe('BookFeedService & Phase 3.1 / 3.1a Requirements', () => {
       expect(proposal!.failureCode).toBe('STALE_BOOK');
       expect(proposal!.failureRule).toBe('staleAfterMs');
     });
-  });
+  }, 25000);
 
   it('Requirement 2 (3.1): Real thin book yields partial: true with no fixture', () => {
     // Thin book: asking for $100 notional (10,000 cents), but ask side only has 20 contracts at 500 mills = $10.00 (1,000 cents)

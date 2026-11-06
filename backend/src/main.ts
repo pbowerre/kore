@@ -2,7 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import helmet from 'helmet';
 import * as cookieParser from 'cookie-parser';
-import { json, urlencoded } from 'express';
+import { configureAppMiddleware } from './common/middleware.config';
 import { AppModule } from './app.module';
 import { validateEnv } from './config/env.schema';
 
@@ -13,8 +13,9 @@ async function bootstrap() {
 
   app.use(helmet());
   app.use(cookieParser());
-  app.use(json({ limit: '1mb' }));
-  app.use(urlencoded({ extended: true, limit: '1mb' }));
+
+  // Configure body parsers (exclusive raw body for /billing/webhook, JSON for all others)
+  configureAppMiddleware(app);
 
   const allowedOrigins = env.CORS_ORIGIN
     ? env.CORS_ORIGIN.split(',').map((o) => o.trim())

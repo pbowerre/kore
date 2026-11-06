@@ -51,6 +51,42 @@ export function setupOfflineFetchMock(): void {
       );
     }
 
+    // Fixture for NOWPayments Sandbox API
+    if (urlStr.includes('nowpayments.io')) {
+      const initObj = (init as any) || {};
+      let parsedBody: any = {};
+      try {
+        if (typeof initObj.body === 'string') {
+          parsedBody = JSON.parse(initObj.body);
+        } else if (initObj.body) {
+          parsedBody = initObj.body;
+        }
+      } catch {
+        parsedBody = {};
+      }
+
+      const invoiceId = `now_inv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: invoiceId,
+            order_id: parsedBody.order_id || 'test_order',
+            order_description: parsedBody.order_description || 'Subscription',
+            price_amount: parsedBody.price_amount || 40,
+            price_currency: parsedBody.price_currency || 'usd',
+            pay_currency: parsedBody.pay_currency || 'usdc',
+            ipn_callback_url: parsedBody.ipn_callback_url,
+            invoice_url: `https://api-sandbox.nowpayments.io/v1/invoice/${invoiceId}`,
+            created_at: new Date().toISOString(),
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        ),
+      );
+    }
+
     // Explicit rejection for any unstubbed outbound call
     throw new Error(
       `OFFLINE TEST VIOLATION: Unstubbed outbound network call to "${urlStr}". ` +
