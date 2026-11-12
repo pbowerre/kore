@@ -975,7 +975,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       break;
     }
 
-    return { success: true };
+    return { success: true, cycleSuccess: true };
   }
 
   /**

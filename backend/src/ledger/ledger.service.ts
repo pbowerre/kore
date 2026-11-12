@@ -41,11 +41,18 @@ export interface PositionCostMismatch {
   deltaMinor: number;
 }
 
+export interface PhaseMetric {
+  phase: string;
+  durationMs: number;
+  dbQueries: number;
+}
+
 export interface ReconcileReport {
   totalUsersChecked: number;
   mismatchCount: number;
   mismatches: ReconcileMismatch[];
   positionMismatches?: PositionCostMismatch[];
+  metrics?: PhaseMetric[];
 }
 
 export const PLATFORM_TREASURY_ID = 'treasury';
@@ -265,6 +272,51 @@ export class LedgerService implements OnModuleInit {
     }, 0);
   }
 
+  /**
+   * Batched balance calculation for multiple accounts in a single indexed query.
+   * Returns a Map<accountId, balanceMinor>.
+   */
+  async batchBalanceOf(
+    accounts: Array<{ id: string; kind: LedgerAccountKind }>,
+    tx?: Prisma.TransactionClient,
+  ): Promise<Map<string, number>> {
+    const client = tx || this.prisma;
+    if (accounts.length === 0) return new Map();
+
+    const accountIds = accounts.map((a) => a.id);
+
+    // Group by accountId and direction using the indexed accountId filter
+    const grouped = await client.ledgerEntry.groupBy({
+      by: ['accountId', 'direction'],
+      where: { accountId: { in: accountIds } },
+      _sum: { amountMinor: true },
+    });
+
+    const debitsByAccount = new Map<string, number>();
+    const creditsByAccount = new Map<string, number>();
+
+    for (const g of grouped) {
+      const amt = g._sum.amountMinor || 0;
+      if (g.direction === LedgerEntryDirection.DEBIT) {
+        debitsByAccount.set(g.accountId, amt);
+      } else {
+        creditsByAccount.set(g.accountId, amt);
+      }
+    }
+
+    const balances = new Map<string, number>();
+    for (const acc of accounts) {
+      const debit = debitsByAccount.get(acc.id) || 0;
+      const credit = creditsByAccount.get(acc.id) || 0;
+      const isNormalDebit =
+        acc.kind === LedgerAccountKind.ASSET || acc.kind === LedgerAccountKind.EXPENSE;
+      const bal = isNormalDebit ? debit - credit : credit - debit;
+      balances.set(acc.id, bal);
+    }
+
+    return balances;
+  }
+
   async sumAllBalances(tx?: Prisma.TransactionClient): Promise<number> {
     const client = tx || this.prisma;
     const accounts = await client.ledgerAccount.findMany({
@@ -272,24 +324,17 @@ export class LedgerService implements OnModuleInit {
     });
     if (accounts.length === 0) return 0;
 
-    const debitPositiveIds = new Set<string>();
-    for (const acc of accounts) {
-      if (acc.kind === LedgerAccountKind.ASSET || acc.kind === LedgerAccountKind.EXPENSE) {
-        debitPositiveIds.add(acc.id);
-      }
-    }
-
-    const entries = await client.ledgerEntry.findMany({
-      select: { accountId: true, direction: true, amountMinor: true },
-    });
+    const balanceMap = await this.batchBalanceOf(accounts, client);
 
     let total = 0;
-    for (const e of entries) {
-      const isDebit = e.direction === LedgerEntryDirection.DEBIT;
-      if (debitPositiveIds.has(e.accountId)) {
-        total += isDebit ? e.amountMinor : -e.amountMinor;
+    for (const acc of accounts) {
+      const bal = balanceMap.get(acc.id) || 0;
+      const isNormalDebit =
+        acc.kind === LedgerAccountKind.ASSET || acc.kind === LedgerAccountKind.EXPENSE;
+      if (isNormalDebit) {
+        total += bal;
       } else {
-        total -= isDebit ? -e.amountMinor : e.amountMinor;
+        total -= bal;
       }
     }
     return total;
@@ -898,15 +943,51 @@ export class LedgerService implements OnModuleInit {
   }
 
   async reconcile(): Promise<ReconcileReport> {
+    const metrics: PhaseMetric[] = [];
+    const getCount = () => (this.prisma as any).queryCount ?? 0;
+
+    // Phase: account enumeration
+    const tEnum = performance.now();
+    const qEnum = getCount();
     const users = await this.prisma.user.findMany({
       select: { id: true, testBalanceMinor: true },
     });
+    metrics.push({
+      phase: 'account enumeration',
+      durationMs: performance.now() - tEnum,
+      dbQueries: getCount() - qEnum,
+    });
 
-    const mismatches: ReconcileMismatch[] = [];
+    // Phase: per-account balance aggregation
+    const tAgg = performance.now();
+    const qAgg = getCount();
+    const userIds = users.map((u) => u.id);
+    const userAccounts = await this.prisma.ledgerAccount.findMany({
+      where: {
+        ownerType: LedgerOwnerType.USER,
+        ownerId: { in: userIds },
+        currency: DEFAULT_CURRENCY,
+      },
+    });
+    const userAccountMap = new Map(userAccounts.map((a) => [a.ownerId, a]));
 
     for (const u of users) {
-      const userAccount = await this.getOrCreateUserCashAccount(u.id, DEFAULT_CURRENCY);
-      const ledgerBalanceMinor = await this.balanceOf(userAccount.id);
+      if (!userAccountMap.has(u.id)) {
+        const acc = await this.getOrCreateUserCashAccount(u.id, DEFAULT_CURRENCY);
+        userAccountMap.set(u.id, acc);
+      }
+    }
+
+    const accountsToQuery = Array.from(userAccountMap.values()).map((a) => ({
+      id: a.id,
+      kind: a.kind,
+    }));
+    const balanceMap = await this.batchBalanceOf(accountsToQuery);
+
+    const mismatches: ReconcileMismatch[] = [];
+    for (const u of users) {
+      const userAccount = userAccountMap.get(u.id)!;
+      const ledgerBalanceMinor = balanceMap.get(userAccount.id) || 0;
       const deltaMinor = ledgerBalanceMinor - u.testBalanceMinor;
 
       if (deltaMinor !== 0) {
@@ -919,47 +1000,69 @@ export class LedgerService implements OnModuleInit {
         });
       }
     }
+    metrics.push({
+      phase: 'per-account balance aggregation',
+      durationMs: performance.now() - tAgg,
+      dbQueries: getCount() - qAgg,
+    });
 
-    // Check open positions cost against agent cash ledger balance
+    // Phase: position-cost check
+    const tPos = performance.now();
+    const qPos = getCount();
     const agents = await this.prisma.agent.findMany({ select: { id: true } });
+    const agentIds = agents.map((a) => a.id);
+
+    // Group open positions cost in 1 query
+    const positionCosts = await this.prisma.position.groupBy({
+      by: ['agentId'],
+      where: { agentId: { in: agentIds }, status: 'OPEN' },
+      _sum: { costMinor: true },
+    });
+    const costByAgent = new Map(
+      positionCosts.map((p) => [p.agentId, p._sum.costMinor || 0]),
+    );
+
+    // Fetch all agent ledger accounts in 1 query
+    const agentAccounts = await this.prisma.ledgerAccount.findMany({
+      where: {
+        ownerType: LedgerOwnerType.AGENT,
+        ownerId: { in: agentIds },
+        currency: DEFAULT_CURRENCY,
+      },
+    });
+
+    // Batch calculate agent balances in 1 query
+    const agentBalanceMap = await this.batchBalanceOf(
+      agentAccounts.map((a) => ({ id: a.id, kind: a.kind })),
+    );
+
     const positionMismatches: PositionCostMismatch[] = [];
-
-    for (const agent of agents) {
-      const openPositions = await this.prisma.position.findMany({
-        where: { agentId: agent.id, status: 'OPEN' },
-        select: { costMinor: true },
-      });
-      const totalCostMinor = openPositions.reduce((s, p) => s + (p.costMinor ?? 0), 0);
-
-      const agentAccount = await this.prisma.ledgerAccount.findUnique({
-        where: {
-          ownerType_ownerId_currency: {
-            ownerType: LedgerOwnerType.AGENT,
-            ownerId: agent.id,
-            currency: DEFAULT_CURRENCY,
-          },
-        },
-      });
-
-      if (agentAccount) {
-        const agentBalance = await this.balanceOf(agentAccount.id);
-        const delta = agentBalance - totalCostMinor;
-        if (delta !== 0) {
-          positionMismatches.push({
-            agentId: agent.id,
-            totalOpenPositionsCostMinor: totalCostMinor,
-            agentCashLedgerBalanceMinor: agentBalance,
-            deltaMinor: delta,
-          });
-        }
+    for (const agentAccount of agentAccounts) {
+      const agentId = agentAccount.ownerId;
+      const totalCostMinor = costByAgent.get(agentId) || 0;
+      const agentBalance = agentBalanceMap.get(agentAccount.id) || 0;
+      const delta = agentBalance - totalCostMinor;
+      if (delta !== 0) {
+        positionMismatches.push({
+          agentId,
+          totalOpenPositionsCostMinor: totalCostMinor,
+          agentCashLedgerBalanceMinor: agentBalance,
+          deltaMinor: delta,
+        });
       }
     }
+    metrics.push({
+      phase: 'position-cost check',
+      durationMs: performance.now() - tPos,
+      dbQueries: getCount() - qPos,
+    });
 
     return {
       totalUsersChecked: users.length,
       mismatchCount: mismatches.length,
       mismatches,
       positionMismatches,
+      metrics,
     };
   }
 

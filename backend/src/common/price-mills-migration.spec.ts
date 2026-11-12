@@ -1,14 +1,14 @@
 import { withTestDb } from '../../test/test-db';
-import { runPriceMillsMigration } from '../../scripts/migrate-price-mills';
+import { runPriceMillsMigration, MIGRATION_KEY } from '../../scripts/migrate-price-mills';
 
-describe('Price Mills Migration (migration:price-mills:v1)', () => {
-  it('migrates Market, MarketSnapshot, Trade, Position, BookLevel values x10 and is idempotent', async () => {
+describe('Price Mills Migration (migration:price-mills:v2)', () => {
+  it('migrates Market, MarketSnapshot, Trade, Position values x10, skips BookLevel, and is idempotent', async () => {
     await withTestDb(async ({ prisma }) => {
       // 1. Seed raw records with legacy *Minor fields using raw MongoDB commands
       const nowIso = new Date().toISOString();
       const nowBson = { $date: nowIso };
 
-      // Market with yesPriceMinor: 65, noPriceMinor: 35
+      // Market with yesPrice: 0.65, yesPriceMinor: 65, noPrice: 0.35, noPriceMinor: 35
       await prisma.$runCommandRaw({
         insert: 'Market',
         documents: [
@@ -29,7 +29,7 @@ describe('Price Mills Migration (migration:price-mills:v1)', () => {
         ],
       });
 
-      // Trade with priceMinor: 65, fillVwapMinor: 65
+      // Trade with price: 0.65, priceMinor: 65, fillVwapMinor: 65
       await prisma.$runCommandRaw({
         insert: 'Trade',
         documents: [
@@ -38,6 +38,7 @@ describe('Price Mills Migration (migration:price-mills:v1)', () => {
             marketId: { $oid: '507f1f77bcf86cd799439012' },
             action: 'BUY_YES',
             sizeMinor: 10000,
+            price: 0.65,
             priceMinor: 65,
             fillVwapMinor: 65,
             status: 'EXECUTED',
@@ -47,7 +48,7 @@ describe('Price Mills Migration (migration:price-mills:v1)', () => {
         ],
       });
 
-      // Position with averageEntryPriceMinor: 65, currentPriceMinor: 72
+      // Position with averageEntryPrice: 0.65, averageEntryPriceMinor: 65, currentPrice: 0.72, currentPriceMinor: 72
       await prisma.$runCommandRaw({
         insert: 'Position',
         documents: [
@@ -58,7 +59,9 @@ describe('Price Mills Migration (migration:price-mills:v1)', () => {
             qtyMilli: 100000,
             costMinor: 6500,
             sizeMinor: 6500,
+            averageEntryPrice: 0.65,
             averageEntryPriceMinor: 65,
+            currentPrice: 0.72,
             currentPriceMinor: 72,
             status: 'OPEN',
             createdAt: nowBson,
@@ -67,7 +70,7 @@ describe('Price Mills Migration (migration:price-mills:v1)', () => {
         ],
       });
 
-      // BookLevel with priceMinor: 65, qtyMilli: 100000
+      // BookLevel with priceMinor: 65, qtyMilli: 100000 (should be skipped per requirement)
       await prisma.$runCommandRaw({
         insert: 'BookLevel',
         documents: [
@@ -81,11 +84,11 @@ describe('Price Mills Migration (migration:price-mills:v1)', () => {
       });
 
       // 2. Run migration first time
-      const summary1 = await runPriceMillsMigration(false, prisma);
-      expect(summary1.marketsMigrated).toBe(1);
-      expect(summary1.tradesMigrated).toBe(1);
-      expect(summary1.positionsMigrated).toBe(1);
-      expect(summary1.bookLevelsMigrated).toBe(1);
+      const summary1 = await runPriceMillsMigration({ force: false }, prisma);
+      expect(summary1.marketsConverted).toBe(1);
+      expect(summary1.tradesConverted).toBe(1);
+      expect(summary1.positionsConverted).toBe(1);
+      expect(summary1.bookLevelsSkipped).toBe(true);
 
       // Verify Market values x10
       const market = await prisma.market.findFirst({ where: { title: 'Migration Test Market' } });
@@ -105,21 +108,21 @@ describe('Price Mills Migration (migration:price-mills:v1)', () => {
       expect(position!.averageEntryPriceMillis).toBe(650);
       expect(position!.currentPriceMillis).toBe(720);
 
-      // Verify BookLevel values x10 and qty whole shares
-      const level = await prisma.bookLevel.findFirst({ where: { sizeMinor: 6500 } });
-      expect(level).not.toBeNull();
-      expect(level!.priceMillis).toBe(650);
-      expect(level!.qty).toBe(100); // 100,000 / 1000 = 100 shares
-
-      // Verify MigrationRecord marker
+      // Verify MigrationRecord marker v2
       const marker = await prisma.migrationRecord.findUnique({
-        where: { key: 'migration:price-mills:v1' },
+        where: { key: MIGRATION_KEY },
       });
       expect(marker).not.toBeNull();
 
+      // Verify v1 is left unused
+      const markerV1 = await prisma.migrationRecord.findUnique({
+        where: { key: 'migration:price-mills:v1' },
+      });
+      expect(markerV1).toBeNull();
+
       // 3. Run migration second time (Idempotency test)
       // Must not re-multiply or fail
-      const summary2 = await runPriceMillsMigration(false, prisma);
+      const summary2 = await runPriceMillsMigration({ force: false }, prisma);
       expect(summary2).toBeDefined();
 
       // Reload records and assert they were NOT multiplied again (still 650, NOT 6500)

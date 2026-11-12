@@ -82,6 +82,8 @@ model Agent {
   positions         Position[]
   trades            Trade[]
   reasoningEvents   ReasoningEvent[]
+
+  @@index([ownerId])
 }
 
 enum AgentStatus {
@@ -161,6 +163,8 @@ model Market {
   
   snapshots         MarketSnapshot[]
   proposals         TradeProposal[]
+
+  @@index([status])
 }
 
 model MarketSnapshot {
@@ -181,6 +185,8 @@ model MarketSnapshot {
   timestamp         DateTime @default(now())
 
   market            Market   @relation(fields: [marketId], references: [id], onDelete: Cascade)
+
+  @@index([marketId])
 }
 
 model TradeProposal {
@@ -203,6 +209,8 @@ model TradeProposal {
   createdAt            DateTime @default(now())
 
   market               Market   @relation(fields: [marketId], references: [id])
+
+  @@index([agentId])
 }
 
 enum ProposalStatus {
@@ -240,6 +248,7 @@ model Trade {
   agent             Agent    @relation(fields: [agentId], references: [id])
 
   @@index([userId, createdAt])
+  @@index([agentId])
 }
 
 model Position {
@@ -272,6 +281,8 @@ model Position {
   updatedAt              DateTime @updatedAt
 
   agent                  Agent    @relation(fields: [agentId], references: [id])
+
+  @@index([userId, agentId, status])
 }
 
 model ReasoningEvent {
@@ -285,6 +296,8 @@ model ReasoningEvent {
   createdAt         DateTime @default(now())
 
   agent             Agent    @relation(fields: [agentId], references: [id])
+
+  @@index([agentId])
 }
 
 model WaitlistEntry {
@@ -357,6 +370,9 @@ model LedgerEntry {
 
   transaction   LedgerTransaction    @relation(fields: [transactionId], references: [id], onDelete: Cascade)
   account       LedgerAccount        @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([transactionId])
 }
 
 model BookLevel {
@@ -405,6 +421,8 @@ model RefreshToken {
   createdAt      DateTime  @default(now())
 
   user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
 }
 
 model Payment {

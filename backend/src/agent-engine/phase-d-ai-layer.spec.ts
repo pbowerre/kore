@@ -271,7 +271,6 @@ describe('Phase D — Finish the AI Layer (Numeric Sovereignty, Intent Gate, Cos
     const market = await prisma.market.create({
       data: {
         title: 'Global Cycle Market',
-        slug: `global-cycle-${Date.now()}`,
         status: 'ACTIVE',
         category: 'CRYPTO',
         yesPrice: 0.5,
@@ -310,6 +309,25 @@ describe('Phase D — Finish the AI Layer (Numeric Sovereignty, Intent Gate, Cos
     }
 
     expect(agentIds.length).toBe(5);
+
+    // Mock bookFeedService and LLM so test runs offline and quickly
+    if (agentEngineService.bookFeedService) {
+      jest.spyOn(agentEngineService.bookFeedService, 'fetchBook').mockImplementation(async (tokenId: string) => ({
+        tokenId,
+        capturedAt: new Date(),
+        staleAfterMs: 60000,
+        bids: [{ side: 'BID', priceMillis: 490, sizeMinor: 50000, qty: 100 }],
+        asks: [{ side: 'ASK', priceMillis: 510, sizeMinor: 50000, qty: 100 }],
+      }));
+    }
+
+    jest
+      .spyOn(agentEngineService as any, 'generateAgentReasoningWithLLM')
+      .mockResolvedValue('Deterministic reasoning for global tick.');
+
+    const userCash = await agentEngineService['ledgerService']!.getOrCreateUserCashAccount(user.id);
+    const { treasury } = await agentEngineService['ledgerService']!.ensurePlatformAccounts();
+    await agentEngineService['ledgerService']!.postTransfer(treasury.id, userCash.id, 1000000);
 
     // Run one global cycle for all 5 agents under shared budget
     const results = await agentEngineService.runGlobalCycle(agentIds, user.id);
