@@ -10,11 +10,13 @@ exports.AgentsModule = void 0;
 const common_1 = require("@nestjs/common");
 const agents_controller_1 = require("./agents.controller");
 const agents_service_1 = require("./agents.service");
+const auth_module_1 = require("../auth/auth.module");
 let AgentsModule = class AgentsModule {
 };
 exports.AgentsModule = AgentsModule;
 exports.AgentsModule = AgentsModule = __decorate([
     (0, common_1.Module)({
+        imports: [auth_module_1.AuthModule],
         controllers: [agents_controller_1.AgentsController],
         providers: [agents_service_1.AgentsService],
         exports: [agents_service_1.AgentsService],

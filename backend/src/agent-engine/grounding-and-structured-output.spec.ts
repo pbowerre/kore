@@ -2,7 +2,7 @@ import { createTestDb, TestDbContext } from '../../test/test-db';
 import { setupExecutionFixture } from './execution-fixture';
 import { ReasoningContextService, buildSystemPrompt, countTokens } from './reasoning-context.service';
 import { StructuredOutputService, formatZodFieldErrors, AgentDecisionSchema } from './structured-output.service';
-import { CircuitBreaker } from './circuit-breaker';
+import { CircuitBreaker } from '../common/circuit-breaker';
 import * as fs from 'fs';
 import * as path from 'path';
 

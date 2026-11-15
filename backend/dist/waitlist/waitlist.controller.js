@@ -15,7 +15,11 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.WaitlistController = void 0;
 const common_1 = require("@nestjs/common");
 const waitlist_service_1 = require("./waitlist.service");
-const ADMIN_TOKEN = process.env.ADMIN_SECRET || 'koreai-admin-secret-2026';
+const jwt_auth_guard_1 = require("../auth/guards/jwt-auth.guard");
+const roles_guard_1 = require("../auth/guards/roles.guard");
+const roles_decorator_1 = require("../auth/decorators/roles.decorator");
+const zod_validation_pipe_1 = require("../common/pipes/zod-validation.pipe");
+const waitlist_dto_1 = require("./dto/waitlist.dto");
 let WaitlistController = class WaitlistController {
     constructor(waitlistService) {
         this.waitlistService = waitlistService;
@@ -26,9 +30,7 @@ let WaitlistController = class WaitlistController {
     async count() {
         return this.waitlistService.getCount();
     }
-    async admin(secret) {
-        if (secret !== ADMIN_TOKEN)
-            throw new common_1.UnauthorizedException('Invalid admin token.');
+    async admin() {
         return this.waitlistService.getAll();
     }
 };
@@ -36,7 +38,7 @@ exports.WaitlistController = WaitlistController;
 __decorate([
     (0, common_1.Post)(),
     (0, common_1.HttpCode)(common_1.HttpStatus.CREATED),
-    __param(0, (0, common_1.Body)()),
+    __param(0, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(waitlist_dto_1.JoinWaitlistSchema))),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", Promise)
@@ -48,10 +50,11 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], WaitlistController.prototype, "count", null);
 __decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_decorator_1.Roles)('ADMIN'),
     (0, common_1.Get)('admin'),
-    __param(0, (0, common_1.Query)('secret')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
+    __metadata("design:paramtypes", []),
     __metadata("design:returntype", Promise)
 ], WaitlistController.prototype, "admin", null);
 exports.WaitlistController = WaitlistController = __decorate([

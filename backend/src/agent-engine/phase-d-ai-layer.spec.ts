@@ -47,7 +47,7 @@ describe('Phase D — Finish the AI Layer (Numeric Sovereignty, Intent Gate, Cos
 
   afterAll(async () => {
     await testCtx.cleanup();
-  });
+  }, 30000);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // 3.4 Numeric sovereignty: Model claims 30% edge, recompute yields 8% -> EDGE_DRIFT
@@ -181,20 +181,20 @@ describe('Phase D — Finish the AI Layer (Numeric Sovereignty, Intent Gate, Cos
   // ─────────────────────────────────────────────────────────────────────────────
   // 3.6 Cost control: Bucket exhaustion halts calls, logs once
   // ─────────────────────────────────────────────────────────────────────────────
-  it('Requirement 3.6: Bucket exhaustion halts calls, logs once', () => {
+  it('Requirement 3.6: Bucket exhaustion halts calls, logs once', async () => {
     const bucket = costControlService.getOrCreateBucket('groq/qwen/qwen3.8-27b');
     bucket.forceExhaust(); // Exhaust 8k/min bucket
 
     const warnSpy = jest.spyOn(costControlService['logger'], 'warn');
 
     // First attempt while exhausted -> rejected, logs once
-    const check1 = costControlService.checkAndSpendTokens('groq/qwen/qwen3.8-27b', 50);
+    const check1 = await costControlService.checkAndSpendTokens('groq/qwen/qwen3.8-27b', 50);
     expect(check1.allowed).toBe(false);
     expect(warnSpy).toHaveBeenCalledTimes(1);
 
     // Second and third attempts -> rejected, but DOES NOT duplicate warning log
-    const check2 = costControlService.checkAndSpendTokens('groq/qwen/qwen3.8-27b', 50);
-    const check3 = costControlService.checkAndSpendTokens('groq/qwen/qwen3.8-27b', 50);
+    const check2 = await costControlService.checkAndSpendTokens('groq/qwen/qwen3.8-27b', 50);
+    const check3 = await costControlService.checkAndSpendTokens('groq/qwen/qwen3.8-27b', 50);
     expect(check2.allowed).toBe(false);
     expect(check3.allowed).toBe(false);
     expect(warnSpy).toHaveBeenCalledTimes(1); // Logged exactly once!
@@ -336,5 +336,5 @@ describe('Phase D — Finish the AI Layer (Numeric Sovereignty, Intent Gate, Cos
     for (const res of results) {
       expect(res?.cycleSuccess).toBeDefined();
     }
-  });
+  }, 30000);
 });

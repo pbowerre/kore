@@ -4,6 +4,7 @@ import {
   NotFoundException,
   UnauthorizedException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'crypto';
@@ -20,8 +21,8 @@ export class AuthService {
 
   constructor(
     private prisma: PrismaService,
-    tokenService?: TokenService,
-    ledgerService?: LedgerService,
+    @Optional() tokenService?: TokenService,
+    @Optional() ledgerService?: LedgerService,
   ) {
     this.tokenService = tokenService || new TokenService(this.prisma);
     this.ledger = ledgerService || new LedgerService(this.prisma);

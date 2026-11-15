@@ -1,17 +1,45 @@
-import { Injectable, NotFoundException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, Logger, HttpException, HttpStatus } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { toMinor, toMillis, toUsd } from '../common/money';
+import { hardenedFetch, CircuitBreakerOpenError } from '../common/hardened-fetch';
+import { defaultHostCircuitBreaker } from '../common/circuit-breaker';
 
 @Injectable()
 export class MarketsService {
   private readonly logger = new Logger(MarketsService.name);
+  private lastLoggedColdStartMs = 0;
+  private readonly coldStartCooldownMs = 60_000;
 
   constructor(private prisma: PrismaService) {}
+
+  private logColdStartBreakerOpen() {
+    const now = Date.now();
+    if (now - this.lastLoggedColdStartMs >= this.coldStartCooldownMs) {
+      this.logger.warn('UPSTREAM_UNAVAILABLE');
+      this.lastLoggedColdStartMs = now;
+    }
+  }
 
   async findAll() {
     const count = await this.prisma.market.count();
     if (count === 0) {
-      await this.syncLivePolymarketMarkets();
+      if (defaultHostCircuitBreaker.isHostOpen('gamma-api.polymarket.com')) {
+        this.logColdStartBreakerOpen();
+      } else {
+        try {
+          await this.syncLivePolymarketMarkets();
+        } catch (err: any) {
+          if (
+            err instanceof CircuitBreakerOpenError ||
+            err.name === 'CircuitBreakerOpenError' ||
+            (err instanceof HttpException && err.getStatus() === HttpStatus.SERVICE_UNAVAILABLE)
+          ) {
+            this.logColdStartBreakerOpen();
+          } else {
+            throw err;
+          }
+        }
+      }
     }
     return this.prisma.market.findMany({
       orderBy: { volumeUsd: 'desc' },
@@ -35,7 +63,11 @@ export class MarketsService {
   async syncLivePolymarketMarkets() {
     try {
       this.logger.log('Fetching live prediction markets from Polymarket Gamma API...');
-      const response = await fetch('https://gamma-api.polymarket.com/markets?limit=15&active=true&closed=false');
+      const response = await hardenedFetch(
+        'https://gamma-api.polymarket.com/markets?limit=15&active=true&closed=false',
+        undefined,
+        { host: 'gamma-api.polymarket.com' },
+      );
       if (!response.ok) {
         throw new Error(`Polymarket API returned status ${response.status}`);
       }
@@ -133,9 +165,17 @@ export class MarketsService {
       this.logger.log(`Successfully synced ${count} live markets from Polymarket.`);
       return { count, message: `Synced ${count} live markets from Polymarket Gamma API` };
     } catch (err: any) {
+      if (err instanceof CircuitBreakerOpenError || err.name === 'CircuitBreakerOpenError') {
+        throw new HttpException('UPSTREAM_UNAVAILABLE', HttpStatus.SERVICE_UNAVAILABLE);
+      }
       this.logger.error(`Polymarket sync error: ${err.message}`);
       return { count: 0, error: err.message };
     }
+  }
+
+  // Alias for syncLivePolymarketMarkets
+  async sync() {
+    return this.syncLivePolymarketMarkets();
   }
 
   // Alias for backward compatibility

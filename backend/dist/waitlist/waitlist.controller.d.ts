@@ -1,12 +1,9 @@
 import { WaitlistService } from './waitlist.service';
+import { JoinWaitlistDto } from './dto/waitlist.dto';
 export declare class WaitlistController {
     private readonly waitlistService;
     constructor(waitlistService: WaitlistService);
-    join(body: {
-        name: string;
-        email: string;
-        referredBy?: string;
-    }): Promise<{
+    join(body: JoinWaitlistDto): Promise<{
         id: string;
         name: string;
         email: string;
@@ -17,12 +14,12 @@ export declare class WaitlistController {
     count(): Promise<{
         count: number;
     }>;
-    admin(secret: string): Promise<{
+    admin(): Promise<{
         total: number;
         entries: {
-            name: string;
             id: string;
             createdAt: Date;
+            name: string;
             email: string;
             referralCode: string;
             referredBy: string | null;

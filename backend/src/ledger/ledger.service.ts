@@ -32,6 +32,7 @@ export interface ReconcileMismatch {
   cachedBalanceMinor: number;
   ledgerBalanceMinor: number;
   deltaMinor: number;
+  type?: 'USER_CACHE' | 'WALLET_MIRROR';
 }
 
 export interface PositionCostMismatch {
@@ -751,11 +752,17 @@ export class LedgerService implements OnModuleInit {
       refType: 'DEPOSIT',
       refId,
       cacheUpdater: async (tx) => {
-        // Cache User.testBalanceMinor updated in the exact same transaction
+        // Cache User.testBalanceMinor and Wallet.balanceMinor updated in the exact same transaction
         await tx.user.update({
           where: { id: userId },
           data: {
             testBalanceMinor: { increment: amountMinor },
+          },
+        });
+        await tx.wallet.updateMany({
+          where: { userId },
+          data: {
+            balanceMinor: { increment: amountMinor },
           },
         });
       },
@@ -830,6 +837,12 @@ export class LedgerService implements OnModuleInit {
         where: { id: userId },
         data: {
           testBalanceMinor: { decrement: amountMinor },
+        },
+      });
+      await tx.wallet.updateMany({
+        where: { userId },
+        data: {
+          balanceMinor: { decrement: amountMinor },
         },
       });
 
@@ -962,14 +975,23 @@ export class LedgerService implements OnModuleInit {
     const tAgg = performance.now();
     const qAgg = getCount();
     const userIds = users.map((u) => u.id);
-    const userAccounts = await this.prisma.ledgerAccount.findMany({
-      where: {
-        ownerType: LedgerOwnerType.USER,
-        ownerId: { in: userIds },
-        currency: DEFAULT_CURRENCY,
-      },
-    });
+    const [userAccounts, wallets] = await Promise.all([
+      this.prisma.ledgerAccount.findMany({
+        where: {
+          ownerType: LedgerOwnerType.USER,
+          ownerId: { in: userIds },
+          currency: DEFAULT_CURRENCY,
+        },
+      }),
+      this.prisma.wallet.findMany({
+        where: {
+          userId: { in: userIds },
+        },
+        select: { id: true, userId: true, balanceMinor: true },
+      }),
+    ]);
     const userAccountMap = new Map(userAccounts.map((a) => [a.ownerId, a]));
+    const walletMap = new Map(wallets.map((w) => [w.userId, w]));
 
     for (const u of users) {
       if (!userAccountMap.has(u.id)) {
@@ -997,7 +1019,24 @@ export class LedgerService implements OnModuleInit {
           cachedBalanceMinor: u.testBalanceMinor,
           ledgerBalanceMinor,
           deltaMinor,
+          type: 'USER_CACHE',
         });
+      }
+
+      // Reconcile Wallet.balanceMinor vs balanceOf(userCash)
+      const wallet = walletMap.get(u.id);
+      if (wallet) {
+        const walletDeltaMinor = ledgerBalanceMinor - wallet.balanceMinor;
+        if (walletDeltaMinor !== 0) {
+          mismatches.push({
+            userId: u.id,
+            accountId: userAccount.id,
+            cachedBalanceMinor: wallet.balanceMinor,
+            ledgerBalanceMinor,
+            deltaMinor: walletDeltaMinor,
+            type: 'WALLET_MIRROR',
+          });
+        }
       }
     }
     metrics.push({

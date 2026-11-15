@@ -11,15 +11,32 @@ const common_1 = require("@nestjs/common");
 const auth_service_1 = require("./auth.service");
 const auth_controller_1 = require("./auth.controller");
 const prisma_module_1 = require("../prisma/prisma.module");
+const ledger_module_1 = require("../ledger/ledger.module");
+const token_service_1 = require("./token.service");
+const jwt_auth_guard_1 = require("./guards/jwt-auth.guard");
+const roles_guard_1 = require("./guards/roles.guard");
+const ownership_guard_1 = require("./guards/ownership.guard");
 let AuthModule = class AuthModule {
 };
 exports.AuthModule = AuthModule;
 exports.AuthModule = AuthModule = __decorate([
     (0, common_1.Module)({
-        imports: [prisma_module_1.PrismaModule],
+        imports: [prisma_module_1.PrismaModule, ledger_module_1.LedgerModule],
         controllers: [auth_controller_1.AuthController],
-        providers: [auth_service_1.AuthService],
-        exports: [auth_service_1.AuthService],
+        providers: [
+            auth_service_1.AuthService,
+            token_service_1.TokenService,
+            jwt_auth_guard_1.JwtAuthGuard,
+            roles_guard_1.RolesGuard,
+            ownership_guard_1.OwnershipGuard,
+        ],
+        exports: [
+            auth_service_1.AuthService,
+            token_service_1.TokenService,
+            jwt_auth_guard_1.JwtAuthGuard,
+            roles_guard_1.RolesGuard,
+            ownership_guard_1.OwnershipGuard,
+        ],
     })
 ], AuthModule);
 //# sourceMappingURL=auth.module.js.map

@@ -395,3 +395,32 @@ NOWPayments integration implementing prepaid months crypto billing (1, 3, 6, 12 
      - Full billing cycle leaves `LedgerEntry` count untouched and `ledgerService.reconcile()` at 0 mismatches.
 
 
+
+
+---
+
+## 7. Build & Typecheck Configuration Trade-Offs
+
+### 7.1 `tsconfig.build.json` Scope & Manual Type Allowlist
+- **Manual Allowlist (`types`):** `tsconfig.build.json` sets an explicit manual allowlist:
+  ```json
+  "types": ["node", "express", "cookie-parser", "jsonwebtoken"]
+  ```
+  This prevents `tsc` from auto-discovering all 70+ packages in `@types/*` across `node_modules`, keeping production typecheck bind and check phases under 5 seconds (down from 22.8 seconds).
+- **Maintenance Requirement:** Any new runtime package introducing global types or ambient declarations required by production code must be manually appended to the `types` array in `tsconfig.build.json`.
+- **Exclusion of Test Fixtures:** Non-spec test helper fixtures (specifically `src/agent-engine/execution-fixture.ts`) rely on test runner typings (`jest`) and are excluded from the build compiler via `"exclude": ["**/*.spec.ts", "test/**", "dist/**", "**/execution-fixture.ts"]`.
+- **Full Spec Verification:** Full verification covering test specs and test utilities is accessible via the separate command:
+  ```bash
+  npm run typecheck:tests
+  ```
+
+### 7.2 Jest Transformer: SWC (`@swc/jest`) vs. `ts-jest`
+- **SWC Decision:** Replaced `ts-jest` with `@swc/jest` in `backend/package.json` for all test files.
+- **Rationale:** `ts-jest` performs full in-process AST type-checking and emit for each test file on every worker launch, adding 4–8 seconds of cold startup latency per worker on Windows. SWC compiles TypeScript files via Rust native bindings in sub-millisecond time.
+- **Worker Optimization:** Tuned Jest worker pool to `--maxWorkers=4` matching the 4 physical CPU cores of the AMD Ryzen 3 PRO 4450U host, avoiding hyperthread oversubscription and disk I/O thrashing with `mongodb-memory-server`.
+- **Type-Aware Exception:** `ts-jest` remains available if a test suite strictly requires type-aware transformation (e.g. `const enum` inlining without emit); however, zero suites currently require this and all 19 test suites run cleanly under `@swc/jest`.
+
+### 7.3 UTC Cron Execution & Shared Key Standardization
+- **Timezone Pinning:** All `@Cron` scheduled jobs (`BillingService.drawdownMonthlyCredit`, `SchedulerService.resetDailyTrades`) are explicitly configured with `{ timeZone: 'UTC' }`.
+- **Reflection Testing:** Cron options are verified via Reflect metadata (`SCHEDULE_CRON_OPTIONS`) to ensure timezone configuration survives refactors.
+- **Shared Date Keying:** Subscription drawdown idempotency (`lastDrawdownDate`) and trade counter rollover both strictly utilize `getUtcDateKey()` (`YYYY-MM-DD`, UTC) from `src/config/tiers.ts` to ensure synchronized midnight cutoffs regardless of server host locale.

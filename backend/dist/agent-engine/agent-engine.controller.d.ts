@@ -1,25 +1,54 @@
 import { AgentEngineService } from './agent-engine.service';
+import { SimulateAgentDto, DeployAgentDto } from './dto/agent-engine.dto';
 export declare class AgentEngineController {
     private readonly agentEngineService;
     constructor(agentEngineService: AgentEngineService);
-    simulate(id: string, userId?: string): Promise<{
+    simulate(id: string, req: any, body?: SimulateAgentDto, queryUserId?: string): Promise<{
         success: boolean;
         message: string;
     }>;
-    deploy(id: string, body: {
-        userId?: string;
-        allocatedCapital: number;
-        maxPositionSize?: number;
-        executionMode?: 'PAPER' | 'LIVE';
-    }): Promise<{
+    deploy(id: string, req: any, body: DeployAgentDto): Promise<{
         success: boolean;
         message: string;
         cycleResult: {
             success: boolean;
             role: string;
+            agentId?: undefined;
+            marketId?: undefined;
+            action?: undefined;
+            edge?: undefined;
+            confidence?: undefined;
+            suggestedSizeMinor?: undefined;
+            status?: undefined;
+            failureCode?: undefined;
+            failureRule?: undefined;
+            cycleSuccess?: undefined;
+        } | {
+            agentId: string;
+            marketId: string;
+            action: "BUY_YES" | "BUY_NO";
+            edge: number;
+            confidence: number;
+            suggestedSizeMinor: number;
+            status: string;
+            failureCode: string;
+            failureRule: string;
+            cycleSuccess: boolean;
+            success?: undefined;
+            role?: undefined;
         } | {
             success: boolean;
+            cycleSuccess: boolean;
             role?: undefined;
+            agentId?: undefined;
+            marketId?: undefined;
+            action?: undefined;
+            edge?: undefined;
+            confidence?: undefined;
+            suggestedSizeMinor?: undefined;
+            status?: undefined;
+            failureCode?: undefined;
+            failureRule?: undefined;
         } | undefined;
     }>;
     runAllCycles(): Promise<{
@@ -37,7 +66,7 @@ export declare class AgentEngineController {
         avgWinRate: number;
         detectedArbitrageSpreads24h: number;
     }>;
-    getPositions(userId?: string): Promise<({
+    getPositions(req: any, queryUserId?: string): Promise<({
         agent: {
             name: string;
             slug: string;
@@ -46,25 +75,27 @@ export declare class AgentEngineController {
         };
     } & {
         id: string;
+        userId: string | null;
         status: string;
         createdAt: Date;
         updatedAt: Date;
-        agentId: string;
         marketId: string;
-        userId: string | null;
-        size: number;
-        sizeMinor: number | null;
+        agentId: string;
         outcome: string;
+        qtyMilli: number;
+        costMinor: number;
+        size: number;
+        sizeMinor: number;
         averageEntryPrice: number;
-        averageEntryPriceMinor: number | null;
+        averageEntryPriceMillis: number;
         currentPrice: number;
-        currentPriceMinor: number | null;
+        currentPriceMillis: number;
         unrealizedPnL: number;
-        unrealizedPnLMinor: number | null;
+        unrealizedPnLMinor: number;
         realizedPnL: number;
-        realizedPnLMinor: number | null;
+        realizedPnLMinor: number;
     })[]>;
-    getTrades(userId?: string): Promise<({
+    getTrades(req: any, queryUserId?: string): Promise<({
         agent: {
             name: string;
             slug: string;
@@ -73,18 +104,24 @@ export declare class AgentEngineController {
         };
     } & {
         id: string;
-        status: string;
-        executionMode: import(".prisma/client").$Enums.ExecutionMode;
-        createdAt: Date;
-        agentId: string;
-        marketId: string;
-        action: string;
         userId: string | null;
+        status: string;
+        createdAt: Date;
+        marketId: string;
+        executionMode: import(".prisma/client").$Enums.ExecutionMode;
+        agentId: string;
         size: number;
-        sizeMinor: number | null;
+        sizeMinor: number;
+        action: string;
+        filledNotionalMinor: number;
         price: number;
-        priceMinor: number | null;
+        priceMillis: number;
         pnl: number | null;
         pnlMinor: number | null;
+        filledQtyMilli: number | null;
+        fillVwapMillis: number | null;
+        feeMinor: number | null;
+        slippageMinor: number | null;
+        partial: boolean;
     })[]>;
 }

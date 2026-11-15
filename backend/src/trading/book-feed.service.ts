@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { calculateSizeMinor } from '../common/money';
+import { RedisService } from '../redis/redis.service';
 
 export interface PolymarketRawLevel {
   price: string;
@@ -59,7 +60,10 @@ export class BookFeedService {
   private readonly breakerFailureThreshold: number;
   private readonly breakerCooldownMs: number;
 
-  constructor(config: BookFeedConfig = {}) {
+  constructor(
+    @Optional() config: BookFeedConfig = {},
+    @Optional() private readonly redisService?: RedisService,
+  ) {
     this.cacheTtlMs = config.cacheTtlMs ?? 10_000;
     this.perAttemptTimeoutMs = config.perAttemptTimeoutMs ?? 2_000;
     this.maxCapMs = config.maxCapMs ?? 4_000;
@@ -112,11 +116,25 @@ export class BookFeedService {
 
   async fetchBook(tokenId: string): Promise<MappedBook> {
     const now = Date.now();
+    const cacheKey = `book:${tokenId}`;
 
-    // 1. Check in-memory 10s cache
-    const cached = this.cache.get(tokenId);
-    if (cached && now - cached.timestamp < this.cacheTtlMs) {
-      return cached.book;
+    // 1. Check Redis cache first (SET key value EX 10), falling back to in-memory cache
+    if (this.redisService) {
+      try {
+        const cachedStr = await this.redisService.get(cacheKey);
+        if (cachedStr) {
+          const parsed = JSON.parse(cachedStr) as MappedBook;
+          parsed.capturedAt = new Date(parsed.capturedAt);
+          return parsed;
+        }
+      } catch (err: any) {
+        this.logger.warn(`Redis book cache get error: ${err.message}`);
+      }
+    } else {
+      const cached = this.cache.get(tokenId);
+      if (cached && now - cached.timestamp < this.cacheTtlMs) {
+        return cached.book;
+      }
     }
 
     // 2. Check host-level circuit breaker
@@ -219,8 +237,16 @@ export class BookFeedService {
       staleAfterMs: 60_000,
     };
 
-    // Cache mapped book
-    this.cache.set(tokenId, { book, timestamp: Date.now() });
+    // Cache mapped book in Redis (SET key value EX 10) or in-memory map
+    if (this.redisService) {
+      try {
+        await this.redisService.set(cacheKey, JSON.stringify(book), 'EX', 10);
+      } catch (err: any) {
+        this.logger.warn(`Redis book cache set error: ${err.message}`);
+      }
+    } else {
+      this.cache.set(tokenId, { book, timestamp: Date.now() });
+    }
 
     return book;
   }

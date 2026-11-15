@@ -1,15 +1,59 @@
-version: '3.8'
 services:
-  mongodb:
-    image: mongo:7
-    container_name: koremarkets-mongodb
-    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    container_name: koremarkets-redis
     ports:
-      - "27017:27017"
+      - '6379:6379'
     volumes:
-      - mongodb_data:/data/db
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: koremarkets-backend
+    ports:
+      - '3500:3500'
+    env_file:
+      - ./backend/.env
     environment:
-      MONGO_INITDB_DATABASE: koremarkets
+      - PORT=3500
+      - REDIS_URL=redis://redis:6379
+      - CORS_ORIGIN=http://localhost:5173,http://127.0.0.1:5173,http://localhost,http://127.0.0.1
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3500/healthz']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: koremarkets-frontend
+    ports:
+      - '5173:80'
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:80/']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
 
 volumes:
-  mongodb_data:
+  redis_data:

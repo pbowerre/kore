@@ -14,6 +14,8 @@ import { Throttle } from '@nestjs/throttler';
 import { AgentEngineService } from './agent-engine.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OwnershipGuard } from '../auth/guards/ownership.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
 import {
@@ -66,7 +68,8 @@ export class AgentEngineController {
     });
   }
 
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
   @Throttle({ default: { limit: 2, ttl: 60000 } })
   @Post('agents/run-cycle')
   async runAllCycles() {

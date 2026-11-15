@@ -4,12 +4,13 @@
 
 ### Prerequisites
 - Node.js 18+
-- Docker (for local MongoDB) or a MongoDB Atlas URI
+- Docker (for local Redis and MongoDB) or a cloud Redis/MongoDB URI
 
-### 1. Start MongoDB
+### 1. Start Infrastructure (Redis & MongoDB)
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
+> **Note**: Redis (`redis:7-alpine` on port 6379) is required for distributed agent cycle mutex, token bucket rate limiting, and order book caching. Check status with `docker compose ps` or test with `redis-cli ping`.
 
 ### 2. Setup Backend
 ```bash

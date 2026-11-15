@@ -37,6 +37,8 @@ async function bootstrap() {
     whitelist: true,
   }));
 
+  app.enableShutdownHooks();
+
   await app.listen(env.PORT || 3000);
 }
 bootstrap();

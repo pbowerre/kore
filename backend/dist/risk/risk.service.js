@@ -12,45 +12,95 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.RiskService = void 0;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../prisma/prisma.service");
+const money_1 = require("../common/money");
+const tiers_1 = require("../config/tiers");
 let RiskService = class RiskService {
     constructor(prisma) {
         this.prisma = prisma;
     }
+    clampToTierMaxPosition(configuredMinor, plan) {
+        const tier = (0, tiers_1.getTierLimits)(plan);
+        return Math.min(configuredMinor, tier.maxPositionMinor);
+    }
     async evaluateProposal(proposal, agent) {
         const checks = [];
-        let approved = true;
         const reasons = [];
         if (agent.status !== 'ACTIVE' && agent.status !== 'PAPER_TRADING') {
-            checks.push({ rule: 'AGENT_STATUS', passed: false, message: `Agent is not active (Status: ${agent.status})` });
-            approved = false;
-            reasons.push('Agent is paused or stopped');
-        }
-        else {
-            checks.push({ rule: 'AGENT_STATUS', passed: true, message: 'Agent is active' });
+            checks.push({ rule: 'agentStatus', passed: false, message: `Agent is not active (Status: ${agent.status})` });
+            return {
+                approved: false,
+                failureCode: 'RISK_POSITION_LIMIT',
+                failureRule: 'agentStatus',
+                reasons: ['Agent is paused or stopped'],
+                checks,
+            };
         }
         if (!agent.riskConfig) {
-            return { approved: false, reasons: ['Missing risk configuration'], checks };
+            return {
+                approved: false,
+                failureCode: 'RISK_POSITION_LIMIT',
+                failureRule: 'missingRiskConfig',
+                reasons: ['Missing risk configuration'],
+                checks,
+            };
         }
-        if (proposal.suggestedSize > agent.riskConfig.maxPositionSize) {
-            checks.push({ rule: 'POSITION_LIMIT', passed: false, message: `Suggested size $${proposal.suggestedSize} exceeds limit $${agent.riskConfig.maxPositionSize}` });
-            approved = false;
-            reasons.push('Position limit exceeded');
+        const currentDrawdown = agent.currentDrawdownPct ?? 0;
+        if (agent.riskConfig.maxDrawdown && currentDrawdown >= agent.riskConfig.maxDrawdown) {
+            checks.push({
+                rule: 'maxDrawdown',
+                passed: false,
+                message: `Current drawdown ${currentDrawdown}% exceeds limit ${agent.riskConfig.maxDrawdown}%`,
+            });
+            return {
+                approved: false,
+                failureCode: 'RISK_DRAWDOWN',
+                failureRule: 'maxDrawdown',
+                reasons: ['Max drawdown limit exceeded'],
+                checks,
+            };
         }
-        else {
-            checks.push({ rule: 'POSITION_LIMIT', passed: true, message: 'Position size within limits' });
+        let ownerPlan = agent.owner?.plan;
+        if (!ownerPlan && agent.ownerId) {
+            const owner = await this.prisma.user.findUnique({
+                where: { id: agent.ownerId },
+                select: { plan: true },
+            });
+            ownerPlan = owner?.plan;
+        }
+        const tier = (0, tiers_1.getTierLimits)(ownerPlan);
+        const effectiveLimitMinor = Math.min(agent.riskConfig.maxPositionSizeMinor, tier.maxPositionMinor);
+        if (proposal.suggestedSizeMinor > effectiveLimitMinor) {
+            checks.push({
+                rule: 'maxPositionSizeMinor',
+                passed: false,
+                message: `Suggested size $${(0, money_1.fromMinor)(proposal.suggestedSizeMinor)} exceeds effective limit $${(0, money_1.fromMinor)(effectiveLimitMinor)} (tier cap $${(0, money_1.fromMinor)(tier.maxPositionMinor)})`,
+            });
+            return {
+                approved: false,
+                failureCode: 'RISK_POSITION_LIMIT',
+                failureRule: 'maxPositionSizeMinor',
+                reasons: ['Position limit exceeded (hard cap from owner tier)'],
+                checks,
+            };
         }
         const openPositionsCount = await this.prisma.position.count({
             where: { agentId: agent.id, status: 'OPEN' }
         });
         if (openPositionsCount >= agent.riskConfig.maxOpenPositions) {
-            checks.push({ rule: 'MAX_POSITIONS', passed: false, message: `Agent already has ${openPositionsCount} open positions` });
-            approved = false;
-            reasons.push('Max open positions reached');
+            checks.push({
+                rule: 'maxOpenPositions',
+                passed: false,
+                message: `Agent already has ${openPositionsCount} open positions (limit: ${agent.riskConfig.maxOpenPositions})`,
+            });
+            return {
+                approved: false,
+                failureCode: 'RISK_OPEN_LIMIT',
+                failureRule: 'maxOpenPositions',
+                reasons: ['Max open positions reached'],
+                checks,
+            };
         }
-        else {
-            checks.push({ rule: 'MAX_POSITIONS', passed: true, message: 'Open positions within limits' });
-        }
-        return { approved, reasons, checks };
+        return { approved: true, reasons: [], checks };
     }
 };
 exports.RiskService = RiskService;

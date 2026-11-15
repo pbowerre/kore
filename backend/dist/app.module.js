@@ -8,6 +8,9 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AppModule = void 0;
 const common_1 = require("@nestjs/common");
+const core_1 = require("@nestjs/core");
+const throttler_1 = require("@nestjs/throttler");
+const schedule_1 = require("@nestjs/schedule");
 const app_controller_1 = require("./app.controller");
 const app_service_1 = require("./app.service");
 const prisma_module_1 = require("./prisma/prisma.module");
@@ -17,12 +20,25 @@ const risk_module_1 = require("./risk/risk.module");
 const agent_engine_module_1 = require("./agent-engine/agent-engine.module");
 const waitlist_module_1 = require("./waitlist/waitlist.module");
 const auth_module_1 = require("./auth/auth.module");
+const ledger_module_1 = require("./ledger/ledger.module");
+const billing_module_1 = require("./billing/billing.module");
+const scheduler_module_1 = require("./scheduler/scheduler.module");
+const redis_module_1 = require("./redis/redis.module");
+const custom_throttler_guard_1 = require("./auth/guards/custom-throttler.guard");
 let AppModule = class AppModule {
 };
 exports.AppModule = AppModule;
 exports.AppModule = AppModule = __decorate([
     (0, common_1.Module)({
         imports: [
+            throttler_1.ThrottlerModule.forRoot([
+                {
+                    name: 'default',
+                    ttl: 60000,
+                    limit: 60,
+                },
+            ]),
+            schedule_1.ScheduleModule.forRoot(),
             prisma_module_1.PrismaModule,
             agents_module_1.AgentsModule,
             markets_module_1.MarketsModule,
@@ -30,9 +46,19 @@ exports.AppModule = AppModule = __decorate([
             agent_engine_module_1.AgentEngineModule,
             waitlist_module_1.WaitlistModule,
             auth_module_1.AuthModule,
+            ledger_module_1.LedgerModule,
+            billing_module_1.BillingModule,
+            scheduler_module_1.SchedulerModule,
+            redis_module_1.RedisModule,
         ],
         controllers: [app_controller_1.AppController],
-        providers: [app_service_1.AppService],
+        providers: [
+            app_service_1.AppService,
+            {
+                provide: core_1.APP_GUARD,
+                useClass: custom_throttler_guard_1.CustomThrottlerGuard,
+            },
+        ],
     })
 ], AppModule);
 //# sourceMappingURL=app.module.js.map

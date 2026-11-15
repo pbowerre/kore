@@ -8,16 +8,61 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var AgentsService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AgentsService = void 0;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../prisma/prisma.service");
-let AgentsService = class AgentsService {
+const money_1 = require("../common/money");
+const tiers_1 = require("../config/tiers");
+let AgentsService = AgentsService_1 = class AgentsService {
     constructor(prisma) {
         this.prisma = prisma;
+        this.logger = new common_1.Logger(AgentsService_1.name);
     }
     async create(createAgentDto, userId) {
-        const { name, slug, description, role = 'TRADING', specialty = 'ARBITRAGE', marketCategories = ['Crypto'], minProbabilityEdge = 15, minConfidence = 70, liquidityPreference = 'High', maxPositionSize = 100, maxDailyLoss = 200, maxDrawdown = 15, maxOpenPositions = 5, } = createAgentDto;
+        const specialty = createAgentDto.specialty || 'ARBITRAGE';
+        let tier = tiers_1.TIERS.FREE;
+        let plan = 'FREE';
+        if (userId) {
+            const user = await this.prisma.user.findUnique({
+                where: { id: userId },
+                select: { plan: true },
+            });
+            plan = (user?.plan || 'FREE');
+            tier = (0, tiers_1.getTierLimits)(plan);
+            if (tier.allowedSpecialties && !tier.allowedSpecialties.includes(specialty)) {
+                throw new common_1.HttpException({ statusCode: 402, message: 'CUSTOM_AGENT_LIMIT', error: 'Payment Required' }, common_1.HttpStatus.PAYMENT_REQUIRED);
+            }
+            const hasCustomRisk = createAgentDto.maxDrawdown !== undefined ||
+                createAgentDto.maxDailyLoss !== undefined ||
+                createAgentDto.maxOpenPositions !== undefined;
+            if (hasCustomRisk && !tier.advancedRisk) {
+                throw new common_1.HttpException({ statusCode: 402, message: 'ADVANCED_RISK_LIMIT', error: 'Payment Required' }, common_1.HttpStatus.PAYMENT_REQUIRED);
+            }
+            const existingCustomAgents = await this.prisma.agent.count({
+                where: {
+                    ownerId: userId,
+                    isPlatform: false,
+                    isSystemAgent: false,
+                },
+            });
+            if (existingCustomAgents >= tier.customAgents) {
+                throw new common_1.HttpException({ statusCode: 402, message: 'CUSTOM_AGENT_LIMIT', error: 'Payment Required' }, common_1.HttpStatus.PAYMENT_REQUIRED);
+            }
+        }
+        const { name, slug, description, role = 'TRADING', marketCategories = ['Crypto'], minProbabilityEdge = 15, minConfidence = 70, liquidityPreference = 'High', maxPositionSize = (0, money_1.fromMinor)(tier.maxPositionMinor), maxDailyLoss = 200, maxDrawdown = 15, maxOpenPositions = 5, } = createAgentDto;
+        const requestedMaxPosMinor = (0, money_1.toMinor)(Number(maxPositionSize) || (0, money_1.fromMinor)(tier.maxPositionMinor));
+        if (userId && requestedMaxPosMinor > tier.maxPositionMinor) {
+            throw new common_1.BadRequestException({
+                statusCode: 400,
+                error: 'POSITION_ABOVE_TIER',
+                message: `Requested maxPositionSize exceeds ${plan} tier limit of $${(0, money_1.fromMinor)(tier.maxPositionMinor)}.`,
+                maxAllowedMinor: tier.maxPositionMinor,
+                maxAllowedUsd: (0, money_1.fromMinor)(tier.maxPositionMinor),
+            });
+        }
+        const effectiveMaxPosMinor = requestedMaxPosMinor;
         const safeSlug = slug || (name ? name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : `agent-${Date.now()}`);
         return this.prisma.agent.create({
             data: {
@@ -40,8 +85,8 @@ let AgentsService = class AgentsService {
                 },
                 riskConfig: {
                     create: {
-                        maxPositionSize: Number(maxPositionSize) || 100,
-                        maxDailyLoss: Number(maxDailyLoss) || 200,
+                        maxPositionSizeMinor: effectiveMaxPosMinor,
+                        maxDailyLossMinor: (0, money_1.toMinor)(Number(maxDailyLoss) || 200),
                         maxDrawdown: Number(maxDrawdown) || 15,
                         maxOpenPositions: Number(maxOpenPositions) || 5,
                     },
@@ -107,7 +152,7 @@ let AgentsService = class AgentsService {
     }
 };
 exports.AgentsService = AgentsService;
-exports.AgentsService = AgentsService = __decorate([
+exports.AgentsService = AgentsService = AgentsService_1 = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService])
 ], AgentsService);

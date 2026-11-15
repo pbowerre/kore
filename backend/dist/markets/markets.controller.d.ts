@@ -3,23 +3,25 @@ export declare class MarketsController {
     private readonly marketsService;
     constructor(marketsService: MarketsService);
     findAll(): Promise<{
-        description: string | null;
         id: string;
-        status: string;
-        createdAt: Date;
-        updatedAt: Date;
         title: string;
+        description: string | null;
         category: string;
+        status: string;
         yesPrice: number;
-        yesPriceMinor: number | null;
+        yesPriceMillis: number;
         noPrice: number;
-        noPriceMinor: number | null;
+        noPriceMillis: number;
         volume: number;
-        volumeMinor: number | null;
+        volumeUsd: number;
         liquidity: number;
-        liquidityMinor: number | null;
+        liquidityUsd: number;
         endDate: Date | null;
         source: string;
+        yesTokenId: string | null;
+        noTokenId: string | null;
+        createdAt: Date;
+        updatedAt: Date;
     }[]>;
     seed(): Promise<{
         count: number;
@@ -33,34 +35,36 @@ export declare class MarketsController {
     findOne(id: string): Promise<{
         snapshots: {
             id: string;
-            marketId: string;
             yesPrice: number;
-            yesPriceMinor: number | null;
+            yesPriceMillis: number;
             noPrice: number;
-            noPriceMinor: number | null;
+            noPriceMillis: number;
             volume: number;
-            volumeMinor: number | null;
+            volumeUsd: number;
             liquidity: number;
-            liquidityMinor: number | null;
+            liquidityUsd: number;
+            marketId: string;
             timestamp: Date;
         }[];
     } & {
-        description: string | null;
         id: string;
-        status: string;
-        createdAt: Date;
-        updatedAt: Date;
         title: string;
+        description: string | null;
         category: string;
+        status: string;
         yesPrice: number;
-        yesPriceMinor: number | null;
+        yesPriceMillis: number;
         noPrice: number;
-        noPriceMinor: number | null;
+        noPriceMillis: number;
         volume: number;
-        volumeMinor: number | null;
+        volumeUsd: number;
         liquidity: number;
-        liquidityMinor: number | null;
+        liquidityUsd: number;
         endDate: Date | null;
         source: string;
+        yesTokenId: string | null;
+        noTokenId: string | null;
+        createdAt: Date;
+        updatedAt: Date;
     }>;
 }

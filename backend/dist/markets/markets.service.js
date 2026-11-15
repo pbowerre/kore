@@ -13,18 +13,47 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.MarketsService = void 0;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../prisma/prisma.service");
+const money_1 = require("../common/money");
+const hardened_fetch_1 = require("../common/hardened-fetch");
+const circuit_breaker_1 = require("../common/circuit-breaker");
 let MarketsService = MarketsService_1 = class MarketsService {
     constructor(prisma) {
         this.prisma = prisma;
         this.logger = new common_1.Logger(MarketsService_1.name);
+        this.lastLoggedColdStartMs = 0;
+        this.coldStartCooldownMs = 60_000;
+    }
+    logColdStartBreakerOpen() {
+        const now = Date.now();
+        if (now - this.lastLoggedColdStartMs >= this.coldStartCooldownMs) {
+            this.logger.warn('UPSTREAM_UNAVAILABLE');
+            this.lastLoggedColdStartMs = now;
+        }
     }
     async findAll() {
         const count = await this.prisma.market.count();
         if (count === 0) {
-            await this.syncLivePolymarketMarkets();
+            if (circuit_breaker_1.defaultHostCircuitBreaker.isHostOpen('gamma-api.polymarket.com')) {
+                this.logColdStartBreakerOpen();
+            }
+            else {
+                try {
+                    await this.syncLivePolymarketMarkets();
+                }
+                catch (err) {
+                    if (err instanceof hardened_fetch_1.CircuitBreakerOpenError ||
+                        err.name === 'CircuitBreakerOpenError' ||
+                        (err instanceof common_1.HttpException && err.getStatus() === common_1.HttpStatus.SERVICE_UNAVAILABLE)) {
+                        this.logColdStartBreakerOpen();
+                    }
+                    else {
+                        throw err;
+                    }
+                }
+            }
         }
         return this.prisma.market.findMany({
-            orderBy: { volume: 'desc' },
+            orderBy: { volumeUsd: 'desc' },
         });
     }
     async findOne(id) {
@@ -40,7 +69,7 @@ let MarketsService = MarketsService_1 = class MarketsService {
     async syncLivePolymarketMarkets() {
         try {
             this.logger.log('Fetching live prediction markets from Polymarket Gamma API...');
-            const response = await fetch('https://gamma-api.polymarket.com/markets?limit=15&active=true&closed=false');
+            const response = await (0, hardened_fetch_1.hardenedFetch)('https://gamma-api.polymarket.com/markets?limit=15&active=true&closed=false', undefined, { host: 'gamma-api.polymarket.com' });
             if (!response.ok) {
                 throw new Error(`Polymarket API returned status ${response.status}`);
             }
@@ -69,6 +98,24 @@ let MarketsService = MarketsService_1 = class MarketsService {
                     yesPrice = 0.5;
                     noPrice = 0.5;
                 }
+                let tokens = [];
+                if (Array.isArray(item.clobTokenIds)) {
+                    tokens = item.clobTokenIds;
+                }
+                else if (typeof item.clobTokenIds === 'string') {
+                    try {
+                        tokens = JSON.parse(item.clobTokenIds);
+                    }
+                    catch {
+                        tokens = [];
+                    }
+                }
+                const yesTokenId = typeof tokens[0] === 'string' && tokens[0].trim().length > 0 ? tokens[0].trim() : undefined;
+                const noTokenId = typeof tokens[1] === 'string' && tokens[1].trim().length > 0 ? tokens[1].trim() : undefined;
+                if (!yesTokenId || !noTokenId) {
+                    this.logger.warn(`Rejected market "${item.question}" at ingestion: missing yesTokenId or noTokenId`);
+                    continue;
+                }
                 const category = item.events?.[0]?.category || item.groupItemTitle || 'Macro';
                 const volume = parseFloat(item.volume) || parseFloat(item.volumeNum) || 0;
                 const liquidity = parseFloat(item.liquidity) || parseFloat(item.liquidityNum) || 0;
@@ -82,10 +129,12 @@ let MarketsService = MarketsService_1 = class MarketsService {
                     await this.prisma.market.update({
                         where: { id: existing.id },
                         data: {
-                            yesPrice,
-                            noPrice,
-                            volume,
-                            liquidity,
+                            yesPriceMillis: (0, money_1.toMillis)(yesPrice),
+                            noPriceMillis: (0, money_1.toMillis)(noPrice),
+                            volumeUsd: (0, money_1.toUsd)(volume),
+                            liquidityUsd: (0, money_1.toUsd)(liquidity),
+                            yesTokenId,
+                            noTokenId,
                             status: item.active ? 'ACTIVE' : 'RESOLVED',
                             source: 'Polymarket Live',
                         },
@@ -98,10 +147,12 @@ let MarketsService = MarketsService_1 = class MarketsService {
                             description,
                             category,
                             status: 'ACTIVE',
-                            yesPrice,
-                            noPrice,
-                            volume,
-                            liquidity,
+                            yesPriceMillis: (0, money_1.toMillis)(yesPrice),
+                            noPriceMillis: (0, money_1.toMillis)(noPrice),
+                            volumeUsd: (0, money_1.toUsd)(volume),
+                            liquidityUsd: (0, money_1.toUsd)(liquidity),
+                            yesTokenId,
+                            noTokenId,
                             endDate,
                             source: 'Polymarket Live',
                         },
@@ -113,9 +164,15 @@ let MarketsService = MarketsService_1 = class MarketsService {
             return { count, message: `Synced ${count} live markets from Polymarket Gamma API` };
         }
         catch (err) {
+            if (err instanceof hardened_fetch_1.CircuitBreakerOpenError || err.name === 'CircuitBreakerOpenError') {
+                throw new common_1.HttpException('UPSTREAM_UNAVAILABLE', common_1.HttpStatus.SERVICE_UNAVAILABLE);
+            }
             this.logger.error(`Polymarket sync error: ${err.message}`);
             return { count: 0, error: err.message };
         }
+    }
+    async sync() {
+        return this.syncLivePolymarketMarkets();
     }
     async seedMockMarkets() {
         return this.syncLivePolymarketMarkets();

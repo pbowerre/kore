@@ -23,6 +23,7 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
     await prisma.ledgerEntry.deleteMany({});
     await prisma.ledgerTransaction.deleteMany({});
     await prisma.ledgerAccount.deleteMany({});
+    await prisma.wallet.deleteMany({});
     await prisma.user.deleteMany({});
     await ledger.onModuleInit();
   });
@@ -399,5 +400,177 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
 
     // Invariant assertion: zero-sum double-entry balance across all accounts
     expect(await ledger.sumAllBalances()).toBe(0);
+  });
+
+  it('proves batchBalanceOf preserves normal-side signs identically to balanceOf for ASSET, LIABILITY, REVENUE, EXPENSE', async () => {
+    const assetAccount = await prisma.ledgerAccount.create({
+      data: {
+        ownerType: LedgerOwnerType.PLATFORM,
+        ownerId: 'test-vault-batch',
+        currency: 'USD',
+        kind: LedgerAccountKind.ASSET,
+      },
+    });
+
+    const liabilityAccount = await prisma.ledgerAccount.create({
+      data: {
+        ownerType: LedgerOwnerType.USER,
+        ownerId: 'test-user-batch-1',
+        currency: 'USD',
+        kind: LedgerAccountKind.LIABILITY,
+      },
+    });
+
+    const revenueAccount = await prisma.ledgerAccount.create({
+      data: {
+        ownerType: LedgerOwnerType.FEE,
+        ownerId: 'platform-revenue-batch',
+        currency: 'USD',
+        kind: LedgerAccountKind.REVENUE,
+      },
+    });
+
+    const expenseAccount = await prisma.ledgerAccount.create({
+      data: {
+        ownerType: LedgerOwnerType.PLATFORM,
+        ownerId: 'platform-loss-batch',
+        currency: 'USD',
+        kind: LedgerAccountKind.EXPENSE,
+      },
+    });
+
+    await ledger.post({
+      idempotencyKey: 'mixed-kinds-test-tx-merged',
+      entries: [
+        { accountId: assetAccount.id, direction: 'DEBIT', amountMinor: 10000 },
+        { accountId: assetAccount.id, direction: 'CREDIT', amountMinor: 3000 },
+        { accountId: liabilityAccount.id, direction: 'CREDIT', amountMinor: 8000 },
+        { accountId: liabilityAccount.id, direction: 'DEBIT', amountMinor: 2000 },
+        { accountId: revenueAccount.id, direction: 'CREDIT', amountMinor: 2000 },
+        { accountId: revenueAccount.id, direction: 'DEBIT', amountMinor: 500 },
+        { accountId: expenseAccount.id, direction: 'DEBIT', amountMinor: 500 },
+      ],
+    });
+
+    const assetSingle = await ledger.balanceOf(assetAccount.id);
+    const liabilitySingle = await ledger.balanceOf(liabilityAccount.id);
+    const revenueSingle = await ledger.balanceOf(revenueAccount.id);
+    const expenseSingle = await ledger.balanceOf(expenseAccount.id);
+
+    expect(assetSingle).toBe(7000);
+    expect(liabilitySingle).toBe(6000);
+    expect(revenueSingle).toBe(1500);
+    expect(expenseSingle).toBe(500);
+
+    const accounts = [
+      { id: assetAccount.id, kind: assetAccount.kind },
+      { id: liabilityAccount.id, kind: liabilityAccount.kind },
+      { id: revenueAccount.id, kind: revenueAccount.kind },
+      { id: expenseAccount.id, kind: expenseAccount.kind },
+    ];
+    const batchResult = await ledger.batchBalanceOf(accounts);
+
+    expect(batchResult.get(assetAccount.id)).toBe(assetSingle);
+    expect(batchResult.get(liabilityAccount.id)).toBe(liabilitySingle);
+    expect(batchResult.get(revenueAccount.id)).toBe(revenueSingle);
+    expect(batchResult.get(expenseAccount.id)).toBe(expenseSingle);
+
+    expect(batchResult.get(assetAccount.id)).toBe(7000);
+    expect(batchResult.get(expenseAccount.id)).toBe(500);
+
+    const totalSum = await ledger.sumAllBalances();
+    expect(totalSum).toBe(0);
+  });
+
+  it('confirms batchBalanceOf uses accountId: { in: [...] } filter to leverage LedgerEntry_accountId_idx', async () => {
+    const { treasury, fee } = await ledger.ensurePlatformAccounts('USD');
+    const targetAccounts = [
+      { id: treasury.id, kind: treasury.kind },
+      { id: fee.id, kind: fee.kind },
+    ];
+
+    const groupBySpy = jest.spyOn(prisma.ledgerEntry, 'groupBy');
+
+    await ledger.batchBalanceOf(targetAccounts);
+
+    expect(groupBySpy).toHaveBeenCalledTimes(1);
+    const callArgs = groupBySpy.mock.calls[0][0];
+
+    expect(callArgs.by).toEqual(['accountId', 'direction']);
+    expect(callArgs.where).toEqual({
+      accountId: { in: [treasury.id, fee.id] },
+    });
+    expect(callArgs._sum).toEqual({ amountMinor: true });
+
+    groupBySpy.mockRestore();
+  });
+
+  it('reconcile detects corrupted Wallet.balanceMinor mirror and reports it as a mismatch', async () => {
+    const user = await prisma.user.create({
+      data: {
+        email: `wallet-reconcile-${Date.now()}@kore.test`,
+        name: 'Wallet Reconcile User',
+        plan: 'FREE',
+        testBalanceMinor: 0,
+      },
+    });
+
+    const wallet = await prisma.wallet.create({
+      data: {
+        userId: user.id,
+        address: `0x${Date.now().toString(16)}abcdef1234567890`,
+        balanceMinor: 0,
+      },
+    });
+
+    // Deposit $10 (1000 cents)
+    await ledger.deposit(user.id, 1000);
+
+    const reloadedWallet = await prisma.wallet.findUnique({ where: { id: wallet.id } });
+    expect(reloadedWallet!.balanceMinor).toBe(1000);
+
+    let report = await ledger.reconcile();
+    expect(report.mismatchCount).toBe(0);
+
+    // Corrupt Wallet.balanceMinor directly to 5000 (simulate drift/corruption)
+    // Ledger has 1000, wallet corrupted to 5000 -> deltaMinor = 1000 - 5000 = -4000
+    await prisma.wallet.update({
+      where: { id: wallet.id },
+      data: { balanceMinor: 5000 },
+    });
+
+    report = await ledger.reconcile();
+    expect(report.mismatchCount).toBeGreaterThan(0);
+    const walletMismatch = report.mismatches.find((m) => m.userId === user.id && m.type === 'WALLET_MIRROR');
+    expect(walletMismatch).toBeDefined();
+    expect(walletMismatch!.cachedBalanceMinor).toBe(5000);
+    expect(walletMismatch!.ledgerBalanceMinor).toBe(1000);
+    expect(walletMismatch!.deltaMinor).toBe(-4000);
+  });
+
+  it('deposit succeeds for a user with no Wallet row', async () => {
+    const noWalletUser = await prisma.user.create({
+      data: {
+        email: `no-wallet-${Date.now()}@kore.test`,
+        name: 'No Wallet User',
+        plan: 'FREE',
+        testBalanceMinor: 0,
+      },
+    });
+
+    // Verify user has no wallet
+    const existingWallet = await prisma.wallet.findFirst({ where: { userId: noWalletUser.id } });
+    expect(existingWallet).toBeNull();
+
+    // Deposit $50 (5000 cents) must succeed
+    const depositResult = await ledger.deposit(noWalletUser.id, 5000);
+    expect(depositResult.newBalanceMinor).toBe(5000);
+
+    const reloadedUser = await prisma.user.findUnique({ where: { id: noWalletUser.id } });
+    expect(reloadedUser!.testBalanceMinor).toBe(5000);
+
+    const report = await ledger.reconcile();
+    const userMismatch = report.mismatches.find((m) => m.userId === noWalletUser.id);
+    expect(userMismatch).toBeUndefined();
   });
 });

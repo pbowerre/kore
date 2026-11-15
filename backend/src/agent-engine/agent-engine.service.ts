@@ -19,7 +19,7 @@ import { FillSimulator, BookSnapshotInput, FillResult, OrderSide } from '../trad
 import { BookFeedService } from '../trading/book-feed.service';
 import { Position, TradeProposal } from '@prisma/client';
 import { toMinor, fromMinor, toMillis, fromMillis } from '../common/money';
-import { CircuitBreaker } from './circuit-breaker';
+import { CircuitBreaker } from '../common/circuit-breaker';
 
 import { ReasoningContextService } from './reasoning-context.service';
 import { StructuredOutputService } from './structured-output.service';
@@ -31,7 +31,6 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AgentEngineService.name);
   public readonly circuitBreaker = new CircuitBreaker();
   private backgroundTimeout: NodeJS.Timeout | null = null;
-  private isCycleRunning = false;
   // 30-minute in-memory cache to prevent burning Groq / Gemini API rate limits
   private reasoningCache = new Map<string, { rationale: string; timestamp: number }>();
 
@@ -315,26 +314,16 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
   }
 
   async runAllActiveCycles() {
-    if (this.isCycleRunning) {
-      this.logger.debug('Autonomous agent cycle already running. Skipping overlapping execution.');
-      return;
-    }
+    const agents = await this.prisma.agent.findMany({
+      where: { status: 'ACTIVE' },
+    });
 
-    this.isCycleRunning = true;
-    try {
-      const agents = await this.prisma.agent.findMany({
-        where: { status: 'ACTIVE' },
-      });
-
-      for (const agent of agents) {
-        try {
-          await this.runAgentCycle(agent.id);
-        } catch (err: any) {
-          this.logger.warn(`Cycle execution note for ${agent.name}: ${err.message}`);
-        }
+    for (const agent of agents) {
+      try {
+        await this.runAgentCycle(agent.id);
+      } catch (err: any) {
+        this.logger.warn(`Cycle execution note for ${agent.name}: ${err.message}`);
       }
-    } finally {
-      this.isCycleRunning = false;
     }
   }
 
@@ -892,6 +881,14 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
+      // Maintain User.tradesToday on executed trade
+      if (userId) {
+        await this.prisma.user.update({
+          where: { id: userId },
+          data: { tradesToday: { increment: 1 } },
+        });
+      }
+
       // 9. Upsert Position with qtyMilli and costMinor adjusted by the fill
       const existingPos = await this.prisma.position.findFirst({
         where: { agentId, marketId: market.id, status: 'OPEN', ...(userId ? { userId } : { userId: null }) },
@@ -1085,6 +1082,13 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         executionMode: position.agent.executionMode,
       },
     });
+
+    if (position.userId) {
+      await this.prisma.user.update({
+        where: { id: position.userId },
+        data: { tradesToday: { increment: 1 } },
+      });
+    }
 
     // Update Position to CLOSED
     const closedPosition = await this.prisma.position.update({
@@ -1419,7 +1423,7 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
     for (const model of [primaryModel, secondaryModel, tertiaryModel].filter(Boolean) as string[]) {
       // Phase D 3.6: Token bucket per model at 8,000/min spending real usage
       if (this.costControlService) {
-        const bucketCheck = this.costControlService.checkAndSpendTokens(model, 50);
+        const bucketCheck = await this.costControlService.checkAndSpendTokens(model, 50);
         if (!bucketCheck.allowed) {
           continue;
         }

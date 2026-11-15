@@ -4,10 +4,13 @@ import {
   HttpException,
   HttpStatus,
   Logger,
+  OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { TIERS, PlanType } from '../config/tiers';
+import { TIERS, PlanType, getUtcDateKey } from '../config/tiers';
 import { verifyNowpaymentsSignature } from './billing.crypto';
+import { hardenedFetch } from '../common/hardened-fetch';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import * as crypto from 'crypto';
 
 export function addMonths(date: Date, months: number): Date {
@@ -36,10 +39,14 @@ const STATUS_RANK: Record<string, number> = {
 };
 
 @Injectable()
-export class BillingService {
+export class BillingService implements OnModuleInit {
   private readonly logger = new Logger(BillingService.name);
 
   constructor(private readonly prisma: PrismaService) {}
+
+  onModuleInit() {
+    this.logger.log('Registered scheduled job: BillingService.drawdownMonthlyCredit (@Cron daily midnight UTC)');
+  }
 
   /**
    * POST /billing/invoice
@@ -79,14 +86,19 @@ export class BillingService {
 
     let invoiceResponse: any;
     try {
-      const response = await fetch(apiUrl, {
-        method: 'POST',
-        headers: {
-          'x-api-key': apiKey,
-          'Content-Type': 'application/json',
+      const urlObj = new URL(apiUrl);
+      const response = await hardenedFetch(
+        apiUrl,
+        {
+          method: 'POST',
+          headers: {
+            'x-api-key': apiKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(invoicePayload),
         },
-        body: JSON.stringify(invoicePayload),
-      });
+        { host: urlObj.hostname },
+      );
 
       if (!response.ok) {
         const errText = await response.text();
@@ -511,10 +523,12 @@ export class BillingService {
   }
 
   /**
-   * Monthly job: decrements monthsRemaining.
+   * Daily job: decrements monthsRemaining once per billing period.
+   * Idempotent per day: keyed on Subscription.lastDrawdownDate (UTC date YYYY-MM-DD).
    * At zero: PAST_DUE for 3 days with access, then EXPIRED -> FREE.
    */
-  async drawdownMonthlyCredit(now: Date = new Date()) {
+  @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT, { timeZone: 'UTC' })
+  async drawdownMonthlyCredit(now: Date = new Date(), options?: { force?: boolean }) {
     const activeSubs = await this.prisma.subscription.findMany({
       where: {
         status: { in: ['ACTIVE', 'PAST_DUE'] },
@@ -524,7 +538,13 @@ export class BillingService {
       },
     });
 
+    const utcDateKey = getUtcDateKey(now);
+
     for (const sub of activeSubs) {
+      if (!options?.force && sub.lastDrawdownDate === utcDateKey) {
+        continue;
+      }
+
       const credit = await this.prisma.creditBalance.findUnique({
         where: { userId: sub.userId },
       });
@@ -539,13 +559,13 @@ export class BillingService {
           data: { monthsRemaining: nextRemaining },
         });
 
-        if (nextRemaining === 0) {
-          // Reached zero: enter PAST_DUE (with access)
-          await this.prisma.subscription.update({
-            where: { id: sub.id },
-            data: { status: 'PAST_DUE' },
-          });
-        }
+        await this.prisma.subscription.update({
+          where: { id: sub.id },
+          data: {
+            status: nextRemaining === 0 ? 'PAST_DUE' : sub.status,
+            lastDrawdownDate: utcDateKey,
+          },
+        });
       } else {
         // Already zero remaining: check if 3 days grace period has expired
         const graceExpired = now.getTime() - sub.periodEnd.getTime() > GRACE_PERIOD_MS;
@@ -553,13 +573,18 @@ export class BillingService {
           // EXPIRED -> Downgrade to FREE
           await this.prisma.subscription.update({
             where: { id: sub.id },
-            data: { status: 'EXPIRED' },
+            data: { status: 'EXPIRED', lastDrawdownDate: utcDateKey },
           });
           await this.prisma.user.update({
             where: { id: sub.userId },
             data: { plan: 'FREE' },
           });
           this.logger.log(`Subscription ${sub.id} expired. User ${sub.userId} downgraded to FREE.`);
+        } else {
+          await this.prisma.subscription.update({
+            where: { id: sub.id },
+            data: { lastDrawdownDate: utcDateKey },
+          });
         }
       }
     }

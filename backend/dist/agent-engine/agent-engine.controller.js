@@ -14,17 +14,37 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AgentEngineController = void 0;
 const common_1 = require("@nestjs/common");
+const throttler_1 = require("@nestjs/throttler");
 const agent_engine_service_1 = require("./agent-engine.service");
+const jwt_auth_guard_1 = require("../auth/guards/jwt-auth.guard");
+const ownership_guard_1 = require("../auth/guards/ownership.guard");
+const roles_guard_1 = require("../auth/guards/roles.guard");
+const roles_decorator_1 = require("../auth/decorators/roles.decorator");
+const parse_object_id_pipe_1 = require("../common/pipes/parse-object-id.pipe");
+const zod_validation_pipe_1 = require("../common/pipes/zod-validation.pipe");
+const agent_engine_dto_1 = require("./dto/agent-engine.dto");
 let AgentEngineController = class AgentEngineController {
     constructor(agentEngineService) {
         this.agentEngineService = agentEngineService;
     }
-    async simulate(id, userId) {
-        await this.agentEngineService.runAgentCycle(id, userId);
+    async simulate(id, req, body, queryUserId) {
+        if (body?.userId && body.userId !== req.user.sub) {
+            throw new common_1.BadRequestException('userId in request body does not match authenticated user.');
+        }
+        if (queryUserId && queryUserId !== req.user.sub) {
+            throw new common_1.BadRequestException('userId in query parameters does not match authenticated user.');
+        }
+        await this.agentEngineService.runAgentCycle(id, req.user.sub);
         return { success: true, message: 'Agent simulation cycle completed successfully.' };
     }
-    async deploy(id, body) {
-        return this.agentEngineService.deployAgent(id, body);
+    async deploy(id, req, body) {
+        if (body.userId && body.userId !== req.user.sub) {
+            throw new common_1.BadRequestException('userId in request body does not match authenticated user.');
+        }
+        return this.agentEngineService.deployAgent(id, {
+            ...body,
+            userId: req.user.sub,
+        });
     }
     async runAllCycles() {
         await this.agentEngineService.runAllActiveCycles();
@@ -33,31 +53,45 @@ let AgentEngineController = class AgentEngineController {
     async getSystemSummary() {
         return this.agentEngineService.getPlatformSummary();
     }
-    async getPositions(userId) {
-        return this.agentEngineService.getPositions(userId);
+    async getPositions(req, queryUserId) {
+        if (queryUserId && queryUserId !== req.user.sub) {
+            throw new common_1.NotFoundException(`User portfolio not found.`);
+        }
+        return this.agentEngineService.getPositions(req.user.sub);
     }
-    async getTrades(userId) {
-        return this.agentEngineService.getTrades(userId);
+    async getTrades(req, queryUserId) {
+        if (queryUserId && queryUserId !== req.user.sub) {
+            throw new common_1.NotFoundException(`User portfolio not found.`);
+        }
+        return this.agentEngineService.getTrades(req.user.sub);
     }
 };
 exports.AgentEngineController = AgentEngineController;
 __decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
     (0, common_1.Post)('agents/:id/simulate'),
-    __param(0, (0, common_1.Param)('id')),
-    __param(1, (0, common_1.Query)('userId')),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __param(1, (0, common_1.Req)()),
+    __param(2, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(agent_engine_dto_1.SimulateAgentSchema))),
+    __param(3, (0, common_1.Query)('userId')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:paramtypes", [String, Object, Object, String]),
     __metadata("design:returntype", Promise)
 ], AgentEngineController.prototype, "simulate", null);
 __decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
     (0, common_1.Post)('agents/:id/deploy'),
-    __param(0, (0, common_1.Param)('id')),
-    __param(1, (0, common_1.Body)()),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __param(1, (0, common_1.Req)()),
+    __param(2, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(agent_engine_dto_1.DeployAgentSchema))),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AgentEngineController.prototype, "deploy", null);
 __decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_decorator_1.Roles)('ADMIN'),
+    (0, throttler_1.Throttle)({ default: { limit: 2, ttl: 60000 } }),
     (0, common_1.Post)('agents/run-cycle'),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", []),
@@ -70,17 +104,21 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], AgentEngineController.prototype, "getSystemSummary", null);
 __decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
     (0, common_1.Get)('portfolio/positions'),
-    __param(0, (0, common_1.Query)('userId')),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Query)('userId')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
+    __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", Promise)
 ], AgentEngineController.prototype, "getPositions", null);
 __decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
     (0, common_1.Get)('portfolio/trades'),
-    __param(0, (0, common_1.Query)('userId')),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Query)('userId')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
+    __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", Promise)
 ], AgentEngineController.prototype, "getTrades", null);
 exports.AgentEngineController = AgentEngineController = __decorate([

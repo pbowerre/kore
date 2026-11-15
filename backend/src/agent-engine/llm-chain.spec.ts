@@ -1,4 +1,4 @@
-import { CircuitBreaker } from './circuit-breaker';
+import { CircuitBreaker } from '../common/circuit-breaker';
 
 describe('CircuitBreaker (Phase 3.0d)', () => {
   let cb: CircuitBreaker;

@@ -10,6 +10,10 @@ import { AuthService } from '../auth/auth.service';
 import { TokenService } from '../auth/token.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OwnershipGuard } from '../auth/guards/ownership.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Reflector } from '@nestjs/core';
+import { CircuitBreakerOpenError } from '../common/hardened-fetch';
+import * as hardenedFetchModule from '../common/hardened-fetch';
 import { ParseObjectIdPipe, isValidObjectId } from '../common/pipes/parse-object-id.pipe';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
 import { ReasoningContextService } from './reasoning-context.service';
@@ -20,10 +24,12 @@ import { signAccessToken } from '../auth/jwt.util';
 import {
   BadRequestException,
   UnauthorizedException,
+  ForbiddenException,
   NotFoundException,
   HttpException,
   ExecutionContext,
 } from '@nestjs/common';
+import { defaultHostCircuitBreaker } from '../common/circuit-breaker';
 
 describe('Phase A.2 — Security Fixes & Guard Invariants', () => {
   let testCtx: TestDbContext;
@@ -420,6 +426,82 @@ describe('Phase A.2 — Security Fixes & Guard Invariants', () => {
       // nBestAsk = 1000 - 18 = 982
       expect(payload.n.bb).toBe(390);
       expect(payload.n.ba).toBe(982);
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // Admin Guards on POST /agents/run-cycle and POST /markets/seed
+  // ─────────────────────────────────────────────────────────────────────────────
+  describe('Admin Guards on Sensitive Endpoints', () => {
+    const reflector = new Reflector();
+    const rolesGuard = new RolesGuard(reflector);
+
+    it('rejects USER role on POST /agents/run-cycle with 403 Forbidden and allows ADMIN', () => {
+      const handler = agentEngineController.runAllCycles;
+      const targetClass = AgentEngineController;
+
+      const userCtx = createMockContext({ user: { sub: 'u1', role: 'USER' } }, handler, targetClass);
+      expect(() => rolesGuard.canActivate(userCtx)).toThrow(ForbiddenException);
+
+      const adminCtx = createMockContext({ user: { sub: 'a1', role: 'ADMIN' } }, handler, targetClass);
+      expect(rolesGuard.canActivate(adminCtx)).toBe(true);
+    });
+
+    it('rejects USER role on POST /markets/seed with 403 Forbidden and allows ADMIN', () => {
+      const handler = marketsController.seed;
+      const targetClass = MarketsController;
+
+      const userCtx = createMockContext({ user: { sub: 'u1', role: 'USER' } }, handler, targetClass);
+      expect(() => rolesGuard.canActivate(userCtx)).toThrow(ForbiddenException);
+
+      const adminCtx = createMockContext({ user: { sub: 'a1', role: 'ADMIN' } }, handler, targetClass);
+      expect(rolesGuard.canActivate(adminCtx)).toBe(true);
+    });
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // Cold-Start Decision: GET /markets (200 + warning) vs POST /markets/seed (503)
+  // ─────────────────────────────────────────────────────────────────────────────
+  describe('Cold-Start Breaker Behavior', () => {
+    it('serves empty list with 200 on GET /markets when DB is empty and breaker is open, logging UPSTREAM_UNAVAILABLE once', async () => {
+      await prisma.market.deleteMany({});
+      for (let i = 0; i < 5; i++) {
+        defaultHostCircuitBreaker.recordHostFailure('gamma-api.polymarket.com');
+      }
+      expect(defaultHostCircuitBreaker.isHostOpen('gamma-api.polymarket.com')).toBe(true);
+
+      const warnSpy = jest.spyOn((marketsService as any).logger, 'warn');
+
+      // First call: empty DB, breaker open -> serves [] with 200, logs UPSTREAM_UNAVAILABLE
+      const result1 = await marketsController.findAll();
+      expect(result1).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('UPSTREAM_UNAVAILABLE'));
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      // Second call: still empty DB, breaker open -> serves [] with 200, logs at most once per cooldown
+      const result2 = await marketsController.findAll();
+      expect(result2).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      warnSpy.mockRestore();
+      defaultHostCircuitBreaker.reset();
+    });
+
+    it('throws 503 UPSTREAM_UNAVAILABLE on POST /markets/seed when breaker is open', async () => {
+      for (let i = 0; i < 5; i++) {
+        defaultHostCircuitBreaker.recordHostFailure('gamma-api.polymarket.com');
+      }
+      expect(defaultHostCircuitBreaker.isHostOpen('gamma-api.polymarket.com')).toBe(true);
+
+      await expect(marketsController.seed()).rejects.toThrow(HttpException);
+      try {
+        await marketsController.seed();
+      } catch (err: any) {
+        expect(err.getStatus()).toBe(503);
+        expect(err.message).toBe('UPSTREAM_UNAVAILABLE');
+      } finally {
+        defaultHostCircuitBreaker.reset();
+      }
     });
   });
 });

@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
-import { CircuitBreaker } from './circuit-breaker';
+import { CircuitBreaker } from '../common/circuit-breaker';
 
 export const AgentDecisionSchema = z.object({
   action: z.enum(['BUY_YES', 'BUY_NO', 'HOLD']),

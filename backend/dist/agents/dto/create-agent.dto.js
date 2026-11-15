@@ -1,65 +1,22 @@
 "use strict";
-var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
-    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
-    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
-    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
-    return c > 3 && r && Object.defineProperty(target, key, r), r;
-};
-var __metadata = (this && this.__metadata) || function (k, v) {
-    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
-};
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CreateAgentDto = void 0;
-const class_validator_1 = require("class-validator");
-class CreateAgentDto {
-}
-exports.CreateAgentDto = CreateAgentDto;
-__decorate([
-    (0, class_validator_1.IsString)(),
-    (0, class_validator_1.IsNotEmpty)(),
-    __metadata("design:type", String)
-], CreateAgentDto.prototype, "name", void 0);
-__decorate([
-    (0, class_validator_1.IsString)(),
-    (0, class_validator_1.IsNotEmpty)(),
-    __metadata("design:type", String)
-], CreateAgentDto.prototype, "slug", void 0);
-__decorate([
-    (0, class_validator_1.IsString)(),
-    (0, class_validator_1.IsOptional)(),
-    __metadata("design:type", String)
-], CreateAgentDto.prototype, "description", void 0);
-__decorate([
-    (0, class_validator_1.IsArray)(),
-    (0, class_validator_1.IsString)({ each: true }),
-    __metadata("design:type", Array)
-], CreateAgentDto.prototype, "marketCategories", void 0);
-__decorate([
-    (0, class_validator_1.IsNumber)(),
-    __metadata("design:type", Number)
-], CreateAgentDto.prototype, "minProbabilityEdge", void 0);
-__decorate([
-    (0, class_validator_1.IsNumber)(),
-    __metadata("design:type", Number)
-], CreateAgentDto.prototype, "minConfidence", void 0);
-__decorate([
-    (0, class_validator_1.IsString)(),
-    __metadata("design:type", String)
-], CreateAgentDto.prototype, "liquidityPreference", void 0);
-__decorate([
-    (0, class_validator_1.IsNumber)(),
-    __metadata("design:type", Number)
-], CreateAgentDto.prototype, "maxPositionSize", void 0);
-__decorate([
-    (0, class_validator_1.IsNumber)(),
-    __metadata("design:type", Number)
-], CreateAgentDto.prototype, "maxDailyLoss", void 0);
-__decorate([
-    (0, class_validator_1.IsNumber)(),
-    __metadata("design:type", Number)
-], CreateAgentDto.prototype, "maxDrawdown", void 0);
-__decorate([
-    (0, class_validator_1.IsNumber)(),
-    __metadata("design:type", Number)
-], CreateAgentDto.prototype, "maxOpenPositions", void 0);
+exports.CreateAgentSchema = void 0;
+const zod_1 = require("zod");
+exports.CreateAgentSchema = zod_1.z.object({
+    name: zod_1.z.string().min(1, 'Name is required'),
+    slug: zod_1.z.string().optional(),
+    description: zod_1.z.string().optional(),
+    role: zod_1.z.enum(['TRADING', 'ANALYSIS', 'ARBITRAGE', 'SENTINEL']).optional(),
+    specialty: zod_1.z.enum(['PREDICTION', 'ARBITRAGE', 'MOMENTUM', 'VALUE', 'RISK']).optional(),
+    marketCategories: zod_1.z.union([zod_1.z.string(), zod_1.z.array(zod_1.z.string())]).optional(),
+    minProbabilityEdge: zod_1.z.number().min(0).max(100).optional(),
+    minConfidence: zod_1.z.number().min(0).max(100).optional(),
+    liquidityPreference: zod_1.z.string().optional(),
+    maxPositionSize: zod_1.z.number().positive().optional(),
+    maxDailyLoss: zod_1.z.number().positive().optional(),
+    maxDrawdown: zod_1.z.number().min(0).max(100).optional(),
+    maxOpenPositions: zod_1.z.number().int().positive().optional(),
+    ownerId: zod_1.z.string().optional(),
+    userId: zod_1.z.string().optional(),
+});
 //# sourceMappingURL=create-agent.dto.js.map

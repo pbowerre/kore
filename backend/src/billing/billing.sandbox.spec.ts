@@ -7,7 +7,8 @@ import { computeNowpaymentsSig } from './billing.crypto';
 import { HttpException, BadRequestException, INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { configureAppMiddleware } from '../common/middleware.config';
-import * as request from 'supertest';
+import * as supertestLib from 'supertest';
+const request = ((typeof supertestLib === 'function' ? supertestLib : (supertestLib as any).default) || supertestLib) as typeof supertestLib;
 import { TIERS } from '../config/tiers';
 
 describe('Phase C — NOWPayments Billing (Sandbox End-to-End Suite)', () => {
@@ -80,6 +81,17 @@ describe('Phase C — NOWPayments Billing (Sandbox End-to-End Suite)', () => {
       await app.close();
     }
     await testCtx.cleanup();
+  });
+
+  beforeEach(async () => {
+    await prisma.creditBalance.deleteMany({});
+    await prisma.subscription.deleteMany({});
+    await prisma.payment.deleteMany({});
+    await prisma.ledgerEntry.deleteMany({});
+    await prisma.ledgerTransaction.deleteMany({});
+    await prisma.ledgerAccount.deleteMany({});
+    await prisma.user.deleteMany({});
+    await ledgerService.onModuleInit();
   });
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -432,14 +444,14 @@ describe('Phase C — NOWPayments Billing (Sandbox End-to-End Suite)', () => {
 
     await billingService.grantAdminSubscription(user.id, 'PREMIUM', 3);
 
-    // Drawdown 1 & 2
-    await billingService.drawdownMonthlyCredit(new Date());
-    await billingService.drawdownMonthlyCredit(new Date());
+    // Drawdown 1 & 2 across monthly dates
+    await billingService.drawdownMonthlyCredit(new Date('2026-01-01'));
+    await billingService.drawdownMonthlyCredit(new Date('2026-02-01'));
     let credit = await prisma.creditBalance.findUnique({ where: { userId: user.id } });
     expect(credit.monthsRemaining).toBe(1);
 
     // Drawdown 3: enters PAST_DUE
-    await billingService.drawdownMonthlyCredit(new Date());
+    await billingService.drawdownMonthlyCredit(new Date('2026-03-01'));
     credit = await prisma.creditBalance.findUnique({ where: { userId: user.id } });
     let sub = await prisma.subscription.findUnique({ where: { userId: user.id } });
     expect(credit.monthsRemaining).toBe(0);
@@ -450,6 +462,93 @@ describe('Phase C — NOWPayments Billing (Sandbox End-to-End Suite)', () => {
     await billingService.drawdownMonthlyCredit(day3Expired);
     sub = await prisma.subscription.findUnique({ where: { userId: user.id } });
     expect(sub.status).toBe('EXPIRED');
+  });
+
+  it('drawdown cron: subscription expiring today -> decrement -> PAST_DUE with access intact; advance 3 days -> EXPIRED and plan FREE', async () => {
+    const user = await prisma.user.create({
+      data: {
+        email: `cron-drawdown-${Date.now()}@kore.test`,
+        name: 'Expiring User',
+        plan: 'FREE',
+      },
+    });
+
+    // 1 prepaid month granted (monthsRemaining = 1)
+    await billingService.grantAdminSubscription(user.id, 'PREMIUM', 1);
+
+    let dbUser = await prisma.user.findUnique({ where: { id: user.id } });
+    expect(dbUser.plan).toBe('PREMIUM');
+
+    // Run drawdown today: decrements 1 -> 0, enters PAST_DUE
+    const today = new Date('2026-06-01T12:00:00Z');
+    await billingService.drawdownMonthlyCredit(today);
+
+    let credit = await prisma.creditBalance.findUnique({ where: { userId: user.id } });
+    let sub = await prisma.subscription.findUnique({ where: { userId: user.id } });
+    dbUser = await prisma.user.findUnique({ where: { id: user.id } });
+
+    expect(credit.monthsRemaining).toBe(0);
+    expect(sub.status).toBe('PAST_DUE');
+    // Access intact: plan is still PREMIUM during PAST_DUE grace period!
+    expect(dbUser.plan).toBe('PREMIUM');
+
+    // Advance 3 days + 1 hour (past grace period)
+    const threeDaysLater = new Date(sub.periodEnd.getTime() + (3 * 24 + 1) * 60 * 60 * 1000);
+    await billingService.drawdownMonthlyCredit(threeDaysLater);
+
+    sub = await prisma.subscription.findUnique({ where: { userId: user.id } });
+    dbUser = await prisma.user.findUnique({ where: { id: user.id } });
+
+    expect(sub.status).toBe('EXPIRED');
+    // Plan downgraded to FREE
+    expect(dbUser.plan).toBe('FREE');
+  });
+
+  it('drawdown cron: running twice same day decrements once, next day decrements again, keying on Subscription.lastDrawdownDate', async () => {
+    const user = await prisma.user.create({
+      data: {
+        email: `idempotent-cron-${Date.now()}@kore.test`,
+        name: 'Idempotent User',
+        plan: 'FREE',
+      },
+    });
+
+    // 3 months prepaid
+    await billingService.grantAdminSubscription(user.id, 'PREMIUM', 3);
+
+    const sameDayRun1 = new Date('2026-07-15T08:00:00Z');
+    const sameDayRun2 = new Date('2026-07-15T18:30:00Z');
+    const nextDayRun = new Date('2026-07-16T09:00:00Z');
+
+    // First run on 2026-07-15 decrements 3 -> 2 and sets lastDrawdownDate
+    await billingService.drawdownMonthlyCredit(sameDayRun1);
+
+    let credit = await prisma.creditBalance.findUnique({ where: { userId: user.id } });
+    let sub = await prisma.subscription.findUnique({ where: { userId: user.id } });
+    expect(credit.monthsRemaining).toBe(2);
+    expect(sub.lastDrawdownDate).toBe('2026-07-15');
+
+    // Second run on the same UTC day must NOT decrement again
+    await billingService.drawdownMonthlyCredit(sameDayRun2);
+
+    credit = await prisma.creditBalance.findUnique({ where: { userId: user.id } });
+    sub = await prisma.subscription.findUnique({ where: { userId: user.id } });
+    expect(credit.monthsRemaining).toBe(2); // Still 2!
+    expect(sub.lastDrawdownDate).toBe('2026-07-15');
+
+    // Third run on NEXT UTC day (2026-07-16) decrements 2 -> 1
+    await billingService.drawdownMonthlyCredit(nextDayRun);
+
+    credit = await prisma.creditBalance.findUnique({ where: { userId: user.id } });
+    sub = await prisma.subscription.findUnique({ where: { userId: user.id } });
+    expect(credit.monthsRemaining).toBe(1);
+    expect(sub.lastDrawdownDate).toBe('2026-07-16');
+
+    // Verify MigrationRecord was NOT used for daily job bookkeeping
+    const migrationCount = await prisma.migrationRecord.count({
+      where: { key: { startsWith: 'drawdown:' } },
+    });
+    expect(migrationCount).toBe(0);
   });
 
   it('Requirement 7: Cancel preserves access to periodEnd', async () => {
@@ -469,51 +568,49 @@ describe('Phase C — NOWPayments Billing (Sandbox End-to-End Suite)', () => {
     expect(sub.status).toBe('ACTIVE');
   });
 
+  it('confirms fetch is mocked and never makes live network calls', () => {
+    expect(jest.isMockFunction(global.fetch)).toBe(true);
+  });
+
   it('Requirement 8: Reconcile still returns zero mismatches after a full billing cycle', async () => {
-    await withTestDb(async ({ prisma: isolatedPrisma }) => {
-      const localBillingService = new BillingService(isolatedPrisma);
-      const localBillingController = new BillingController(localBillingService);
-      const localLedgerService = new LedgerService(isolatedPrisma);
-
-      const user = await isolatedPrisma.user.create({
-        data: {
-          email: `reconcile-billing-${Date.now()}@kore.test`,
-          name: 'Reconcile Billing User',
-          plan: 'FREE',
-          testBalance: 0,
-          testBalanceMinor: 0,
-        },
-      });
-
-      const initialReport = await localLedgerService.reconcile();
-      expect(initialReport.mismatches.length).toBe(0);
-
-      const initialLedgerCount = await isolatedPrisma.ledgerTransaction.count();
-
-      const invoice = await localBillingService.createInvoice(user.id, 'PREMIUM', 1);
-      const ipnPayload = {
-        actually_paid: 40,
-        order_id: invoice.orderId,
-        pay_amount: 40,
-        pay_currency: 'usdc',
-        payment_id: 998008,
-        payment_status: 'confirmed',
-        price_amount: 40,
-        price_currency: 'usd',
-      };
-      const sig = computeNowpaymentsSig(ipnPayload, ipnSecret);
-      await localBillingController.handleWebhook(
-        { body: Buffer.from(JSON.stringify(ipnPayload), 'utf8') },
-        sig,
-      );
-
-      await localBillingService.drawdownMonthlyCredit(new Date());
-
-      const finalLedgerCount = await isolatedPrisma.ledgerTransaction.count();
-      expect(finalLedgerCount).toBe(initialLedgerCount);
-
-      const finalReport = await localLedgerService.reconcile();
-      expect(finalReport.mismatches.length).toBe(0);
+    const user = await prisma.user.create({
+      data: {
+        email: `reconcile-billing-${Date.now()}@kore.test`,
+        name: 'Reconcile Billing User',
+        plan: 'FREE',
+        testBalance: 0,
+        testBalanceMinor: 0,
+      },
     });
+
+    const initialReport = await ledgerService.reconcile();
+    expect(initialReport.mismatches.length).toBe(0);
+
+    const initialLedgerCount = await prisma.ledgerTransaction.count();
+
+    const invoice = await billingService.createInvoice(user.id, 'PREMIUM', 1);
+    const ipnPayload = {
+      actually_paid: 40,
+      order_id: invoice.orderId,
+      pay_amount: 40,
+      pay_currency: 'usdc',
+      payment_id: 998008,
+      payment_status: 'confirmed',
+      price_amount: 40,
+      price_currency: 'usd',
+    };
+    const sig = computeNowpaymentsSig(ipnPayload, ipnSecret);
+    await billingController.handleWebhook(
+      { body: Buffer.from(JSON.stringify(ipnPayload), 'utf8') },
+      sig,
+    );
+
+    await billingService.drawdownMonthlyCredit(new Date());
+
+    const finalLedgerCount = await prisma.ledgerTransaction.count();
+    expect(finalLedgerCount).toBe(initialLedgerCount);
+
+    const finalReport = await ledgerService.reconcile();
+    expect(finalReport.mismatches.length).toBe(0);
   });
 });

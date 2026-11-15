@@ -1,7 +1,8 @@
 // TYPE DECISION: Monetary fields are Int: price fields in mills (1 USD = 1,000 mills), balance/cost/size/pnl fields in cents (minor), volumeUsd and liquidityUsd in whole dollars. No BigInt, no Decimal, no floats. 6-decimal USDC conversion happens only at the Phase 6 chain boundary.
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
 }
 
 datasource db {
@@ -46,7 +47,7 @@ model Wallet {
   address      String   @unique
   // DEPRECATED: read balanceMinor
   balance      Float    @default(0.0)
-  // DISPLAY-ONLY: external on-chain figure, not ledger-backed
+  // Mirror of user cash balance in minor units (cents); written on connect and deposit/withdraw
   balanceMinor Int      @default(0)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -165,6 +166,7 @@ model Market {
   proposals         TradeProposal[]
 
   @@index([status])
+  @@index([status, category])
 }
 
 model MarketSnapshot {
@@ -211,6 +213,7 @@ model TradeProposal {
   market               Market   @relation(fields: [marketId], references: [id])
 
   @@index([agentId])
+  @@index([agentId, marketId])
 }
 
 enum ProposalStatus {
@@ -229,6 +232,7 @@ model Trade {
   size              Float    @default(0.0)
   sizeMinor         Int
   filledNotionalMinor Int    @default(0)
+  // NOTE: backfilled during migration:price-mills:v2 — already matches millis/1000, do not re-convert.
   // DEPRECATED: read priceMillis
   price             Float    @default(0.0)
   priceMillis       Int
@@ -249,6 +253,7 @@ model Trade {
 
   @@index([userId, createdAt])
   @@index([agentId])
+  @@index([agentId, marketId])
 }
 
 model Position {
@@ -263,9 +268,11 @@ model Position {
   size                   Float    @default(0.0)
   sizeMinor              Int
   // DERIVED: display only (costMinor * 10000 / qtyMilli)
+  // NOTE: backfilled during migration:price-mills:v2 — already matches millis/1000, do not re-convert.
   // DEPRECATED: read averageEntryPriceMillis
   averageEntryPrice      Float    @default(0.0)
   averageEntryPriceMillis Int
+  // NOTE: backfilled during migration:price-mills:v2 — already matches millis/1000, do not re-convert.
   // DEPRECATED: read currentPriceMillis
   currentPrice           Float    @default(0.0)
   currentPriceMillis     Int
@@ -283,6 +290,8 @@ model Position {
   agent                  Agent    @relation(fields: [agentId], references: [id])
 
   @@index([userId, agentId, status])
+  @@index([agentId, status])
+  @@index([status])
 }
 
 model ReasoningEvent {
@@ -298,6 +307,7 @@ model ReasoningEvent {
   agent             Agent    @relation(fields: [agentId], references: [id])
 
   @@index([agentId])
+  @@index([agentId, marketId])
 }
 
 model WaitlistEntry {
@@ -423,6 +433,7 @@ model RefreshToken {
   user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([familyId])
+  @@index([userId])
 }
 
 model Payment {
@@ -459,6 +470,7 @@ model Subscription {
   monthsPurchased   Int                @default(1)
   source            SubscriptionSource @default(CRYPTO)
   cancelAtPeriodEnd Boolean            @default(false)
+  lastDrawdownDate  String?
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
 

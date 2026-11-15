@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { RedisService } from '../redis/redis.service';
 
 export interface CachedProposalReasoning {
   rationale: string;
@@ -84,6 +85,9 @@ export class CostControlService {
 
   // Token buckets per model at 8,000/min
   private readonly buckets = new Map<string, ModelTokenBucket>();
+  private readonly loggedExhaustionRedis = new Set<string>();
+
+  constructor(@Optional() private readonly redisService?: RedisService) {}
 
   getOrCreateBucket(model: string): ModelTokenBucket {
     if (!this.buckets.has(model)) {
@@ -159,8 +163,57 @@ export class CostControlService {
 
   /**
    * Spends real usage from response or checks if call is permitted.
+   * Backed by Redis atomic Lua script (INCRBY + EXPIRE on first increment)
+   * or in-memory bucket when Redis is not configured.
    */
-  checkAndSpendTokens(model: string, usageOrEstimated = 50): { allowed: boolean; available: number } {
+  async checkAndSpendTokens(
+    model: string,
+    usageOrEstimated = 50,
+  ): Promise<{ allowed: boolean; available: number }> {
+    if (this.redisService) {
+      try {
+        const key = `tokens:${model}`;
+        const LUA_TOKEN_BUCKET = `
+local current = redis.call('INCRBY', KEYS[1], ARGV[1])
+if current == tonumber(ARGV[1]) then
+  redis.call('EXPIRE', KEYS[1], ARGV[2])
+end
+if current > tonumber(ARGV[3]) then
+  return {0, current}
+else
+  return {1, current}
+end
+`;
+        const res = (await this.redisService.eval(
+          LUA_TOKEN_BUCKET,
+          1,
+          key,
+          usageOrEstimated,
+          60, // 60s TTL
+          8000, // 8,000/min ceiling
+        )) as [number, number];
+
+        const allowed = res[0] === 1;
+        const currentSpent = Number(res[1]);
+        const available = Math.max(0, 8000 - currentSpent);
+
+        if (!allowed) {
+          if (!this.loggedExhaustionRedis.has(model)) {
+            this.loggedExhaustionRedis.add(model);
+            this.logger.warn(
+              `Token bucket exhausted for model [${model}]. 8,000/min ceiling reached. Halting calls.`,
+            );
+          }
+        } else {
+          this.loggedExhaustionRedis.delete(model);
+        }
+
+        return { allowed, available };
+      } catch (err: any) {
+        this.logger.warn(`Redis token bucket error: ${err.message}, falling back to memory bucket`);
+      }
+    }
+
     const bucket = this.getOrCreateBucket(model);
     if (!bucket.canConsume(usageOrEstimated)) {
       if (bucket.shouldLogExhaustion()) {

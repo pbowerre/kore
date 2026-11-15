@@ -1,6 +1,7 @@
 import {
   Injectable,
   NotFoundException,
+  BadRequestException,
   HttpException,
   HttpStatus,
   Logger,
@@ -87,13 +88,17 @@ export class AgentsService {
       Number(maxPositionSize) || fromMinor(tier.maxPositionMinor),
     );
 
-    let effectiveMaxPosMinor = requestedMaxPosMinor;
-    if (requestedMaxPosMinor > tier.maxPositionMinor) {
-      this.logger.warn(
-        `Agent creation: requested maxPositionSize $${fromMinor(requestedMaxPosMinor)} (${requestedMaxPosMinor} minor) exceeds ${plan} tier limit $${fromMinor(tier.maxPositionMinor)} (${tier.maxPositionMinor} minor). Clamping to tier limit.`,
-      );
-      effectiveMaxPosMinor = tier.maxPositionMinor;
+    if (userId && requestedMaxPosMinor > tier.maxPositionMinor) {
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'POSITION_ABOVE_TIER',
+        message: `Requested maxPositionSize exceeds ${plan} tier limit of $${fromMinor(tier.maxPositionMinor)}.`,
+        maxAllowedMinor: tier.maxPositionMinor,
+        maxAllowedUsd: fromMinor(tier.maxPositionMinor),
+      });
     }
+
+    const effectiveMaxPosMinor = requestedMaxPosMinor;
 
     const safeSlug = slug || (name ? name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : `agent-${Date.now()}`);
 

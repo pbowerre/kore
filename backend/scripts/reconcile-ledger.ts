@@ -28,7 +28,7 @@ async function runReconcile() {
   console.log('--- Starting Ledger Reconciliation Sweep ---');
   const allMetrics: PhaseMetric[] = [];
   const prismaService = new PrismaService();
-  prismaService.enableQueryCounting();
+  prismaService.enableQueryCounting(true);
   await prismaService.$connect();
 
   const ledgerService = new LedgerService(prismaService);

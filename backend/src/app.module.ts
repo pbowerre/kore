@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
+import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { PrismaModule } from './prisma/prisma.module';
@@ -12,6 +13,8 @@ import { WaitlistModule } from './waitlist/waitlist.module';
 import { AuthModule } from './auth/auth.module';
 import { LedgerModule } from './ledger/ledger.module';
 import { BillingModule } from './billing/billing.module';
+import { SchedulerModule } from './scheduler/scheduler.module';
+import { RedisModule } from './redis/redis.module';
 import { CustomThrottlerGuard } from './auth/guards/custom-throttler.guard';
 
 @Module({
@@ -23,6 +26,7 @@ import { CustomThrottlerGuard } from './auth/guards/custom-throttler.guard';
         limit: 60,
       },
     ]),
+    ScheduleModule.forRoot(),
     PrismaModule, 
     AgentsModule, 
     MarketsModule, 
@@ -32,6 +36,8 @@ import { CustomThrottlerGuard } from './auth/guards/custom-throttler.guard';
     AuthModule,
     LedgerModule,
     BillingModule,
+    SchedulerModule,
+    RedisModule,
   ],
   controllers: [AppController],
   providers: [

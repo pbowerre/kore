@@ -1,6 +1,6 @@
 import { createTestDb, TestDbContext } from '../../test/test-db';
 import { AuthService } from './auth.service';
-import { TokenService } from './token.service';
+import { TokenService, getRefreshCookieOptions, getRefreshCookieClearOptions } from './token.service';
 import { hashPassword, validatePassword } from './password.util';
 import { signAccessToken } from './jwt.util';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
@@ -15,6 +15,8 @@ import { AgentEngineService } from '../agent-engine/agent-engine.service';
 import { AgentsController } from '../agents/agents.controller';
 import { AgentsService } from '../agents/agents.service';
 import { validateEnv } from '../config/env.schema';
+import { promoteUserToAdmin } from '../../scripts/promote-admin';
+import { Role } from '@prisma/client';
 import { Reflector } from '@nestjs/core';
 import {
   UnauthorizedException,
@@ -29,6 +31,7 @@ describe('Phase 2 — Authentication and Authorization Specification', () => {
   let prisma: any;
   const JWT_SECRET = 'phase-2-test-jwt-secret-with-plenty-of-bytes-123456';
   process.env.JWT_SECRET = JWT_SECRET;
+  const originalEnv = { ...process.env };
 
   beforeAll(async () => {
     testCtx = await createTestDb();
@@ -37,6 +40,10 @@ describe('Phase 2 — Authentication and Authorization Specification', () => {
 
   afterAll(async () => {
     await testCtx.cleanup();
+  });
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
   });
 
   function createMockContext(req: any, handler?: any, targetClass?: any): ExecutionContext {
@@ -441,6 +448,7 @@ describe('Phase 2 — Authentication and Authorization Specification', () => {
       expect(() => {
         validateEnv({
           DATABASE_URL: 'mongodb://127.0.0.1:27017/kore_test',
+          REDIS_URL: 'redis://localhost:6379',
           JWT_SECRET: '',
         });
       }).toThrow('Environment validation failed: JWT_SECRET');
@@ -448,26 +456,39 @@ describe('Phase 2 — Authentication and Authorization Specification', () => {
       expect(() => {
         validateEnv({
           DATABASE_URL: 'mongodb://127.0.0.1:27017/kore_test',
+          REDIS_URL: 'redis://localhost:6379',
           // No JWT_SECRET at all
         });
       }).toThrow('Environment validation failed: JWT_SECRET');
+    });
+
+    it('boot fails on missing REDIS_URL', () => {
+      expect(() => {
+        validateEnv({
+          DATABASE_URL: 'mongodb://127.0.0.1:27017/kore_test',
+          JWT_SECRET: 'valid-secure-jwt-secret-phase-2-abcdef',
+        });
+      }).toThrow(/REDIS_URL.*docker compose up -d/);
     });
 
     it('boot fails on JWT secret under 32 characters', () => {
       expect(() => {
         validateEnv({
           DATABASE_URL: 'mongodb://127.0.0.1:27017/kore_test',
+          REDIS_URL: 'redis://localhost:6379',
           JWT_SECRET: 'short-secret-under-32-chars',
         });
       }).toThrow('at least 32 characters long');
     });
 
-    it('boot succeeds with valid database URL and strong JWT secret', () => {
+    it('boot succeeds with valid database URL, REDIS_URL, and strong JWT secret', () => {
       const config = validateEnv({
         DATABASE_URL: 'mongodb://127.0.0.1:27017/kore_test',
+        REDIS_URL: 'redis://localhost:6379',
         JWT_SECRET: 'valid-secure-jwt-secret-phase-2-abcdef',
       });
       expect(config.JWT_SECRET).toBe('valid-secure-jwt-secret-phase-2-abcdef');
+      expect(config.REDIS_URL).toBe('redis://localhost:6379');
     });
   });
 
@@ -539,6 +560,529 @@ describe('Phase 2 — Authentication and Authorization Specification', () => {
       expect(jwtAuthGuard.canActivate(ctxUserA)).toBe(true);
       const ownershipAllowed = await ownershipGuard.canActivate(ctxUserA);
       expect(ownershipAllowed).toBe(true);
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // Phase 2.5 — Production Blockers Specification
+  // --------------------------------------------------------------------------
+  describe('Requirement 1 & 2: Refresh Cookie Path & COOKIE_CROSS_SITE Flag', () => {
+    it('sets Path=/auth and SameSite=Strict when COOKIE_CROSS_SITE is false or unset', () => {
+      delete process.env.COOKIE_CROSS_SITE;
+      const opts = getRefreshCookieOptions();
+      expect(opts.path).toBe('/auth');
+      expect(opts.sameSite).toBe('strict');
+      expect(opts.httpOnly).toBe(true);
+      expect(opts.secure).toBe(true);
+
+      const clearOpts = getRefreshCookieClearOptions();
+      expect(clearOpts.path).toBe('/auth');
+      expect(clearOpts.sameSite).toBe('strict');
+    });
+
+    it('sets Path=/auth and SameSite=None; Secure when COOKIE_CROSS_SITE is true', () => {
+      process.env.COOKIE_CROSS_SITE = 'true';
+      const opts = getRefreshCookieOptions();
+      expect(opts.path).toBe('/auth');
+      expect(opts.sameSite).toBe('none');
+      expect(opts.httpOnly).toBe(true);
+      expect(opts.secure).toBe(true);
+
+      const clearOpts = getRefreshCookieClearOptions();
+      expect(clearOpts.path).toBe('/auth');
+      expect(clearOpts.sameSite).toBe('none');
+      expect(clearOpts.secure).toBe(true);
+    });
+
+    it('returns 403 Forbidden on POST /auth/refresh when cross-site origin does not match allowlist', async () => {
+      process.env.COOKIE_CROSS_SITE = 'true';
+      process.env.CORS_ORIGIN = 'http://allowed-app.kore.com,http://localhost:5173';
+
+      const tokenService = new TokenService(prisma);
+      const authService = new AuthService(prisma, tokenService);
+      const controller = new AuthController(authService);
+
+      const reqDisallowedOrigin: any = {
+        headers: { origin: 'http://malicious-site.com' },
+        cookies: { refreshToken: 'dummy-token' },
+      };
+      const mockRes: any = { cookie: jest.fn(), clearCookie: jest.fn() };
+
+      await expect(controller.refresh(reqDisallowedOrigin, mockRes)).rejects.toThrow(
+        ForbiddenException,
+      );
+
+      const reqDisallowedReferer: any = {
+        headers: { referer: 'http://evil-attacker.io/login' },
+        cookies: { refreshToken: 'dummy-token' },
+      };
+      await expect(controller.refresh(reqDisallowedReferer, mockRes)).rejects.toThrow(
+        ForbiddenException,
+      );
+
+      const user = await prisma.user.create({
+        data: { email: 'cross-site@kore.test', name: 'Cross Site User' },
+      });
+      const pair = await tokenService.createTokenPair(user.id, user.role);
+
+      const reqAllowed: any = {
+        headers: { origin: 'http://allowed-app.kore.com' },
+        cookies: { refreshToken: pair.refreshToken },
+      };
+      const res = await controller.refresh(reqAllowed, mockRes);
+      expect(res.success).toBe(true);
+      expect(res.accessToken).toBeDefined();
+    });
+  });
+
+  describe('Requirement 3: Refresh Grace Window & Concurrent Rotation', () => {
+    it('handles two concurrent refreshes with Promise.all: both succeed, family survives, third replay after window revokes', async () => {
+      const tokenService = new TokenService(prisma);
+      const user = await prisma.user.create({
+        data: { email: 'grace-test@kore.test', name: 'Grace User' },
+      });
+
+      const initialPair = await tokenService.createTokenPair(user.id, user.role);
+      const initialOpaque = initialPair.refreshToken;
+
+      const [res1, res2] = await Promise.all([
+        tokenService.refreshTokens(initialOpaque),
+        tokenService.refreshTokens(initialOpaque),
+      ]);
+
+      expect(res1.accessToken).toBeDefined();
+      expect(res2.accessToken).toBeDefined();
+      expect(res1.refreshToken).toBeDefined();
+      expect(res2.refreshToken).toBeDefined();
+
+      const familyTokens = await prisma.refreshToken.findMany({
+        where: { familyId: initialPair.familyId },
+      });
+      expect(familyTokens.length).toBeGreaterThanOrEqual(2);
+      for (const token of familyTokens) {
+        expect(token.revoked).toBe(false);
+      }
+
+      const initialRow = await prisma.refreshToken.findUnique({
+        where: { tokenHash: tokenService.hashToken(initialOpaque) },
+      });
+      expect(initialRow!.consumed).toBe(true);
+      expect(initialRow!.consumedAt).toBeInstanceOf(Date);
+
+      await prisma.refreshToken.update({
+        where: { id: initialRow!.id },
+        data: {
+          consumedAt: new Date(Date.now() - 15000),
+        },
+      });
+
+      await expect(tokenService.refreshTokens(initialOpaque)).rejects.toThrow(
+        UnauthorizedException,
+      );
+
+      const revokedFamily = await prisma.refreshToken.findMany({
+        where: { familyId: initialPair.familyId },
+      });
+      expect(revokedFamily.length).toBeGreaterThanOrEqual(2);
+      for (const token of revokedFamily) {
+        expect(token.revoked).toBe(true);
+      }
+    });
+  });
+
+  describe('Requirement 4: Agent.isPlatform & OwnershipGuard Platform Simulation', () => {
+    it('free user can simulate platform agent; custom agent belonging to another user still 404s', async () => {
+      const ownershipGuard = new OwnershipGuard(prisma);
+
+      const freeUser = await prisma.user.create({
+        data: { email: 'free-user@kore.test', name: 'Free User', plan: 'FREE' },
+      });
+
+      const otherUser = await prisma.user.create({
+        data: { email: 'other-user@kore.test', name: 'Other User', plan: 'PREMIUM' },
+      });
+
+      const platformAgent = await prisma.agent.create({
+        data: {
+          name: 'Platform Sentinel',
+          slug: `platform-sentinel-${Date.now()}`,
+          description: 'Platform system execution agent',
+          isPlatform: true,
+          ownerId: null,
+        },
+      });
+
+      const customAgent = await prisma.agent.create({
+        data: {
+          name: 'Private Arbitrageur',
+          slug: `private-arb-${Date.now()}`,
+          description: 'Private user agent',
+          isPlatform: false,
+          ownerId: otherUser.id,
+        },
+      });
+
+      const reqPlatformSim = {
+        user: { sub: freeUser.id, role: 'USER' },
+        params: { id: platformAgent.id },
+        path: `/agents/${platformAgent.id}/simulate`,
+      };
+      const ctxPlatform = createMockContext(reqPlatformSim);
+      const canSimPlatform = await ownershipGuard.canActivate(ctxPlatform);
+      expect(canSimPlatform).toBe(true);
+
+      const reqCustomSim = {
+        user: { sub: freeUser.id, role: 'USER' },
+        params: { id: customAgent.id },
+        path: `/agents/${customAgent.id}/simulate`,
+      };
+      const ctxCustom = createMockContext(reqCustomSim);
+      await expect(ownershipGuard.canActivate(ctxCustom)).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('Requirement 5: scripts/promote-admin.ts idempotent promotion', () => {
+    it('promotes user to ADMIN idempotently', async () => {
+      const email = 'admin-candidate@kore.test';
+      const user = await prisma.user.create({
+        data: {
+          email,
+          name: 'Candidate User',
+          role: Role.USER,
+        },
+      });
+      expect(user.role).toBe(Role.USER);
+
+      const res1 = await promoteUserToAdmin(email, prisma);
+      expect(res1.success).toBe(true);
+      expect(res1.alreadyAdmin).toBe(false);
+
+      const updatedUser = await prisma.user.findUnique({ where: { email } });
+      expect(updatedUser!.role).toBe(Role.ADMIN);
+
+      const res2 = await promoteUserToAdmin(email, prisma);
+      expect(res2.success).toBe(true);
+      expect(res2.alreadyAdmin).toBe(true);
+
+      await expect(promoteUserToAdmin('non-existent-user@kore.test', prisma)).rejects.toThrow(
+        'not found',
+      );
+    });
+  });
+
+  describe('Requirement 8: Logout Family Revocation', () => {
+    it('revokes entire token family on logout and asserts cookies are cleared with Path=/auth', async () => {
+      const tokenService = new TokenService(prisma);
+      const authService = new AuthService(prisma, tokenService);
+      const controller = new AuthController(authService);
+
+      const user = await prisma.user.create({
+        data: { email: 'logout-test@kore.test', name: 'Logout User' },
+      });
+
+      const initial = await tokenService.createTokenPair(user.id, user.role);
+      const rotated = await tokenService.refreshTokens(initial.refreshToken);
+
+      const beforeLogoutTokens = await prisma.refreshToken.findMany({
+        where: { familyId: initial.familyId },
+      });
+      expect(beforeLogoutTokens.length).toBe(2);
+      expect(beforeLogoutTokens.some((t: any) => t.revoked)).toBe(false);
+
+      const clearCookieMock = jest.fn();
+      const mockRes: any = {
+        cookie: jest.fn(),
+        clearCookie: clearCookieMock,
+      };
+      const mockReq: any = {
+        headers: {},
+        cookies: { refreshToken: rotated.refreshToken },
+      };
+
+      const logoutRes = await controller.logout(mockReq, mockRes);
+      expect(logoutRes.success).toBe(true);
+
+      expect(clearCookieMock).toHaveBeenCalledWith(
+        'refreshToken',
+        expect.objectContaining({ path: '/auth' }),
+      );
+
+      const afterLogoutTokens = await prisma.refreshToken.findMany({
+        where: { familyId: initial.familyId },
+      });
+      expect(afterLogoutTokens.length).toBe(2);
+      for (const token of afterLogoutTokens) {
+        expect(token.revoked).toBe(true);
+      }
+
+      await expect(tokenService.refreshTokens(rotated.refreshToken)).rejects.toThrow(
+        UnauthorizedException,
+      );
+      await expect(tokenService.refreshTokens(initial.refreshToken)).rejects.toThrow(
+        UnauthorizedException,
+      );
+    });
+  });
+
+  describe('Requirement 6: Security Guards & Client Cookie Round-Trip', () => {
+    it("stopping, pausing, resuming, or deploying another user's agent returns 404 NotFound", async () => {
+      const ownershipGuard = new OwnershipGuard(prisma);
+
+      const userA = await prisma.user.create({
+        data: { email: 'agent-owner@kore.test', name: 'Owner User' },
+      });
+      const userB = await prisma.user.create({
+        data: { email: 'intruder@kore.test', name: 'Intruder User' },
+      });
+
+      const customAgent = await prisma.agent.create({
+        data: {
+          name: 'User A Custom Agent',
+          slug: `custom-agent-${Date.now()}`,
+          description: 'Custom private agent',
+          ownerId: userA.id,
+          isPlatform: false,
+        },
+      });
+
+      const reqStop = {
+        user: { sub: userB.id, role: 'USER' },
+        params: { id: customAgent.id },
+        path: `/agents/${customAgent.id}/stop`,
+      };
+      await expect(ownershipGuard.canActivate(createMockContext(reqStop))).rejects.toThrow(
+        NotFoundException,
+      );
+
+      const reqPause = {
+        user: { sub: userB.id, role: 'USER' },
+        params: { id: customAgent.id },
+        path: `/agents/${customAgent.id}/pause`,
+      };
+      await expect(ownershipGuard.canActivate(createMockContext(reqPause))).rejects.toThrow(
+        NotFoundException,
+      );
+
+      const reqResume = {
+        user: { sub: userB.id, role: 'USER' },
+        params: { id: customAgent.id },
+        path: `/agents/${customAgent.id}/resume`,
+      };
+      await expect(ownershipGuard.canActivate(createMockContext(reqResume))).rejects.toThrow(
+        NotFoundException,
+      );
+
+      const reqDeploy = {
+        user: { sub: userB.id, role: 'USER' },
+        params: { id: customAgent.id },
+        path: `/agents/${customAgent.id}/deploy`,
+      };
+      await expect(ownershipGuard.canActivate(createMockContext(reqDeploy))).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('logout from a bad origin returns 403 Forbidden when COOKIE_CROSS_SITE=true', async () => {
+      process.env.COOKIE_CROSS_SITE = 'true';
+      process.env.CORS_ORIGIN = 'http://localhost:5173,http://localhost:3000';
+
+      const tokenService = new TokenService(prisma);
+      const authService = new AuthService(prisma, tokenService);
+      const controller = new AuthController(authService);
+
+      const mockRes: any = { cookie: jest.fn(), clearCookie: jest.fn() };
+
+      const reqBadOrigin: any = {
+        headers: { origin: 'http://hacker-site.evil' },
+        cookies: { refreshToken: 'some-token' },
+      };
+      await expect(controller.logout(reqBadOrigin, mockRes)).rejects.toThrow(
+        ForbiddenException,
+      );
+
+      const reqBadReferer: any = {
+        headers: { referer: 'http://malicious-domain.com/path' },
+        cookies: { refreshToken: 'some-token' },
+      };
+      await expect(controller.logout(reqBadReferer, mockRes)).rejects.toThrow(
+        ForbiddenException,
+      );
+
+      const reqAllowed: any = {
+        headers: { origin: 'http://localhost:5173' },
+        cookies: { refreshToken: 'some-token' },
+      };
+      const res = await controller.logout(reqAllowed, mockRes);
+      expect(res.success).toBe(true);
+      expect(mockRes.clearCookie).toHaveBeenCalled();
+    });
+
+    it('cookie round-trip works end to end through the frontend client flow and nulls successorToken upon consumption', async () => {
+      const tokenService = new TokenService(prisma);
+      const authService = new AuthService(prisma, tokenService);
+      const controller = new AuthController(authService);
+
+      let clientCookieJar: Record<string, string> = {};
+      const loginRes: any = {
+        cookie: jest.fn((name: string, value: string, options: any) => {
+          clientCookieJar[name] = value;
+          expect(options.path).toBe('/auth');
+        }),
+        clearCookie: jest.fn(),
+      };
+
+      const authResult = await controller.login(
+        { email: 'e2e-user@kore.test', password: 'Password12345!' },
+        loginRes,
+      );
+      expect(authResult.success).toBe(true);
+      expect(authResult.accessToken).toBeDefined();
+      const initialOpaqueRefresh = clientCookieJar['refreshToken'];
+      expect(initialOpaqueRefresh).toBeDefined();
+
+      const t1 = await prisma.refreshToken.findUnique({
+        where: { tokenHash: tokenService.hashToken(initialOpaqueRefresh) },
+      });
+      expect(t1!.consumed).toBe(false);
+      expect(t1!.successorToken).toBeNull();
+
+      const refreshReq: any = {
+        cookies: { refreshToken: clientCookieJar['refreshToken'] },
+        headers: { origin: 'http://localhost:5173' },
+      };
+      const refreshResMock: any = {
+        cookie: jest.fn((name: string, value: string, options: any) => {
+          clientCookieJar[name] = value;
+          expect(options.path).toBe('/auth');
+        }),
+        clearCookie: jest.fn(),
+      };
+
+      const refreshed = await controller.refresh(refreshReq, refreshResMock);
+      expect(refreshed.success).toBe(true);
+      expect(refreshed.accessToken).toBeDefined();
+      const secondOpaqueRefresh = clientCookieJar['refreshToken'];
+      expect(secondOpaqueRefresh).not.toBe(initialOpaqueRefresh);
+
+      const t1After = await prisma.refreshToken.findUnique({
+        where: { id: t1!.id },
+      });
+      expect(t1After!.consumed).toBe(true);
+      expect(t1After!.successorToken).toBe(secondOpaqueRefresh);
+
+      const refreshReq2: any = {
+        cookies: { refreshToken: clientCookieJar['refreshToken'] },
+        headers: { origin: 'http://localhost:5173' },
+      };
+      const refreshed2 = await controller.refresh(refreshReq2, refreshResMock);
+      expect(refreshed2.success).toBe(true);
+
+      const t1Final = await prisma.refreshToken.findUnique({
+        where: { id: t1!.id },
+      });
+      expect(t1Final!.successorToken).toBeNull();
+
+      const meReq: any = {
+        user: { sub: authResult.user.id, role: authResult.user.role },
+      };
+      const meProfile = await controller.me(meReq);
+      expect(meProfile.success).toBe(true);
+      expect(meProfile.user.id).toBe(authResult.user.id);
+      expect(meProfile.user.email).toBe('e2e-user@kore.test');
+    });
+  });
+
+  describe('Admin Role Login Path & Dynamic Refresh Demotion', () => {
+    it('proves POST /auth/login embeds ADMIN role in access token, passes GET /admin/users, and loses access on refresh after demotion', async () => {
+      const tokenService = new TokenService(prisma);
+      const authService = new AuthService(prisma, tokenService);
+      const controller = new AuthController(authService);
+      const jwtGuard = new JwtAuthGuard();
+      const reflector = new Reflector();
+      const rolesGuard = new RolesGuard(reflector);
+
+      const email = `admin-login-${Date.now()}@kore.test`;
+      const password = 'StrongPassword12345!';
+
+      // 1. Sign up (or create user) with USER role
+      await prisma.user.create({
+        data: {
+          email,
+          name: 'Admin Candidate',
+          password: await hashPassword(password),
+          passwordAlgo: 'argon2id',
+          role: Role.USER,
+        },
+      });
+
+      // 2. Promote to ADMIN via promote-admin script
+      const promoteRes = await promoteUserToAdmin(email, prisma);
+      expect(promoteRes.success).toBe(true);
+
+      // 3. Log in through real POST /auth/login path
+      let cookieJar: Record<string, string> = {};
+      const mockRes: any = {
+        cookie: jest.fn((name: string, value: string) => {
+          cookieJar[name] = value;
+        }),
+        clearCookie: jest.fn(),
+      };
+
+      const loginRes = await controller.login({ email, password }, mockRes);
+      expect(loginRes.success).toBe(true);
+      expect(loginRes.accessToken).toBeDefined();
+
+      // Assert login token actually embeds role: 'ADMIN'
+      const { verifyAccessToken } = await import('./jwt.util');
+      const loginPayload = verifyAccessToken(loginRes.accessToken);
+      expect(loginPayload.role).toBe('ADMIN');
+
+      // 4. Call GET /admin/users with the login access token
+      const adminReq: any = {
+        headers: { authorization: `Bearer ${loginRes.accessToken}` },
+      };
+      const adminCtx = createMockContext(adminReq, controller.getAllUsers, AuthController);
+
+      expect(jwtGuard.canActivate(adminCtx)).toBe(true);
+      expect(rolesGuard.canActivate(adminCtx)).toBe(true);
+
+      const allUsers = await controller.getAllUsers();
+      expect(allUsers.total).toBeGreaterThanOrEqual(1);
+
+      // 5. Demote admin to USER in database
+      await prisma.user.update({
+        where: { email },
+        data: { role: Role.USER },
+      });
+
+      // 6. Refresh tokens using the refresh cookie obtained from login
+      const refreshReq: any = {
+        cookies: { refreshToken: cookieJar['refreshToken'] },
+        headers: {},
+      };
+      const refreshResMock: any = {
+        cookie: jest.fn((name: string, value: string) => {
+          cookieJar[name] = value;
+        }),
+        clearCookie: jest.fn(),
+      };
+
+      const refreshResult = await controller.refresh(refreshReq, refreshResMock);
+      expect(refreshResult.success).toBe(true);
+      expect(refreshResult.accessToken).toBeDefined();
+
+      // Assert refreshed token now reflects demoted USER role
+      const refreshedPayload = verifyAccessToken(refreshResult.accessToken);
+      expect(refreshedPayload.role).toBe('USER');
+
+      // 7. Verify demoted user now receives 403 Forbidden on GET /admin/users
+      const demotedReq: any = {
+        headers: { authorization: `Bearer ${refreshResult.accessToken}` },
+      };
+      const demotedCtx = createMockContext(demotedReq, controller.getAllUsers, AuthController);
+
+      expect(jwtGuard.canActivate(demotedCtx)).toBe(true);
+      expect(() => rolesGuard.canActivate(demotedCtx)).toThrow(ForbiddenException);
     });
   });
 });

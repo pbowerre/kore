@@ -15,15 +15,94 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.AuthController = void 0;
 const common_1 = require("@nestjs/common");
 const auth_service_1 = require("./auth.service");
+const jwt_auth_guard_1 = require("./guards/jwt-auth.guard");
+const roles_guard_1 = require("./guards/roles.guard");
+const ownership_guard_1 = require("./guards/ownership.guard");
+const roles_decorator_1 = require("./decorators/roles.decorator");
+const token_service_1 = require("./token.service");
+const throttler_1 = require("@nestjs/throttler");
+const parse_object_id_pipe_1 = require("../common/pipes/parse-object-id.pipe");
+const zod_validation_pipe_1 = require("../common/pipes/zod-validation.pipe");
+const auth_dto_1 = require("./dto/auth.dto");
 let AuthController = class AuthController {
     constructor(authService) {
         this.authService = authService;
     }
-    async signup(body) {
-        return this.authService.signup(body.name, body.email, body.password, body.plan);
+    async signup(body, res) {
+        const result = await this.authService.signup(body.name, body.email, body.password, body.plan);
+        res.cookie(token_service_1.REFRESH_COOKIE_NAME, result.refreshToken, (0, token_service_1.getRefreshCookieOptions)());
+        return {
+            success: true,
+            accessToken: result.accessToken,
+            user: result.user,
+        };
     }
-    async login(body) {
-        return this.authService.login(body.email, body.password);
+    async login(body, res) {
+        const result = await this.authService.login(body.email, body.password);
+        res.cookie(token_service_1.REFRESH_COOKIE_NAME, result.refreshToken, (0, token_service_1.getRefreshCookieOptions)());
+        return {
+            success: true,
+            accessToken: result.accessToken,
+            user: result.user,
+        };
+    }
+    async refresh(req, res, body) {
+        if (process.env.COOKIE_CROSS_SITE === 'true') {
+            const originHeader = req.headers.origin;
+            const refererHeader = req.headers.referer;
+            let requestOrigin = originHeader;
+            if (!requestOrigin && refererHeader) {
+                try {
+                    requestOrigin = new URL(refererHeader).origin;
+                }
+                catch { }
+            }
+            const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173,http://localhost:3000')
+                .split(',')
+                .map((s) => s.trim());
+            const isAllowed = requestOrigin && (allowedOrigins.includes('*') || allowedOrigins.includes(requestOrigin));
+            if (!isAllowed) {
+                throw new common_1.ForbiddenException('Cross-site origin not allowed for token refresh');
+            }
+        }
+        const token = req.cookies?.[token_service_1.REFRESH_COOKIE_NAME] || body?.refreshToken;
+        if (!token) {
+            throw new common_1.UnauthorizedException('Refresh token missing.');
+        }
+        const result = await this.authService.refresh(token);
+        res.cookie(token_service_1.REFRESH_COOKIE_NAME, result.refreshToken, (0, token_service_1.getRefreshCookieOptions)());
+        return {
+            success: true,
+            accessToken: result.accessToken,
+            user: result.user,
+        };
+    }
+    async logout(req, res, body) {
+        if (process.env.COOKIE_CROSS_SITE === 'true') {
+            const originHeader = req.headers.origin;
+            const refererHeader = req.headers.referer;
+            let requestOrigin = originHeader;
+            if (!requestOrigin && refererHeader) {
+                try {
+                    requestOrigin = new URL(refererHeader).origin;
+                }
+                catch { }
+            }
+            const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173,http://localhost:3000')
+                .split(',')
+                .map((s) => s.trim());
+            const isAllowed = requestOrigin && (allowedOrigins.includes('*') || allowedOrigins.includes(requestOrigin));
+            if (!isAllowed) {
+                throw new common_1.ForbiddenException('Cross-site origin not allowed for logout');
+            }
+        }
+        const token = req.cookies?.[token_service_1.REFRESH_COOKIE_NAME] || body?.refreshToken;
+        await this.authService.logout(token);
+        res.clearCookie(token_service_1.REFRESH_COOKIE_NAME, (0, token_service_1.getRefreshCookieClearOptions)());
+        return { success: true, message: 'Logged out successfully.' };
+    }
+    async me(req) {
+        return this.authService.me(req.user.sub);
     }
     async updateMode(id, body) {
         return this.authService.updateMode(id, body.mode);
@@ -34,79 +113,130 @@ let AuthController = class AuthController {
     async deposit(id, body) {
         return this.authService.deposit(id, body.amount, body.mode, body.txHash);
     }
-    async getAllUsers(secret) {
-        return this.authService.getAllUsers(secret);
+    async withdraw(id, body) {
+        return this.authService.withdraw(id, body.amount, body.mode);
     }
-    async getUserDetails(id, secret) {
-        return this.authService.getUserDetails(id, secret);
+    async getAllUsers() {
+        return this.authService.getAllUsers();
     }
-    async updateUser(id, secret, body) {
-        return this.authService.updateUser(id, body, secret);
+    async getUserDetails(id) {
+        return this.authService.getUserDetails(id);
+    }
+    async updateUser(id, body) {
+        return this.authService.updateUser(id, body);
     }
 };
 exports.AuthController = AuthController;
 __decorate([
-    (0, common_1.Post)('auth/signup'),
+    (0, throttler_1.Throttle)({ default: { limit: 3, ttl: 60000 } }),
+    (0, common_1.Post)(['auth/signup', 'auth/register']),
     (0, common_1.HttpCode)(common_1.HttpStatus.CREATED),
-    __param(0, (0, common_1.Body)()),
+    __param(0, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.SignupSchema))),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object]),
+    __metadata("design:paramtypes", [Object, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "signup", null);
 __decorate([
+    (0, throttler_1.Throttle)({ default: { limit: 5, ttl: 60000 } }),
     (0, common_1.Post)('auth/login'),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
-    __param(0, (0, common_1.Body)()),
+    __param(0, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.LoginSchema))),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object]),
+    __metadata("design:paramtypes", [Object, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "login", null);
 __decorate([
+    (0, throttler_1.Throttle)({ default: { limit: 10, ttl: 60000 } }),
+    (0, common_1.Post)('auth/refresh'),
+    (0, common_1.HttpCode)(common_1.HttpStatus.OK),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
+    __param(2, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.RefreshSchema))),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object, Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "refresh", null);
+__decorate([
+    (0, common_1.Post)('auth/logout'),
+    (0, common_1.HttpCode)(common_1.HttpStatus.OK),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
+    __param(2, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.LogoutSchema))),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object, Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "logout", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    (0, common_1.Get)('auth/me'),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "me", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
     (0, common_1.Patch)('users/:id/mode'),
-    __param(0, (0, common_1.Param)('id')),
-    __param(1, (0, common_1.Body)()),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.UpdateModeSchema))),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "updateMode", null);
 __decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
     (0, common_1.Patch)('users/:id/plan'),
-    __param(0, (0, common_1.Param)('id')),
-    __param(1, (0, common_1.Body)()),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.UpdatePlanSchema))),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "upgradePlan", null);
 __decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
     (0, common_1.Post)('users/:id/deposit'),
-    __param(0, (0, common_1.Param)('id')),
-    __param(1, (0, common_1.Body)()),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.DepositSchema))),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "deposit", null);
 __decorate([
-    (0, common_1.Get)('admin/users'),
-    __param(0, (0, common_1.Query)('secret')),
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
+    (0, common_1.Post)('users/:id/withdraw'),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.WithdrawSchema))),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "withdraw", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_decorator_1.Roles)('ADMIN'),
+    (0, common_1.Get)('admin/users'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "getAllUsers", null);
 __decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_decorator_1.Roles)('ADMIN'),
     (0, common_1.Get)('admin/users/:id'),
-    __param(0, (0, common_1.Param)('id')),
-    __param(1, (0, common_1.Query)('secret')),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "getUserDetails", null);
 __decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_decorator_1.Roles)('ADMIN'),
     (0, common_1.Patch)('admin/users/:id'),
-    __param(0, (0, common_1.Param)('id')),
-    __param(1, (0, common_1.Query)('secret')),
-    __param(2, (0, common_1.Body)()),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.AdminUpdateUserSchema))),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String, Object]),
+    __metadata("design:paramtypes", [String, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "updateUser", null);
 exports.AuthController = AuthController = __decorate([

@@ -42,4 +42,16 @@ describe('PrismaService & Test Harness Invariants (Step 1.2a)', () => {
     expect(service).toBeInstanceOf(PrismaService);
     expect(typeof service.$connect).toBe('function');
   });
+
+  it('confirms query counting is OFF by default and enabled only with PRISMA_QUERY_COUNT=true', () => {
+    delete process.env.PRISMA_QUERY_COUNT;
+    const defaultService = new PrismaService();
+    expect(defaultService.isQueryCountingEnabled()).toBe(false);
+
+    process.env.PRISMA_QUERY_COUNT = 'true';
+    const instrumentedService = new PrismaService();
+    expect(instrumentedService.isQueryCountingEnabled()).toBe(true);
+
+    delete process.env.PRISMA_QUERY_COUNT;
+  });
 });

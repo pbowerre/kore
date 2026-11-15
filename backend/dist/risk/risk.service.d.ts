@@ -7,13 +7,20 @@ export interface RiskCheck {
 }
 export interface RiskEvaluationResult {
     approved: boolean;
+    failureCode?: string;
+    failureRule?: string;
     reasons: string[];
     checks: RiskCheck[];
 }
 export declare class RiskService {
     private prisma;
     constructor(prisma: PrismaService);
+    clampToTierMaxPosition(configuredMinor: number, plan?: string | null): number;
     evaluateProposal(proposal: TradeProposal, agent: Agent & {
         riskConfig: AgentRiskConfig | null;
+        currentDrawdownPct?: number;
+        owner?: {
+            plan?: string;
+        } | null;
     }): Promise<RiskEvaluationResult>;
 }

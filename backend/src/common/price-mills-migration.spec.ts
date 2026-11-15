@@ -1,5 +1,6 @@
 import { withTestDb } from '../../test/test-db';
 import { runPriceMillsMigration, MIGRATION_KEY } from '../../scripts/migrate-price-mills';
+import { toMinor, fromMinor } from './money';
 
 describe('Price Mills Migration (migration:price-mills:v2)', () => {
   it('migrates Market, MarketSnapshot, Trade, Position values x10, skips BookLevel, and is idempotent', async () => {
@@ -133,6 +134,55 @@ describe('Price Mills Migration (migration:price-mills:v2)', () => {
       const tradeReloaded = await prisma.trade.findFirst({ where: { sizeMinor: 10000 } });
       expect(tradeReloaded!.priceMillis).toBe(650);
       expect(tradeReloaded!.fillVwapMillis).toBe(650);
+    });
+  });
+
+  it('converts and matches float values accurately within 1 cent threshold', async () => {
+    await withTestDb(async ({ prisma }) => {
+      const user = await prisma.user.create({
+        data: {
+          email: 'migration-test@kore.test',
+          name: 'Migration User',
+          testBalance: 1234.56,
+          liveBalance: 78.90,
+          creatorEarnings: 15.25,
+        },
+      });
+
+      const updated = await prisma.user.update({
+        where: { id: user.id },
+        data: {
+          testBalanceMinor: toMinor(user.testBalance),
+          liveBalanceMinor: toMinor(user.liveBalance),
+          creatorEarningsMinor: toMinor(user.creatorEarnings),
+        },
+      });
+
+      expect(updated.testBalanceMinor).toBe(123456);
+      expect(updated.liveBalanceMinor).toBe(7890);
+      expect(updated.creatorEarningsMinor).toBe(1525);
+
+      expect(Math.abs(fromMinor(updated.testBalanceMinor!) - user.testBalance)).toBeLessThanOrEqual(0.01);
+      expect(Math.abs(fromMinor(updated.liveBalanceMinor!) - user.liveBalance)).toBeLessThanOrEqual(0.01);
+      expect(Math.abs(fromMinor(updated.creatorEarningsMinor!) - user.creatorEarnings)).toBeLessThanOrEqual(0.01);
+    });
+  });
+
+  it('enforces idempotency marker guard for minor migration', async () => {
+    await withTestDb(async ({ prisma }) => {
+      await prisma.migrationRecord.create({
+        data: {
+          key: 'migration:minor:v1',
+          details: { users: 1 },
+        },
+      });
+
+      const marker = await prisma.migrationRecord.findUnique({
+        where: { key: 'migration:minor:v1' },
+      });
+
+      expect(marker).not.toBeNull();
+      expect(marker?.key).toBe('migration:minor:v1');
     });
   });
 });

@@ -13,6 +13,7 @@ import { ReasoningContextService } from './reasoning-context.service';
 import { StructuredOutputService } from './structured-output.service';
 import { IntentGateService } from './intent-gate.service';
 import { CostControlService } from './cost-control.service';
+import { CycleQueueService } from './cycle-queue.service';
 
 @Module({
   imports: [RiskModule, AgentsModule, MarketsModule, LedgerModule, AuthModule],
@@ -25,6 +26,7 @@ import { CostControlService } from './cost-control.service';
     StructuredOutputService,
     IntentGateService,
     CostControlService,
+    CycleQueueService,
   ],
   exports: [
     AgentEngineService,
@@ -34,6 +36,7 @@ import { CostControlService } from './cost-control.service';
     StructuredOutputService,
     IntentGateService,
     CostControlService,
+    CycleQueueService,
   ],
 })
 export class AgentEngineModule {}
