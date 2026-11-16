@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { 
   API_URL, 
   depositFundsApi, 
+  connectWalletApi,
   setAccessToken, 
   silentRefresh, 
   fetchMe, 
@@ -93,6 +94,7 @@ export interface FeeCalculation {
 
 export interface AuthContextType {
   isAuthenticated: boolean;
+  isHydrating: boolean;
   user: UserProfile;
   planConfig: PlanConfig;
   showSimulationModal: boolean;
@@ -115,6 +117,7 @@ export interface AuthContextType {
   selectedAgentForDeployment: any;
   setSelectedAgentForDeployment: (agent: any) => void;
   depositFunds: (amount: number, txHash?: string) => Promise<{ success: boolean; message: string; newBalance: number }>;
+  connectWallet: (address: string) => Promise<{ success: boolean; error?: string }>;
 }
 
 const DEFAULT_USER: UserProfile = {
@@ -156,6 +159,7 @@ export function calculateTransactionFee(amount: number): FeeCalculation {
 
 export const AuthContext = createContext<AuthContextType>({
   isAuthenticated: false,
+  isHydrating: true,
   user: DEFAULT_USER,
   planConfig: PLAN_CONFIGS.PREMIUM,
   showSimulationModal: false,
@@ -178,12 +182,14 @@ export const AuthContext = createContext<AuthContextType>({
   selectedAgentForDeployment: null,
   setSelectedAgentForDeployment: () => {},
   depositFunds: async () => ({ success: true, message: '', newBalance: 10000 }),
+  connectWallet: async () => ({ success: false }),
 });
 
 const SIMULATION_MODAL_SHOWN_KEY = 'kore_simulation_onboarded_v1';
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isHydrating, setIsHydrating] = useState<boolean>(true);
   const [user, setUser] = useState<UserProfile>(DEFAULT_USER);
   const [showSimulationModal, setShowSimulationModal] = useState<boolean>(false);
   const [fundModalOpen, setFundModalOpen] = useState<boolean>(false);
@@ -229,6 +235,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (isMounted) {
           setIsAuthenticated(false);
           setUser(DEFAULT_USER);
+        }
+      } finally {
+        if (isMounted) {
+          setIsHydrating(false);
         }
       }
     }
@@ -483,12 +493,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return { allowed: true };
   };
 
+  const connectWallet = async (address: string) => {
+    if (!user.id) return { success: false, error: 'User not authenticated' };
+    try {
+      const res = await connectWalletApi(user.id, address);
+      if (res.walletAddress) {
+        setUser(prev => ({ ...prev, walletAddress: res.walletAddress }));
+        return { success: true };
+      }
+      return { success: false, error: 'Could not connect wallet' };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  };
+
   const planConfig = PLAN_CONFIGS[user.plan] || PLAN_CONFIGS.FREE;
 
   return (
     <AuthContext.Provider
       value={{
         isAuthenticated,
+        isHydrating,
         user,
         planConfig,
         showSimulationModal,
@@ -511,6 +536,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         selectedAgentForDeployment,
         setSelectedAgentForDeployment,
         depositFunds,
+        connectWallet,
       }}
     >
       {children}

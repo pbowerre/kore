@@ -58,3 +58,8 @@ export const AdminUpdateUserSchema = z.object({
   reason: z.string().optional(),
 });
 export type AdminUpdateUserDto = z.infer<typeof AdminUpdateUserSchema>;
+
+export const ConnectWalletSchema = z.object({
+  address: z.string().min(1, 'Wallet address is required'),
+});
+export type ConnectWalletDto = z.infer<typeof ConnectWalletSchema>;

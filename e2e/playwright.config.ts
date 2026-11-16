@@ -1,4 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
+import path from 'path';
+
+try {
+  process.loadEnvFile(path.resolve(import.meta.dirname, '../.env'));
+} catch (e) {
+  // If .env is missing or already loaded
+}
 
 export default defineConfig({
   testDir: './specs',

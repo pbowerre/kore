@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { AuthService } from './auth.service';
-import { SignupDto, LoginDto, RefreshDto, LogoutDto, UpdateModeDto, UpdatePlanDto, DepositDto, WithdrawDto, AdminUpdateUserDto } from './dto/auth.dto';
+import { SignupDto, LoginDto, RefreshDto, LogoutDto, UpdateModeDto, UpdatePlanDto, DepositDto, WithdrawDto, AdminUpdateUserDto, ConnectWalletDto } from './dto/auth.dto';
 export declare class AuthController {
     private readonly authService;
     constructor(authService: AuthService);
@@ -30,6 +30,16 @@ export declare class AuthController {
     updateMode(id: string, body: UpdateModeDto): Promise<{
         success: boolean;
         mode: string;
+        user: any;
+    }>;
+    updateWallet(id: string, body: ConnectWalletDto): Promise<{
+        success: boolean;
+        walletAddress: string;
+        user: any;
+    }>;
+    connectWallet(id: string, body: ConnectWalletDto): Promise<{
+        success: boolean;
+        walletAddress: string;
         user: any;
     }>;
     upgradePlan(id: string, body: UpdatePlanDto): Promise<{

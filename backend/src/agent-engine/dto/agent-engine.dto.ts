@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const SimulateAgentSchema = z.object({
   userId: z.string().optional(),
+  idempotencyKey: z.string().optional(),
 }).optional();
 
 export type SimulateAgentDto = z.infer<typeof SimulateAgentSchema>;

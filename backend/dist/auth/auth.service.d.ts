@@ -43,6 +43,11 @@ export declare class AuthService {
         mode: string;
         user: any;
     }>;
+    updateWallet(userId: string, address: string): Promise<{
+        success: boolean;
+        walletAddress: string;
+        user: any;
+    }>;
     deposit(userId: string, amount: number, mode?: 'TEST' | 'LIVE', txHash?: string): Promise<{
         success: boolean;
         mode: "LIVE" | "TEST";

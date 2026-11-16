@@ -43,16 +43,26 @@ export class CycleQueueService implements OnModuleInit, OnApplicationShutdown {
   public worker: Worker | null = null;
   private repeatInterval: NodeJS.Timeout | null = null;
 
+  private createBullConnection(): any {
+    const baseClient = this.redisService.getClient();
+    if (typeof (baseClient as any).duplicate === 'function') {
+      return (baseClient as any).duplicate({
+        maxRetriesPerRequest: null,
+        enableOfflineQueue: true,
+        commandTimeout: undefined,
+      });
+    }
+    return baseClient;
+  }
+
   constructor(
     private readonly redisService: RedisService,
     private readonly prisma: PrismaService,
     @Inject(forwardRef(() => AgentEngineService))
     private readonly agentEngineService: AgentEngineService,
   ) {
-    const connection = this.redisService.getClient();
-
     this.queue = new Queue(CYCLE_QUEUE_NAME, {
-      connection: connection as any,
+      connection: this.createBullConnection(),
       defaultJobOptions: {
         attempts: 5,
         backoff: {
@@ -65,12 +75,12 @@ export class CycleQueueService implements OnModuleInit, OnApplicationShutdown {
     });
 
     this.dlqQueue = new Queue(CYCLE_DLQ_NAME, {
-      connection: connection as any,
+      connection: this.createBullConnection(),
     });
   }
 
   async onModuleInit(): Promise<void> {
-    const connection = this.redisService.getClient();
+    const connection = this.createBullConnection();
 
     // Concurrency 1 on the cycle queue
     try {
@@ -80,7 +90,7 @@ export class CycleQueueService implements OnModuleInit, OnApplicationShutdown {
           await this.processCycleJob(job);
         },
         {
-          connection: connection as any,
+          connection,
           concurrency: 1, // Concurrency 1 enforced
         },
       );

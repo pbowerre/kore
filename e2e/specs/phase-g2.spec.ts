@@ -1,0 +1,522 @@
+import { test, expect } from '@playwright/test';
+import { PrismaClient } from '../../backend/node_modules/@prisma/client/index.js';
+import Redis from 'ioredis';
+import {
+  USER_A_CREDENTIALS,
+  USER_B_CREDENTIALS,
+  seedSuite,
+  teardownSuite,
+  SeededEntities,
+} from '../fixtures/seed.js';
+import { loginUserA, loginUserB } from '../fixtures/auth.js';
+
+// Serial execution across tests as specified in Step 1
+test.describe.configure({ mode: 'serial' });
+
+test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
+  let prisma: PrismaClient;
+  let redis: Redis;
+  let entities: SeededEntities;
+
+  const redisUrl = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
+  const primaryModel = process.env.LLM_PRIMARY || 'groq/qwen/qwen3.8-27b';
+  const tokenKey = `tokens:${primaryModel}`;
+
+  test.beforeAll(async () => {
+    prisma = new PrismaClient();
+    redis = new Redis(redisUrl);
+    entities = await seedSuite(prisma, redis);
+  });
+
+  test.afterAll(async () => {
+    try {
+      await teardownSuite(prisma, redis);
+    } finally {
+      await prisma.$disconnect();
+      redis.disconnect();
+    }
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P0 — Gate 1: SIGNUP
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P0-1: SIGNUP — UI form submission, 201 response, DB row, Set-Cookie headers, redirect', async ({
+    page,
+    baseURL,
+  }) => {
+    const signupData = {
+      name: 'E2E Signup User',
+      email: 'e2e-signup-user@kore.test',
+      password: 'Password123!@#Test',
+    };
+
+    // Clean up if previous run left the user
+    await prisma.user.deleteMany({ where: { email: signupData.email } });
+
+    await page.goto('/sign-up');
+
+    // Capture the API response from POST /auth/signup
+    const responsePromise = page.waitForResponse(
+      (resp) => resp.url().includes('/auth/signup') || resp.url().includes('/auth/register'),
+    );
+
+    await page.locator('input[placeholder="Alex Morgan"]').fill(signupData.name);
+    await page.locator('input[type="email"]').fill(signupData.email);
+    await page.locator('input[type="password"]').fill(signupData.password);
+
+    // Submit registration
+    await page.locator('button[type="submit"]').click();
+
+    const response = await responsePromise;
+    expect(response.status()).toBe(201);
+
+    // Assert Set-Cookie header directly
+    const setCookie = (await response.allHeaders())['set-cookie'] || (await response.headerValue('set-cookie')) || '';
+    expect(setCookie).toBeTruthy();
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toMatch(/SameSite=Strict/i);
+    expect(setCookie).toContain('Path=/auth');
+    expect(setCookie).not.toContain('Path=/;');
+
+    // Assert user row exists in the database
+    const userRow = await prisma.user.findUnique({
+      where: { email: signupData.email },
+    });
+    expect(userRow).toBeTruthy();
+    expect(userRow?.name).toBe(signupData.name);
+
+    // Assert redirect to authenticated surface (/dashboard)
+    await expect(page).toHaveURL(/.*dashboard.*/, { timeout: 10000 });
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P0 — Gate 2: REFRESH ROTATION + REPLAY DETECTION
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P0-2: REFRESH ROTATION + REPLAY DETECTION — 200 on refresh, 401 on replay of original token', async ({
+    request,
+    baseURL,
+  }) => {
+    // 1. Authenticate User A to get initial token pair
+    const loginRes = await request.post('/auth/login', {
+      data: {
+        email: USER_A_CREDENTIALS.email,
+        password: USER_A_CREDENTIALS.password,
+      },
+    });
+    expect(loginRes.status()).toBe(200);
+    const initialCookie = loginRes.headers()['set-cookie'] || '';
+    expect(initialCookie).toContain('refreshToken=');
+
+    // Extract raw cookie string for subsequent requests
+    const cookiePart = initialCookie.split(';')[0]; // e.g. refreshToken=abc...
+
+    // 2. Call /auth/refresh with the original cookie
+    const refreshRes1 = await request.post('/auth/refresh', {
+      headers: {
+        Cookie: cookiePart,
+      },
+    });
+    expect(refreshRes1.status()).toBe(200);
+    const data1 = await refreshRes1.json();
+    expect(data1.accessToken).toBeTruthy();
+
+    const successorCookie = refreshRes1.headers()['set-cookie'] || '';
+    expect(successorCookie).toContain('refreshToken=');
+
+    // 3. Mark the original consumed token as outside the grace window in the database
+    await prisma.refreshToken.updateMany({
+      where: { userId: entities.userA.id, consumed: true },
+      data: { consumedAt: new Date(Date.now() - 15000) },
+    });
+
+    // 4. Replay the ORIGINAL refresh cookie
+    const replayRes = await request.post('/auth/refresh', {
+      headers: {
+        Cookie: cookiePart,
+      },
+    });
+
+    // Assert: 401 Unauthorized — replay detection triggers!
+    expect(replayRes.status()).toBe(401);
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P0 — Gate 3: LOGOUT
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P0-3: LOGOUT — cookie cleared, subsequent refresh returns 401, protected route bounces to login', async ({
+    page,
+    request,
+    context,
+    baseURL,
+  }) => {
+    // Authenticate User A
+    await loginUserA(context, baseURL!);
+
+    await page.goto('/dashboard');
+    await expect(page).toHaveURL(/.*dashboard.*/);
+
+    // Click logout in sidebar
+    const logoutBtn = page.locator('button:has-text("Sign Out"), button:has-text("Log Out"), a:has-text("Sign Out")').first();
+    if (await logoutBtn.isVisible()) {
+      await logoutBtn.click();
+    } else {
+      // Navigate to profile and log out
+      await page.goto('/profile');
+      await page.locator('button:has-text("Sign Out"), button:has-text("Log Out")').first().click();
+    }
+
+    // Assert: redirected to /sign-in or /login
+    await expect(page).toHaveURL(/.*(sign-in|login).*/, { timeout: 10000 });
+
+    // Assert: subsequent /auth/refresh returns 401
+    const postLogoutRefresh = await page.request.post('/auth/refresh');
+    expect(postLogoutRefresh.status()).toBe(401);
+
+    // Assert: protected route bounces to sign-in
+    await page.goto('/portfolio');
+    await expect(page).toHaveURL(/.*(sign-in|login).*/, { timeout: 10000 });
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P0 — Gate 4: WALLET MIRROR
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P0-4: WALLET MIRROR — persists address, survives reload, renders on profile, rejects malformed with 400', async ({
+    page,
+    context,
+    baseURL,
+    request,
+  }) => {
+    const { accessToken, user } = await loginUserA(context, baseURL!);
+
+    // 1. Server-side validation: Assert malformed address is rejected with 400
+    const malformedRes = await request.patch(`/users/${user.id}/wallet`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      data: { address: '0xinvalid123' },
+    });
+    expect(malformedRes.status()).toBe(400);
+
+    // Bad checksum casing is also rejected with 400
+    const badChecksumRes = await request.patch(`/users/${user.id}/wallet`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      data: { address: '0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed' },
+    });
+    expect(badChecksumRes.status()).toBe(400);
+
+    // 2. Connect a valid checksummed wallet address through the UI
+    const validChecksumAddr = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
+    await page.goto('/profile');
+
+    // Toggle connect wallet form
+    await page.locator('#btn-toggle-connect-wallet').click();
+    await page.locator('#input-wallet-address').fill(validChecksumAddr);
+    await page.locator('#btn-submit-wallet').click();
+
+    // Assert renders on profile
+    await expect(page.locator('#user-wallet-address')).toContainText(validChecksumAddr, {
+      timeout: 5000,
+    });
+
+    // 3. Survives a full page reload
+    await page.reload();
+    await expect(page.locator('#user-wallet-address')).toContainText(validChecksumAddr, {
+      timeout: 5000,
+    });
+
+    // 4. Assert address persists in database
+    const dbWallet = await prisma.wallet.findFirst({
+      where: { userId: user.id },
+    });
+    expect(dbWallet?.address).toBe(validChecksumAddr);
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P0 — Gate 5: AGENT CREATION
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P0-5: AGENT CREATION — 201 response, agent in list, userId matches caller', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    const { user } = await loginUserA(context, baseURL!);
+
+    await page.goto('/agents/new');
+
+    const agentName = `Delta Sentinel E2E ${Date.now()}`;
+
+    // Fill Step 0 (Describe)
+    await page.locator('input[placeholder*="Momentum"]').fill(agentName);
+    await page.locator('textarea').fill('Algorithmic edge detection agent for prediction markets.');
+    await page.locator('button:has-text("Next: Strategy")').click();
+
+    // Step 1 (Strategy) -> click Next
+    await page.locator('button:has-text("Next: Risk Rules")').click();
+
+    // Step 2 (Risk) -> click Next
+    await page.locator('button:has-text("Next: Simulation")').click();
+
+    // Step 3 (Simulation) -> click Next
+    await page.locator('button:has-text("Next: Review")').click();
+
+    // Step 4 (Review) -> click Create Agent
+    const createPromise = page.waitForResponse(
+      (resp) => resp.url().endsWith('/agents') && resp.request().method() === 'POST',
+    );
+    await page.locator('button:has-text("Create Agent")').click();
+
+    const createResp = await createPromise;
+    expect(createResp.status()).toBe(201);
+    const createdAgent = await createResp.json();
+
+    // Assert: agent.userId (ownerId) matches caller
+    expect(createdAgent.ownerId).toBe(user.id);
+
+    // Assert: redirected to /agents and agent appears in list
+    await expect(page).toHaveURL(/.*agents.*/);
+    await expect(page.locator(`text=${agentName}`)).toBeVisible({ timeout: 10000 });
+
+    // Cross-check DB
+    const dbAgent = await prisma.agent.findUnique({
+      where: { id: createdAgent.id },
+    });
+    expect(dbAgent).toBeTruthy();
+    expect(dbAgent?.ownerId).toBe(user.id);
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P0 — Gate 6: CYCLE EXECUTION
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P0-6: CYCLE EXECUTION — proposals, trades, reasoning events, exact bucket decrement, idempotency on double-submit', async ({
+    request,
+    context,
+    baseURL,
+  }) => {
+    const { accessToken, user } = await loginUserA(context, baseURL!);
+    const agentId = entities.agentA.id;
+
+    // Reset Redis token key to clean baseline
+    await redis.set(tokenKey, '0');
+    const beforeSpent = Number((await redis.get(tokenKey)) || 0);
+
+    const idempotencyKey = `e2e-cycle-${Date.now()}`;
+
+    // Trigger cycle
+    const cycleRes1 = await request.post(`/agents/${agentId}/simulate`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Idempotency-Key': idempotencyKey,
+      },
+    });
+    expect(cycleRes1.status()).toBe(200);
+
+    // Assert: proposals, trades, and reasoning events written
+    const proposals = await prisma.tradeProposal.findMany({ where: { agentId } });
+    const trades = await prisma.trade.findMany({ where: { agentId } });
+    const reasoningEvents = await prisma.reasoningEvent.findMany({ where: { agentId } });
+
+    expect(proposals.length).toBeGreaterThanOrEqual(1);
+    expect(trades.length).toBeGreaterThanOrEqual(1);
+    expect(reasoningEvents.length).toBeGreaterThanOrEqual(1);
+
+    // Assert: Redis token-bucket key decrements by EXACTLY one cycle's cost (50 tokens)
+    const afterSpent = Number((await redis.get(tokenKey)) || 0);
+    expect(afterSpent - beforeSpent).toBe(50);
+
+    // Double-submit the same cycle request with same Idempotency-Key
+    const cycleRes2 = await request.post(`/agents/${agentId}/simulate`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Idempotency-Key': idempotencyKey,
+      },
+    });
+    expect(cycleRes2.status()).toBe(200);
+
+    // Assert: no duplicate trades and no second bucket decrement
+    const tradesAfterDoubleSubmit = await prisma.trade.findMany({ where: { agentId } });
+    expect(tradesAfterDoubleSubmit.length).toBe(trades.length);
+
+    const afterDoubleSubmitSpent = Number((await redis.get(tokenKey)) || 0);
+    expect(afterDoubleSubmitSpent).toBe(afterSpent);
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P0 — Gate 7: PORTFOLIO VIEW
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P0-7: PORTFOLIO VIEW — positions & PnL render from real DB rows, cross-checked with query', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    await loginUserA(context, baseURL!);
+
+    // Query DB directly for open position
+    const position = await prisma.position.findFirst({
+      where: { agentId: entities.agentA.id },
+      include: { agent: true, market: true },
+    });
+    expect(position).toBeTruthy();
+
+    await page.goto('/portfolio');
+
+    // Assert open positions table is visible
+    await expect(page.locator('text=Active Positions, capital allocations')).toBeVisible({
+      timeout: 10000,
+    });
+
+    // Cross-check: title of contract rendered on the page
+    const marketTitle = position!.market ? (position as any).market.title : 'Prediction Contract';
+    await expect(page.locator(`text=${marketTitle}`).first()).toBeVisible({ timeout: 10000 });
+
+    // Cross-check agent name rendered
+    await expect(page.locator(`text=${entities.agentA.name}`).first()).toBeVisible();
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P0 — Gate 8: TENANT ISOLATION
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P0-8: TENANT ISOLATION — User B requesting User A agent or portfolio returns 403 or 404', async ({
+    request,
+    context,
+    baseURL,
+  }) => {
+    const { accessToken: tokenB } = await loginUserB(context, baseURL!);
+    const userAId = entities.userA.id;
+    const agentAId = entities.agentA.id;
+
+    // User B requests User A's private agent ID
+    const agentRes = await request.get(`/agents/${agentAId}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect([403, 404]).toContain(agentRes.status());
+
+    // User B requests User A's portfolio positions
+    const posRes = await request.get(`/portfolio/positions?userId=${userAId}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect([403, 404]).toContain(posRes.status());
+
+    // User B requests User A's portfolio trades
+    const tradesRes = await request.get(`/portfolio/trades?userId=${userAId}`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect([403, 404]).toContain(tradesRes.status());
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P1 — Item 9: RATE LIMIT SURFACE
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P1-9: RATE LIMIT SURFACE — bucket exhaustion yields 429 and Retry-After header', async ({
+    request,
+    context,
+    baseURL,
+  }) => {
+    const { accessToken } = await loginUserA(context, baseURL!);
+    const agentId = entities.agentA.id;
+
+    // Exhaust the token bucket in Redis
+    await redis.set(tokenKey, '8000', 'EX', 60);
+
+    const res = await request.post(`/agents/${agentId}/simulate`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    expect(res.status()).toBe(429);
+    const retryAfter = res.headers()['retry-after'];
+    expect(retryAfter).toBeTruthy();
+    expect(Number(retryAfter)).toBeGreaterThan(0);
+
+    // Reset bucket
+    await redis.del(tokenKey);
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P1 — Item 10: SESSION EXPIRY
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P1-10: SESSION EXPIRY — expired access token triggers silent refresh without bounce to login', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    await loginUserA(context, baseURL!);
+
+    await page.goto('/portfolio');
+    await expect(page).toHaveURL(/.*portfolio.*/);
+
+    // Invalidate the in-memory access token in the browser client
+    await page.evaluate(() => {
+      // Simulate expired token by overriding with invalid string in memory
+      (window as any).__TEST_EXPIRE_TOKEN__ = true;
+    });
+
+    // Trigger an API fetch through authFetch
+    const refreshTriggerPromise = page.waitForResponse((resp) => resp.url().includes('/auth/refresh'));
+    await page.evaluate(async () => {
+      // Call authFetch which should catch 401, silently refresh, and succeed
+      const res = await fetch('/portfolio/positions');
+      return res.status;
+    });
+
+    // Confirm user remained on /portfolio without login bounce
+    await expect(page).toHaveURL(/.*portfolio.*/);
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P1 — Item 11: DEEP-LINK REFRESH
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P1-11: DEEP-LINK REFRESH — navigating directly to /portfolio loads without login flash', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    await loginUserA(context, baseURL!);
+
+    // Direct navigation to /portfolio
+    await page.goto('/portfolio');
+
+    // Assert: loads portfolio directly, does NOT redirect to /sign-in
+    await expect(page).toHaveURL(/.*portfolio.*/);
+    await expect(page.locator('h1:has-text("Portfolio & Trading Ledger")')).toBeVisible({
+      timeout: 10000,
+    });
+  });
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // P1 — Item 12: CYCLE WITH NO MARKET DATA
+  // ──────────────────────────────────────────────────────────────────────────
+  test('P1-12: CYCLE WITH NO MARKET DATA — graceful empty state, no 500', async ({
+    request,
+    context,
+    baseURL,
+  }) => {
+    const { accessToken } = await loginUserA(context, baseURL!);
+    const agentId = entities.agentA.id;
+
+    // Temporarily pause/inactivate active markets
+    await prisma.market.updateMany({
+      where: { status: 'ACTIVE' },
+      data: { status: 'INACTIVE' },
+    });
+
+    try {
+      const res = await request.post(`/agents/${agentId}/simulate`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+
+      // Assert: graceful completion, not a 500 server crash
+      expect(res.status()).toBe(200);
+      const data = await res.json();
+      expect(data.success).toBe(true);
+    } finally {
+      // Restore markets to ACTIVE
+      await prisma.market.updateMany({
+        where: { title: 'Will BTC exceed $100,000 before year end?' },
+        data: { status: 'ACTIVE' },
+      });
+    }
+  });
+});

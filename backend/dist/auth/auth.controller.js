@@ -107,6 +107,12 @@ let AuthController = class AuthController {
     async updateMode(id, body) {
         return this.authService.updateMode(id, body.mode);
     }
+    async updateWallet(id, body) {
+        return this.authService.updateWallet(id, body.address);
+    }
+    async connectWallet(id, body) {
+        return this.authService.updateWallet(id, body.address);
+    }
     async upgradePlan(id, body) {
         return this.authService.upgradePlan(id, body.plan, body.txHash);
     }
@@ -185,6 +191,24 @@ __decorate([
     __metadata("design:paramtypes", [String, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "updateMode", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
+    (0, common_1.Patch)(['users/:id/wallet', 'users/:id/connect-wallet']),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.ConnectWalletSchema))),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "updateWallet", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
+    (0, common_1.Post)(['users/:id/wallet', 'users/:id/connect-wallet']),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.ConnectWalletSchema))),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "connectWallet", null);
 __decorate([
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
     (0, common_1.Patch)('users/:id/plan'),

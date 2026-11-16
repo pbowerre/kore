@@ -46,6 +46,8 @@ import {
   WithdrawDto,
   AdminUpdateUserSchema,
   AdminUpdateUserDto,
+  ConnectWalletSchema,
+  ConnectWalletDto,
 } from './dto/auth.dto';
 
 @Controller()
@@ -173,6 +175,24 @@ export class AuthController {
     @Body(new ZodValidationPipe(UpdateModeSchema)) body: UpdateModeDto,
   ) {
     return this.authService.updateMode(id, body.mode);
+  }
+
+  @UseGuards(JwtAuthGuard, OwnershipGuard)
+  @Patch(['users/:id/wallet', 'users/:id/connect-wallet'])
+  async updateWallet(
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Body(new ZodValidationPipe(ConnectWalletSchema)) body: ConnectWalletDto,
+  ) {
+    return this.authService.updateWallet(id, body.address);
+  }
+
+  @UseGuards(JwtAuthGuard, OwnershipGuard)
+  @Post(['users/:id/wallet', 'users/:id/connect-wallet'])
+  async connectWallet(
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Body(new ZodValidationPipe(ConnectWalletSchema)) body: ConnectWalletDto,
+  ) {
+    return this.authService.updateWallet(id, body.address);
   }
 
   @UseGuards(JwtAuthGuard, OwnershipGuard)

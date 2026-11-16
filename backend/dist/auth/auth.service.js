@@ -8,12 +8,16 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AuthService = void 0;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../prisma/prisma.service");
 const crypto_1 = require("crypto");
 const money_1 = require("../common/money");
+const address_util_1 = require("../common/address.util");
 const ledger_service_1 = require("../ledger/ledger.service");
 const token_service_1 = require("./token.service");
 const password_util_1 = require("./password.util");
@@ -238,6 +242,43 @@ let AuthService = class AuthService {
             user: this.sanitizeUser(updated),
         };
     }
+    async updateWallet(userId, address) {
+        if (!address || typeof address !== 'string') {
+            throw new common_1.BadRequestException('Wallet address is required.');
+        }
+        if (!(0, address_util_1.isValidChecksumAddress)(address)) {
+            throw new common_1.BadRequestException('INVALID_CHECKSUM_ADDRESS: Address is not a valid EIP-55 checksummed Ethereum address.');
+        }
+        const user = await this.prisma.user.findUnique({
+            where: { id: userId },
+            include: { wallets: true },
+        });
+        if (!user) {
+            throw new common_1.NotFoundException('User not found.');
+        }
+        const existingWallet = user.wallets?.[0];
+        let wallet;
+        if (existingWallet) {
+            wallet = await this.prisma.wallet.update({
+                where: { id: existingWallet.id },
+                data: { address },
+            });
+        }
+        else {
+            wallet = await this.prisma.wallet.create({
+                data: {
+                    userId,
+                    address,
+                    balanceMinor: 0,
+                },
+            });
+        }
+        return {
+            success: true,
+            walletAddress: wallet.address,
+            user: this.sanitizeUser({ ...user, walletAddress: wallet.address }),
+        };
+    }
     async deposit(userId, amount, mode = 'TEST', txHash) {
         if (amount <= 0) {
             throw new common_1.BadRequestException('Deposit amount must be positive.');
@@ -357,6 +398,8 @@ let AuthService = class AuthService {
 exports.AuthService = AuthService;
 exports.AuthService = AuthService = __decorate([
     (0, common_1.Injectable)(),
+    __param(1, (0, common_1.Optional)()),
+    __param(2, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         token_service_1.TokenService,
         ledger_service_1.LedgerService])

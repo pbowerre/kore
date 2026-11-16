@@ -137,12 +137,12 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         success: boolean;
         closedPosition: {
             id: string;
-            userId: string | null;
             status: string;
             createdAt: Date;
             updatedAt: Date;
             marketId: string;
             agentId: string;
+            userId: string | null;
             outcome: string;
             qtyMilli: number;
             costMinor: number;
@@ -166,12 +166,12 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
     markToMarket(positionId: string, currentBestBidMillis: number): Promise<{
         position: {
             id: string;
-            userId: string | null;
             status: string;
             createdAt: Date;
             updatedAt: Date;
             marketId: string;
             agentId: string;
+            userId: string | null;
             outcome: string;
             qtyMilli: number;
             costMinor: number;
@@ -198,12 +198,12 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         };
     } & {
         id: string;
-        userId: string | null;
         status: string;
         createdAt: Date;
         updatedAt: Date;
         marketId: string;
         agentId: string;
+        userId: string | null;
         outcome: string;
         qtyMilli: number;
         costMinor: number;
@@ -227,12 +227,12 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         };
     } & {
         id: string;
-        userId: string | null;
         status: string;
+        executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
         marketId: string;
-        executionMode: import(".prisma/client").$Enums.ExecutionMode;
         agentId: string;
+        userId: string | null;
         size: number;
         sizeMinor: number;
         action: string;

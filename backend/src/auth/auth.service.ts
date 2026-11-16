@@ -9,6 +9,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'crypto';
 import { toMinor } from '../common/money';
+import { isValidChecksumAddress } from '../common/address.util';
 import { LedgerService } from '../ledger/ledger.service';
 import { TokenService } from './token.service';
 import { validatePassword, hashPassword, verifyPassword } from './password.util';
@@ -265,6 +266,48 @@ export class AuthService {
       success: true,
       mode: updated.mode,
       user: this.sanitizeUser(updated),
+    };
+  }
+
+  async updateWallet(userId: string, address: string) {
+    if (!address || typeof address !== 'string') {
+      throw new BadRequestException('Wallet address is required.');
+    }
+    if (!isValidChecksumAddress(address)) {
+      throw new BadRequestException(
+        'INVALID_CHECKSUM_ADDRESS: Address is not a valid EIP-55 checksummed Ethereum address.',
+      );
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { wallets: true },
+    });
+    if (!user) {
+      throw new NotFoundException('User not found.');
+    }
+
+    const existingWallet = user.wallets?.[0];
+    let wallet;
+    if (existingWallet) {
+      wallet = await this.prisma.wallet.update({
+        where: { id: existingWallet.id },
+        data: { address },
+      });
+    } else {
+      wallet = await this.prisma.wallet.create({
+        data: {
+          userId,
+          address,
+          balanceMinor: 0,
+        },
+      });
+    }
+
+    return {
+      success: true,
+      walletAddress: wallet.address,
+      user: this.sanitizeUser({ ...user, walletAddress: wallet.address }),
     };
   }
 

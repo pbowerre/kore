@@ -1,9 +1,11 @@
 import { AgentEngineService } from './agent-engine.service';
+import { RedisService } from '../redis/redis.service';
 import { SimulateAgentDto, DeployAgentDto } from './dto/agent-engine.dto';
 export declare class AgentEngineController {
     private readonly agentEngineService;
-    constructor(agentEngineService: AgentEngineService);
-    simulate(id: string, req: any, body?: SimulateAgentDto, queryUserId?: string): Promise<{
+    private readonly redisService?;
+    constructor(agentEngineService: AgentEngineService, redisService?: RedisService | undefined);
+    simulate(id: string, req: any, res: any, body?: SimulateAgentDto, queryUserId?: string): Promise<{
         success: boolean;
         message: string;
     }>;
@@ -75,12 +77,12 @@ export declare class AgentEngineController {
         };
     } & {
         id: string;
-        userId: string | null;
         status: string;
         createdAt: Date;
         updatedAt: Date;
         marketId: string;
         agentId: string;
+        userId: string | null;
         outcome: string;
         qtyMilli: number;
         costMinor: number;
@@ -104,12 +106,12 @@ export declare class AgentEngineController {
         };
     } & {
         id: string;
-        userId: string | null;
         status: string;
+        executionMode: import(".prisma/client").$Enums.ExecutionMode;
         createdAt: Date;
         marketId: string;
-        executionMode: import(".prisma/client").$Enums.ExecutionMode;
         agentId: string;
+        userId: string | null;
         size: number;
         sizeMinor: number;
         action: string;

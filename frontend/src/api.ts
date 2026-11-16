@@ -1,6 +1,4 @@
-export const API_URL = import.meta.env.VITE_API_URL !== undefined && import.meta.env.VITE_API_URL !== ''
-  ? import.meta.env.VITE_API_URL
-  : (import.meta.env.DEV ? '' : 'http://localhost:3500');
+export const API_URL = import.meta.env.VITE_API_URL || '';
 
 // Memory-only access token storage
 let inMemoryAccessToken: string | null = null;
@@ -225,6 +223,22 @@ export async function upgradePlanApi(
   if (!response.ok) {
     const errorData = await response.json().catch(() => null);
     throw new Error(errorData?.message || 'Failed to upgrade plan');
+  }
+  return response.json();
+}
+
+export async function connectWalletApi(
+  userId: string,
+  address: string
+) {
+  const response = await authFetch(`${API_URL}/users/${userId}/wallet`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address }),
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => null);
+    throw new Error(errorData?.message || 'Failed to connect wallet');
   }
   return response.json();
 }

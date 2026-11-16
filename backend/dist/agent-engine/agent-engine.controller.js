@@ -16,6 +16,7 @@ exports.AgentEngineController = void 0;
 const common_1 = require("@nestjs/common");
 const throttler_1 = require("@nestjs/throttler");
 const agent_engine_service_1 = require("./agent-engine.service");
+const redis_service_1 = require("../redis/redis.service");
 const jwt_auth_guard_1 = require("../auth/guards/jwt-auth.guard");
 const ownership_guard_1 = require("../auth/guards/ownership.guard");
 const roles_guard_1 = require("../auth/guards/roles.guard");
@@ -24,15 +25,41 @@ const parse_object_id_pipe_1 = require("../common/pipes/parse-object-id.pipe");
 const zod_validation_pipe_1 = require("../common/pipes/zod-validation.pipe");
 const agent_engine_dto_1 = require("./dto/agent-engine.dto");
 let AgentEngineController = class AgentEngineController {
-    constructor(agentEngineService) {
+    constructor(agentEngineService, redisService) {
         this.agentEngineService = agentEngineService;
+        this.redisService = redisService;
     }
-    async simulate(id, req, body, queryUserId) {
+    async simulate(id, req, res, body, queryUserId) {
         if (body?.userId && body.userId !== req.user.sub) {
             throw new common_1.BadRequestException('userId in request body does not match authenticated user.');
         }
         if (queryUserId && queryUserId !== req.user.sub) {
             throw new common_1.BadRequestException('userId in query parameters does not match authenticated user.');
+        }
+        const idempotencyKey = req.headers?.['idempotency-key'] || body?.idempotencyKey;
+        if (idempotencyKey && this.redisService) {
+            const client = this.redisService.getClient();
+            const lockKey = `idempotency:cycle:${idempotencyKey}`;
+            const acquired = await client.set(lockKey, '1', 'EX', 120, 'NX');
+            if (!acquired) {
+                return { success: true, message: 'Agent simulation cycle already processed (idempotent).' };
+            }
+        }
+        if (this.agentEngineService.costControlService && this.redisService) {
+            const primaryModel = process.env.LLM_PRIMARY || 'groq/qwen/qwen3.8-27b';
+            const client = this.redisService.getClient();
+            const tokenKey = `tokens:${primaryModel}`;
+            const spent = await client.get(tokenKey);
+            if (spent && Number(spent) >= 8000) {
+                const ttl = await client.ttl(tokenKey);
+                const retryAfter = ttl > 0 ? ttl : 60;
+                res.setHeader('Retry-After', String(retryAfter));
+                throw new common_1.HttpException({
+                    statusCode: 429,
+                    message: `RATE_LIMIT_EXCEEDED: Token bucket exhausted for model [${primaryModel}]. 8,000/min ceiling reached.`,
+                    retryAfter,
+                }, common_1.HttpStatus.TOO_MANY_REQUESTS);
+            }
         }
         await this.agentEngineService.runAgentCycle(id, req.user.sub);
         return { success: true, message: 'Agent simulation cycle completed successfully.' };
@@ -72,10 +99,11 @@ __decorate([
     (0, common_1.Post)('agents/:id/simulate'),
     __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
     __param(1, (0, common_1.Req)()),
-    __param(2, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(agent_engine_dto_1.SimulateAgentSchema))),
-    __param(3, (0, common_1.Query)('userId')),
+    __param(2, (0, common_1.Res)({ passthrough: true })),
+    __param(3, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(agent_engine_dto_1.SimulateAgentSchema))),
+    __param(4, (0, common_1.Query)('userId')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object, Object, String]),
+    __metadata("design:paramtypes", [String, Object, Object, Object, String]),
     __metadata("design:returntype", Promise)
 ], AgentEngineController.prototype, "simulate", null);
 __decorate([
@@ -123,6 +151,8 @@ __decorate([
 ], AgentEngineController.prototype, "getTrades", null);
 exports.AgentEngineController = AgentEngineController = __decorate([
     (0, common_1.Controller)(),
-    __metadata("design:paramtypes", [agent_engine_service_1.AgentEngineService])
+    __param(1, (0, common_1.Optional)()),
+    __metadata("design:paramtypes", [agent_engine_service_1.AgentEngineService,
+        redis_service_1.RedisService])
 ], AgentEngineController);
 //# sourceMappingURL=agent-engine.controller.js.map

@@ -23,7 +23,14 @@ import koreLogo from './assets/kore-logo.jpg';
 import { AuthProvider, useAuth } from './context/AuthContext';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isHydrating } = useAuth();
+  if (isHydrating) {
+    return (
+      <div style={{ minHeight: '100dvh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--background)' }}>
+        <div className="mono" style={{ fontSize: 13, color: 'var(--muted-foreground)' }}>Authenticating…</div>
+      </div>
+    );
+  }
   if (!isAuthenticated) return <Navigate to="/sign-in" replace />;
   return <>{children}</>;
 }

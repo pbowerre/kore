@@ -9,12 +9,36 @@ import { useAuth } from '../context/AuthContext';
 import { formatMoney } from '../utils/money';
 
 export function Profile() {
-  const { user, planConfig, setMode, resetTestBalance, logout, setFundModalOpen } = useAuth();
+  const { user, planConfig, setMode, resetTestBalance, logout, setFundModalOpen, connectWallet } = useAuth();
   const [copiedId, setCopiedId] = useState(false);
   const [copiedWallet, setCopiedWallet] = useState(false);
   const [resettingBalance, setResettingBalance] = useState(false);
+  const [walletInput, setWalletInput] = useState('');
+  const [connectingWallet, setConnectingWallet] = useState(false);
+  const [walletError, setWalletError] = useState('');
+  const [showConnectForm, setShowConnectForm] = useState(false);
 
   const walletDisplay = (user as any).walletAddress || (user.id ? `0x${user.id.slice(0, 4)}...${user.id.slice(-4)}` : 'Not linked');
+
+  const handleConnectWalletSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWalletError('');
+    if (!walletInput.trim()) return;
+    setConnectingWallet(true);
+    try {
+      const res = await connectWallet(walletInput.trim());
+      if (res.success) {
+        setShowConnectForm(false);
+        setWalletInput('');
+      } else {
+        setWalletError(res.error || 'Failed to connect wallet');
+      }
+    } catch (err: any) {
+      setWalletError(err.message || 'Failed to connect wallet');
+    } finally {
+      setConnectingWallet(false);
+    }
+  };
 
   const handleCopyId = () => {
     if (user.id) {
@@ -242,19 +266,60 @@ export function Profile() {
               </button>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div className="mono" style={{ fontSize: 12, color: (user as any).walletAddress ? '#4ade80' : 'var(--muted-foreground)' }}>
+              <div id="user-wallet-address" className="mono" style={{ fontSize: 12, color: (user as any).walletAddress ? '#4ade80' : 'var(--muted-foreground)' }}>
                 {walletDisplay}
               </div>
-              {!(user as any).walletAddress && (
-                <button 
-                  onClick={() => setFundModalOpen(true)}
-                  className="button button-outline button-sm" 
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  id="btn-toggle-connect-wallet"
+                  onClick={() => setShowConnectForm(!showConnectForm)}
+                  className="button button-outline button-sm"
                   style={{ fontSize: 10, padding: '2px 8px', height: 22 }}
                 >
-                  + Link / Deposit
+                  {showConnectForm ? 'Cancel' : (user as any).walletAddress ? 'Change Wallet' : 'Connect Wallet'}
                 </button>
-              )}
+                {!(user as any).walletAddress && (
+                  <button 
+                    onClick={() => setFundModalOpen(true)}
+                    className="button button-outline button-sm" 
+                    style={{ fontSize: 10, padding: '2px 8px', height: 22 }}
+                  >
+                    + Link / Deposit
+                  </button>
+                )}
+              </div>
             </div>
+
+            {showConnectForm && (
+              <form onSubmit={handleConnectWalletSubmit} style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    id="input-wallet-address"
+                    type="text"
+                    className="field-input mono"
+                    placeholder="0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+                    value={walletInput}
+                    onChange={e => setWalletInput(e.target.value)}
+                    style={{ fontSize: 11, padding: '4px 8px', height: 28 }}
+                    required
+                  />
+                  <button
+                    id="btn-submit-wallet"
+                    type="submit"
+                    className="button button-solid button-sm"
+                    disabled={connectingWallet}
+                    style={{ padding: '4px 10px', height: 28, fontSize: 11 }}
+                  >
+                    {connectingWallet ? 'Connecting…' : 'Save'}
+                  </button>
+                </div>
+                {walletError && (
+                  <div id="wallet-error" style={{ color: '#f87171', fontSize: 11 }}>
+                    {walletError}
+                  </div>
+                )}
+              </form>
+            )}
           </div>
 
           <div style={{ background: 'rgba(0,0,0,0.3)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: 12 }}>
