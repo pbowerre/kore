@@ -84,6 +84,12 @@ export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}
   return response;
 }
 
+if (typeof window !== 'undefined') {
+  (window as any).setAccessToken = setAccessToken;
+  (window as any).getAccessToken = getAccessToken;
+  (window as any).authFetch = authFetch;
+}
+
 export async function fetchMe() {
   const response = await authFetch(`${API_URL}/auth/me`);
   if (!response.ok) {

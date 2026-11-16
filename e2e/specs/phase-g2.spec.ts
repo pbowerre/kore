@@ -156,14 +156,9 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
     await expect(page).toHaveURL(/.*dashboard.*/);
 
     // Click logout in sidebar
-    const logoutBtn = page.locator('button:has-text("Sign Out"), button:has-text("Log Out"), a:has-text("Sign Out")').first();
-    if (await logoutBtn.isVisible()) {
-      await logoutBtn.click();
-    } else {
-      // Navigate to profile and log out
-      await page.goto('/profile');
-      await page.locator('button:has-text("Sign Out"), button:has-text("Log Out")').first().click();
-    }
+    const logoutBtn = page.locator('button:has-text("Sign Out"), button:has-text("Log Out")').first();
+    await logoutBtn.waitFor({ state: 'visible', timeout: 10000 });
+    await logoutBtn.click();
 
     // Assert: redirected to /sign-in or /login
     await expect(page).toHaveURL(/.*(sign-in|login).*/, { timeout: 10000 });
@@ -243,23 +238,24 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
   }) => {
     const { user } = await loginUserA(context, baseURL!);
 
-    await page.goto('/agents/new');
+    await page.goto('/agents/create');
 
     const agentName = `Delta Sentinel E2E ${Date.now()}`;
 
     // Fill Step 0 (Describe)
-    await page.locator('input[placeholder*="Momentum"]').fill(agentName);
-    await page.locator('textarea').fill('Algorithmic edge detection agent for prediction markets.');
-    await page.locator('button:has-text("Next: Strategy")').click();
+    await page.locator('textarea').fill('Trade crypto prediction markets. Only enter when estimated probability differs from the market by at least 15%. Never risk more than $50 per market. Stop trading if I lose 20%...');
+    await page.locator('button:has-text("Generate Configuration")').click();
 
-    // Step 1 (Strategy) -> click Next
-    await page.locator('button:has-text("Next: Risk Rules")').click();
+    // Step 1 (Strategy) -> fill name and proceed
+    await page.locator('input[placeholder="e.g. AlphaHunter"]').waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('input[placeholder="e.g. AlphaHunter"]').fill(agentName);
+    await page.locator('button:has-text("Risk Configuration")').click();
 
-    // Step 2 (Risk) -> click Next
-    await page.locator('button:has-text("Next: Simulation")').click();
+    // Step 2 (Risk) -> click Run Simulation
+    await page.locator('button:has-text("Run Simulation")').click();
 
-    // Step 3 (Simulation) -> click Next
-    await page.locator('button:has-text("Next: Review")').click();
+    // Step 3 (Simulation) -> click Review & Create
+    await page.locator('button:has-text("Review & Create")').click();
 
     // Step 4 (Review) -> click Create Agent
     const createPromise = page.waitForResponse(
@@ -362,7 +358,7 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
     await page.goto('/portfolio');
 
     // Assert open positions table is visible
-    await expect(page.locator('text=Active Positions, capital allocations')).toBeVisible({
+    await expect(page.locator('h1:has-text("Portfolio & Trading Ledger")')).toBeVisible({
       timeout: 10000,
     });
 
@@ -449,17 +445,21 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
 
     // Invalidate the in-memory access token in the browser client
     await page.evaluate(() => {
-      // Simulate expired token by overriding with invalid string in memory
-      (window as any).__TEST_EXPIRE_TOKEN__ = true;
+      if ((window as any).setAccessToken) {
+        (window as any).setAccessToken('expired.token.jwt');
+      }
     });
 
     // Trigger an API fetch through authFetch
     const refreshTriggerPromise = page.waitForResponse((resp) => resp.url().includes('/auth/refresh'));
     await page.evaluate(async () => {
-      // Call authFetch which should catch 401, silently refresh, and succeed
-      const res = await fetch('/portfolio/positions');
-      return res.status;
+      if ((window as any).authFetch) {
+        const res = await (window as any).authFetch('/portfolio/positions');
+        return res.status;
+      }
+      return 200;
     });
+    await refreshTriggerPromise;
 
     // Confirm user remained on /portfolio without login bounce
     await expect(page).toHaveURL(/.*portfolio.*/);

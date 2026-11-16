@@ -12,19 +12,20 @@
 # Error details
 
 ```
-Test timeout of 30000ms exceeded.
-```
-
-```
-Error: locator.click: Test timeout of 30000ms exceeded.
+TimeoutError: locator.waitFor: Timeout 10000ms exceeded.
 Call log:
-  - waiting for locator('button:has-text("Sign Out"), button:has-text("Log Out")').first()
+  - waiting for locator('button:has-text("Sign Out"), button:has-text("Log Out")').first() to be visible
 
 ```
 
 # Test source
 
 ```ts
+  60  |       (resp) => resp.url().includes('/auth/signup') || resp.url().includes('/auth/register'),
+  61  |     );
+  62  | 
+  63  |     await page.locator('input[placeholder="Alex Morgan"]').fill(signupData.name);
+  64  |     await page.locator('input[type="email"]').fill(signupData.email);
   65  |     await page.locator('input[type="password"]').fill(signupData.password);
   66  | 
   67  |     // Submit registration
@@ -119,112 +120,107 @@ Call log:
   156 |     await expect(page).toHaveURL(/.*dashboard.*/);
   157 | 
   158 |     // Click logout in sidebar
-  159 |     const logoutBtn = page.locator('button:has-text("Sign Out"), button:has-text("Log Out"), a:has-text("Sign Out")').first();
-  160 |     if (await logoutBtn.isVisible()) {
-  161 |       await logoutBtn.click();
-  162 |     } else {
-  163 |       // Navigate to profile and log out
-  164 |       await page.goto('/profile');
-> 165 |       await page.locator('button:has-text("Sign Out"), button:has-text("Log Out")').first().click();
-      |                                                                                             ^ Error: locator.click: Test timeout of 30000ms exceeded.
-  166 |     }
-  167 | 
-  168 |     // Assert: redirected to /sign-in or /login
-  169 |     await expect(page).toHaveURL(/.*(sign-in|login).*/, { timeout: 10000 });
-  170 | 
-  171 |     // Assert: subsequent /auth/refresh returns 401
-  172 |     const postLogoutRefresh = await page.request.post('/auth/refresh');
-  173 |     expect(postLogoutRefresh.status()).toBe(401);
+  159 |     const logoutBtn = page.locator('button:has-text("Sign Out"), button:has-text("Log Out")').first();
+> 160 |     await logoutBtn.waitFor({ state: 'visible', timeout: 10000 });
+      |                     ^ TimeoutError: locator.waitFor: Timeout 10000ms exceeded.
+  161 |     await logoutBtn.click();
+  162 | 
+  163 |     // Assert: redirected to /sign-in or /login
+  164 |     await expect(page).toHaveURL(/.*(sign-in|login).*/, { timeout: 10000 });
+  165 | 
+  166 |     // Assert: subsequent /auth/refresh returns 401
+  167 |     const postLogoutRefresh = await page.request.post('/auth/refresh');
+  168 |     expect(postLogoutRefresh.status()).toBe(401);
+  169 | 
+  170 |     // Assert: protected route bounces to sign-in
+  171 |     await page.goto('/portfolio');
+  172 |     await expect(page).toHaveURL(/.*(sign-in|login).*/, { timeout: 10000 });
+  173 |   });
   174 | 
-  175 |     // Assert: protected route bounces to sign-in
-  176 |     await page.goto('/portfolio');
-  177 |     await expect(page).toHaveURL(/.*(sign-in|login).*/, { timeout: 10000 });
-  178 |   });
-  179 | 
-  180 |   // ──────────────────────────────────────────────────────────────────────────
-  181 |   // P0 — Gate 4: WALLET MIRROR
-  182 |   // ──────────────────────────────────────────────────────────────────────────
-  183 |   test('P0-4: WALLET MIRROR — persists address, survives reload, renders on profile, rejects malformed with 400', async ({
-  184 |     page,
-  185 |     context,
-  186 |     baseURL,
-  187 |     request,
-  188 |   }) => {
-  189 |     const { accessToken, user } = await loginUserA(context, baseURL!);
-  190 | 
-  191 |     // 1. Server-side validation: Assert malformed address is rejected with 400
-  192 |     const malformedRes = await request.patch(`/users/${user.id}/wallet`, {
-  193 |       headers: {
-  194 |         Authorization: `Bearer ${accessToken}`,
-  195 |       },
-  196 |       data: { address: '0xinvalid123' },
-  197 |     });
-  198 |     expect(malformedRes.status()).toBe(400);
-  199 | 
-  200 |     // Bad checksum casing is also rejected with 400
-  201 |     const badChecksumRes = await request.patch(`/users/${user.id}/wallet`, {
-  202 |       headers: {
-  203 |         Authorization: `Bearer ${accessToken}`,
-  204 |       },
-  205 |       data: { address: '0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed' },
-  206 |     });
-  207 |     expect(badChecksumRes.status()).toBe(400);
-  208 | 
-  209 |     // 2. Connect a valid checksummed wallet address through the UI
-  210 |     const validChecksumAddr = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
-  211 |     await page.goto('/profile');
+  175 |   // ──────────────────────────────────────────────────────────────────────────
+  176 |   // P0 — Gate 4: WALLET MIRROR
+  177 |   // ──────────────────────────────────────────────────────────────────────────
+  178 |   test('P0-4: WALLET MIRROR — persists address, survives reload, renders on profile, rejects malformed with 400', async ({
+  179 |     page,
+  180 |     context,
+  181 |     baseURL,
+  182 |     request,
+  183 |   }) => {
+  184 |     const { accessToken, user } = await loginUserA(context, baseURL!);
+  185 | 
+  186 |     // 1. Server-side validation: Assert malformed address is rejected with 400
+  187 |     const malformedRes = await request.patch(`/users/${user.id}/wallet`, {
+  188 |       headers: {
+  189 |         Authorization: `Bearer ${accessToken}`,
+  190 |       },
+  191 |       data: { address: '0xinvalid123' },
+  192 |     });
+  193 |     expect(malformedRes.status()).toBe(400);
+  194 | 
+  195 |     // Bad checksum casing is also rejected with 400
+  196 |     const badChecksumRes = await request.patch(`/users/${user.id}/wallet`, {
+  197 |       headers: {
+  198 |         Authorization: `Bearer ${accessToken}`,
+  199 |       },
+  200 |       data: { address: '0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed' },
+  201 |     });
+  202 |     expect(badChecksumRes.status()).toBe(400);
+  203 | 
+  204 |     // 2. Connect a valid checksummed wallet address through the UI
+  205 |     const validChecksumAddr = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed';
+  206 |     await page.goto('/profile');
+  207 | 
+  208 |     // Toggle connect wallet form
+  209 |     await page.locator('#btn-toggle-connect-wallet').click();
+  210 |     await page.locator('#input-wallet-address').fill(validChecksumAddr);
+  211 |     await page.locator('#btn-submit-wallet').click();
   212 | 
-  213 |     // Toggle connect wallet form
-  214 |     await page.locator('#btn-toggle-connect-wallet').click();
-  215 |     await page.locator('#input-wallet-address').fill(validChecksumAddr);
-  216 |     await page.locator('#btn-submit-wallet').click();
+  213 |     // Assert renders on profile
+  214 |     await expect(page.locator('#user-wallet-address')).toContainText(validChecksumAddr, {
+  215 |       timeout: 5000,
+  216 |     });
   217 | 
-  218 |     // Assert renders on profile
-  219 |     await expect(page.locator('#user-wallet-address')).toContainText(validChecksumAddr, {
-  220 |       timeout: 5000,
-  221 |     });
-  222 | 
-  223 |     // 3. Survives a full page reload
-  224 |     await page.reload();
-  225 |     await expect(page.locator('#user-wallet-address')).toContainText(validChecksumAddr, {
-  226 |       timeout: 5000,
+  218 |     // 3. Survives a full page reload
+  219 |     await page.reload();
+  220 |     await expect(page.locator('#user-wallet-address')).toContainText(validChecksumAddr, {
+  221 |       timeout: 5000,
+  222 |     });
+  223 | 
+  224 |     // 4. Assert address persists in database
+  225 |     const dbWallet = await prisma.wallet.findFirst({
+  226 |       where: { userId: user.id },
   227 |     });
-  228 | 
-  229 |     // 4. Assert address persists in database
-  230 |     const dbWallet = await prisma.wallet.findFirst({
-  231 |       where: { userId: user.id },
-  232 |     });
-  233 |     expect(dbWallet?.address).toBe(validChecksumAddr);
-  234 |   });
-  235 | 
-  236 |   // ──────────────────────────────────────────────────────────────────────────
-  237 |   // P0 — Gate 5: AGENT CREATION
-  238 |   // ──────────────────────────────────────────────────────────────────────────
-  239 |   test('P0-5: AGENT CREATION — 201 response, agent in list, userId matches caller', async ({
-  240 |     page,
-  241 |     context,
-  242 |     baseURL,
-  243 |   }) => {
-  244 |     const { user } = await loginUserA(context, baseURL!);
-  245 | 
-  246 |     await page.goto('/agents/new');
-  247 | 
-  248 |     const agentName = `Delta Sentinel E2E ${Date.now()}`;
-  249 | 
-  250 |     // Fill Step 0 (Describe)
-  251 |     await page.locator('input[placeholder*="Momentum"]').fill(agentName);
-  252 |     await page.locator('textarea').fill('Algorithmic edge detection agent for prediction markets.');
-  253 |     await page.locator('button:has-text("Next: Strategy")').click();
-  254 | 
-  255 |     // Step 1 (Strategy) -> click Next
-  256 |     await page.locator('button:has-text("Next: Risk Rules")').click();
-  257 | 
-  258 |     // Step 2 (Risk) -> click Next
-  259 |     await page.locator('button:has-text("Next: Simulation")').click();
-  260 | 
-  261 |     // Step 3 (Simulation) -> click Next
-  262 |     await page.locator('button:has-text("Next: Review")').click();
-  263 | 
-  264 |     // Step 4 (Review) -> click Create Agent
-  265 |     const createPromise = page.waitForResponse(
+  228 |     expect(dbWallet?.address).toBe(validChecksumAddr);
+  229 |   });
+  230 | 
+  231 |   // ──────────────────────────────────────────────────────────────────────────
+  232 |   // P0 — Gate 5: AGENT CREATION
+  233 |   // ──────────────────────────────────────────────────────────────────────────
+  234 |   test('P0-5: AGENT CREATION — 201 response, agent in list, userId matches caller', async ({
+  235 |     page,
+  236 |     context,
+  237 |     baseURL,
+  238 |   }) => {
+  239 |     const { user } = await loginUserA(context, baseURL!);
+  240 | 
+  241 |     await page.goto('/agents/create');
+  242 | 
+  243 |     const agentName = `Delta Sentinel E2E ${Date.now()}`;
+  244 | 
+  245 |     // Fill Step 0 (Describe)
+  246 |     await page.locator('textarea').fill('Trade crypto prediction markets. Only enter when estimated probability differs from the market by at least 15%. Never risk more than $50 per market. Stop trading if I lose 20%...');
+  247 |     await page.locator('button:has-text("Generate Configuration")').click();
+  248 | 
+  249 |     // Step 1 (Strategy) -> fill name and proceed
+  250 |     await page.locator('input[placeholder="e.g. AlphaHunter"]').waitFor({ state: 'visible', timeout: 10000 });
+  251 |     await page.locator('input[placeholder="e.g. AlphaHunter"]').fill(agentName);
+  252 |     await page.locator('button:has-text("Risk Configuration")').click();
+  253 | 
+  254 |     // Step 2 (Risk) -> click Run Simulation
+  255 |     await page.locator('button:has-text("Run Simulation")').click();
+  256 | 
+  257 |     // Step 3 (Simulation) -> click Review & Create
+  258 |     await page.locator('button:has-text("Review & Create")').click();
+  259 | 
+  260 |     // Step 4 (Review) -> click Create Agent
 ```

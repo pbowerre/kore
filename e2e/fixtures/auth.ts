@@ -28,10 +28,8 @@ export async function loginViaApi(
       {
         name: nameVal.trim(),
         value: val.trim(),
-        domain: new URL(baseURL).hostname,
-        path: '/auth',
+        url: `${baseURL}/auth`,
         httpOnly: true,
-        secure: false, // in dev/test localhost
         sameSite: 'Strict',
       },
     ]);

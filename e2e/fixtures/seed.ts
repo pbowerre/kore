@@ -241,7 +241,14 @@ export async function teardownSuite(prisma: PrismaClient, redis: Redis): Promise
       await prisma.trade.deleteMany({ where: { agentId: { in: agentIds } } });
       await prisma.agentStrategy.deleteMany({ where: { agentId: { in: agentIds } } });
       await prisma.agentRiskConfig.deleteMany({ where: { agentId: { in: agentIds } } });
-      await prisma.agent.deleteMany({ where: { id: { in: agentIds } } });
+      await prisma.reasoningEvent.deleteMany({ where: { agentId: { in: agentIds } } });
+      await prisma.tradeProposal.deleteMany({ where: { agentId: { in: agentIds } } });
+      try {
+        await prisma.agent.deleteMany({ where: { id: { in: agentIds } } });
+      } catch {
+        await prisma.reasoningEvent.deleteMany({ where: { agentId: { in: agentIds } } });
+        await prisma.agent.deleteMany({ where: { id: { in: agentIds } } });
+      }
     }
 
     // 2. Positions/trades tied directly to userId
