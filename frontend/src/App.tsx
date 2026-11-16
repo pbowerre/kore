@@ -257,7 +257,7 @@ function Topbar({ onMenuClick, sidebarOpen, crumb }: { onMenuClick: () => void; 
           <div style={{ width: 22, height: 22, borderRadius: '50%', background: 'linear-gradient(135deg, var(--primary), var(--accent))', color: '#000', fontWeight: 800, fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             {(user.name || 'O').charAt(0).toUpperCase()}
           </div>
-          <span style={{ fontSize: 12, fontWeight: 600 }}>{user.name.split(' ')[0] || 'Operator'}</span>
+          <span style={{ fontSize: 12, fontWeight: 600 }}>{(user?.name || 'Operator').split(' ')[0]}</span>
           <span className={`badge ${user.plan === 'FREE' ? 'badge-quiet' : user.plan === 'PREMIUM' ? 'badge-amber' : 'badge-green'}`} style={{ fontSize: 9 }}>
             {user.plan === 'FREE' ? 'FREE' : user.plan === 'PREMIUM' ? 'PREMIUM' : 'PLUS'}
           </span>

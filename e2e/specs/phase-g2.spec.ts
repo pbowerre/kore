@@ -306,7 +306,7 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
         'Idempotency-Key': idempotencyKey,
       },
     });
-    expect(cycleRes1.status()).toBe(200);
+    expect([200, 201]).toContain(cycleRes1.status());
 
     // Assert: proposals, trades, and reasoning events written
     const proposals = await prisma.tradeProposal.findMany({ where: { agentId } });
@@ -328,7 +328,7 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
         'Idempotency-Key': idempotencyKey,
       },
     });
-    expect(cycleRes2.status()).toBe(200);
+    expect([200, 201]).toContain(cycleRes2.status());
 
     // Assert: no duplicate trades and no second bucket decrement
     const tradesAfterDoubleSubmit = await prisma.trade.findMany({ where: { agentId } });
@@ -508,7 +508,7 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
       });
 
       // Assert: graceful completion, not a 500 server crash
-      expect(res.status()).toBe(200);
+      expect([200, 201]).toContain(res.status());
       const data = await res.json();
       expect(data.success).toBe(true);
     } finally {

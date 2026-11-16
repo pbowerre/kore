@@ -6,7 +6,7 @@ export const USER_A_CREDENTIALS = {
   name: 'User Alpha E2E',
   email: 'user-a-phase-g2@kore.test',
   password: 'Password123!@#Test',
-  plan: 'PREMIUM',
+  plan: 'PREMIUM_PLUS',
   walletAddress: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed',
 };
 

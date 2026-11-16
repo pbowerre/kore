@@ -1,7 +1,7 @@
 export default async function globalSetup() {
   const healthUrls = [
-    process.env.E2E_BASE_URL ? `${process.env.E2E_BASE_URL}/healthz` : 'http://localhost:5173/healthz',
-    'http://localhost:3500/healthz'
+    process.env.E2E_BASE_URL ? `${process.env.E2E_BASE_URL}/healthz` : 'http://127.0.0.1:5173/healthz',
+    'http://127.0.0.1:3500/healthz'
   ];
 
   const startTime = Date.now();

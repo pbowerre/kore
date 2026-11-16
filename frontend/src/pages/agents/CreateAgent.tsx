@@ -32,7 +32,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 export function CreateAgent() {
-  const { planConfig, setPlan } = useAuth();
+  const { user, planConfig, setPlan } = useAuth();
   const [step, setStep] = useState(0);
   const [prompt, setPrompt] = useState('');
   const [generating, setGenerating] = useState(false);
@@ -111,11 +111,17 @@ export function CreateAgent() {
   };
 
   const handleCreate = () => {
-    mutation.mutate({
+    const payload: any = {
       ...form,
       slug: form.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') || `agent-${Date.now()}`,
       marketCategories: form.marketCategories.split(',').map(s => s.trim()),
-    });
+    };
+    if (user?.plan !== 'PREMIUM_PLUS') {
+      delete payload.maxDrawdown;
+      delete payload.maxDailyLoss;
+      delete payload.maxOpenPositions;
+    }
+    mutation.mutate(payload);
   };
 
   return (

@@ -208,7 +208,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const token = await silentRefresh();
         if (token) {
-          const me = await fetchMe();
+          const meRes = await fetchMe();
+          const me = meRes?.user || meRes;
           if (isMounted && me) {
             const mode = (me.mode as OperatingMode) || 'TEST';
             const testBal = typeof me.testBalance === 'number' ? me.testBalance : 10000.0;
