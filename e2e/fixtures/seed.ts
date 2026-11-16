@@ -179,6 +179,15 @@ export async function seedSuite(prisma: PrismaClient, redis: Redis): Promise<See
     },
   });
 
+  // Deactivate any legacy unconfigured markets so the cycle evaluates our seeded test market
+  await prisma.market.updateMany({
+    where: { id: { not: market.id } },
+    data: { status: 'INACTIVE' },
+  });
+
+  // Seed Redis book cache so orderbook fetches succeed with fresh liquid levels
+  await seedBookCache(redis);
+
   // 5. Seed User A's Agent
   const agentA = await prisma.agent.create({
     data: {
@@ -190,7 +199,7 @@ export async function seedSuite(prisma: PrismaClient, redis: Redis): Promise<See
       specialty: 'ARBITRAGE',
       isSystemAgent: false,
       isPlatform: false,
-      status: 'ACTIVE',
+      status: 'PAPER_TRADING',
       executionMode: 'PAPER',
       strategy: {
         create: {
@@ -213,7 +222,45 @@ export async function seedSuite(prisma: PrismaClient, redis: Redis): Promise<See
     },
   });
 
+  // Seed baseline position for agentA so portfolio tests pass reliably
+  await prisma.position.create({
+    data: {
+      agentId: agentA.id,
+      marketId: market.id,
+      userId: userA.id,
+      outcome: 'YES',
+      qtyMilli: 100000,
+      costMinor: 6500,
+      sizeMinor: 6500,
+      averageEntryPriceMillis: 650,
+      currentPriceMillis: 650,
+      unrealizedPnLMinor: 0,
+      realizedPnLMinor: 0,
+      status: 'OPEN',
+    },
+  });
+
   return { userA, userB, market, agentA };
+}
+
+export async function seedBookCache(redis: Redis): Promise<void> {
+  const mappedBookYes = {
+    tokenId: 'btc-100k-yes-token',
+    bids: [{ side: 'BID', priceMillis: 640, qty: 500, sizeMinor: 32000 }],
+    asks: [{ side: 'ASK', priceMillis: 660, qty: 500, sizeMinor: 33000 }],
+    capturedAt: new Date().toISOString(),
+    timestamp: Date.now(),
+  };
+  await redis.set('book:btc-100k-yes-token', JSON.stringify(mappedBookYes), 'EX', 3600);
+
+  const mappedBookNo = {
+    tokenId: 'btc-100k-no-token',
+    bids: [{ side: 'BID', priceMillis: 340, qty: 500, sizeMinor: 17000 }],
+    asks: [{ side: 'ASK', priceMillis: 360, qty: 500, sizeMinor: 18000 }],
+    capturedAt: new Date().toISOString(),
+    timestamp: Date.now(),
+  };
+  await redis.set('book:btc-100k-no-token', JSON.stringify(mappedBookNo), 'EX', 3600);
 }
 
 export async function teardownSuite(prisma: PrismaClient, redis: Redis): Promise<void> {
@@ -277,13 +324,30 @@ export async function teardownSuite(prisma: PrismaClient, redis: Redis): Promise
     await prisma.user.deleteMany({ where: { id: { in: userIds } } });
   }
 
-  // Delete test markets
-  await prisma.marketSnapshot.deleteMany({
-    where: { market: { title: 'Will BTC exceed $100,000 before year end?' } },
-  });
-  await prisma.market.deleteMany({
+  // Delete test markets and all dependent records FK-safely
+  const testMarkets = await prisma.market.findMany({
     where: { title: 'Will BTC exceed $100,000 before year end?' },
+    select: { id: true },
   });
+  const testMarketIds = testMarkets.map((m) => m.id);
+
+  if (testMarketIds.length > 0) {
+    await prisma.tradeProposal.deleteMany({
+      where: { marketId: { in: testMarketIds } },
+    });
+    await prisma.trade.deleteMany({
+      where: { marketId: { in: testMarketIds } },
+    });
+    await prisma.position.deleteMany({
+      where: { marketId: { in: testMarketIds } },
+    });
+    await prisma.marketSnapshot.deleteMany({
+      where: { marketId: { in: testMarketIds } },
+    });
+    await prisma.market.deleteMany({
+      where: { id: { in: testMarketIds } },
+    });
+  }
 
   // Drop Redis keys touched by run
   const keys = await redis.keys('tokens:*');

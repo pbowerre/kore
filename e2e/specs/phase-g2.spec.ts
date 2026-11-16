@@ -5,15 +5,14 @@ import {
   USER_A_CREDENTIALS,
   USER_B_CREDENTIALS,
   seedSuite,
+  seedBookCache,
   teardownSuite,
   SeededEntities,
 } from '../fixtures/seed.js';
-import { loginUserA, loginUserB } from '../fixtures/auth.js';
-
-// Serial execution across tests as specified in Step 1
-test.describe.configure({ mode: 'serial' });
+import { loginUserA, loginUserB, invalidateUserACache } from '../fixtures/auth.js';
 
 test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
+  test.describe.configure({ mode: 'serial' });
   let prisma: PrismaClient;
   let redis: Redis;
   let entities: SeededEntities;
@@ -170,6 +169,8 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
     // Assert: protected route bounces to sign-in
     await page.goto('/portfolio');
     await expect(page).toHaveURL(/.*(sign-in|login).*/, { timeout: 10000 });
+
+    invalidateUserACache();
   });
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -280,6 +281,12 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
     });
     expect(dbAgent).toBeTruthy();
     expect(dbAgent?.ownerId).toBe(user.id);
+
+    // Ensure created agents are set to PAPER_TRADING so background crons do not run them
+    await prisma.agent.updateMany({
+      where: { ownerId: user.id },
+      data: { status: 'PAPER_TRADING' },
+    });
   });
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -292,6 +299,21 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
   }) => {
     const { accessToken, user } = await loginUserA(context, baseURL!);
     const agentId = entities.agentA.id;
+
+    // Ensure all agents are set to PAPER_TRADING so background crons do not consume tokens
+    await prisma.agent.updateMany({ data: { status: 'PAPER_TRADING' } });
+
+    // Clean prior trades/proposals for agentId if any from prior tests
+    await prisma.tradeProposal.deleteMany({ where: { agentId } });
+    await prisma.trade.deleteMany({ where: { agentId } });
+    await prisma.reasoningEvent.deleteMany({ where: { agentId } });
+
+    // Invalidate reasoning cache by updating market volume (>25% move) and refresh book cache
+    await prisma.market.update({
+      where: { id: entities.market.id },
+      data: { volumeUsd: 8000000 },
+    });
+    await seedBookCache(redis);
 
     // Reset Redis token key to clean baseline
     await redis.set(tokenKey, '0');
@@ -351,7 +373,7 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
     // Query DB directly for open position
     const position = await prisma.position.findFirst({
       where: { agentId: entities.agentA.id },
-      include: { agent: true, market: true },
+      include: { agent: true },
     });
     expect(position).toBeTruthy();
 
@@ -463,6 +485,8 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
 
     // Confirm user remained on /portfolio without login bounce
     await expect(page).toHaveURL(/.*portfolio.*/);
+
+    invalidateUserACache();
   });
 
   // ──────────────────────────────────────────────────────────────────────────

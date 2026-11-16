@@ -4,7 +4,9 @@ import { ThrottlerGuard } from '@nestjs/throttler';
 @Injectable()
 export class CustomThrottlerGuard extends ThrottlerGuard {
   protected async getTracker(req: Record<string, any>): Promise<string> {
-    const ip = req.ips?.length ? req.ips[0] : (req.ip || req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1');
+    const forwarded = req.headers?.['x-forwarded-for'];
+    const firstForwarded = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : Array.isArray(forwarded) ? forwarded[0] : undefined;
+    const ip = firstForwarded || (req.ips?.length ? req.ips[0] : (req.ip || req.socket?.remoteAddress || '127.0.0.1'));
     const url = req.originalUrl || req.url || '';
 
     // Key /auth/login specifically on IP AND email

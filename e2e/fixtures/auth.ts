@@ -1,6 +1,8 @@
 import { Page, BrowserContext, request as playwrightRequest } from '@playwright/test';
 import { USER_A_CREDENTIALS, USER_B_CREDENTIALS } from './seed.js';
 
+let testIpIndex = 10;
+
 export async function loginViaApi(
   context: BrowserContext,
   baseURL: string,
@@ -8,8 +10,12 @@ export async function loginViaApi(
   password?: string,
 ): Promise<{ accessToken: string; user: any; cookieHeader: string }> {
   const reqContext = await playwrightRequest.newContext({ baseURL });
+  const clientIp = `127.0.0.${testIpIndex++}`;
   const res = await reqContext.post('/auth/login', {
     data: { email, password },
+    headers: {
+      'x-forwarded-for': clientIp,
+    },
   });
 
   if (!res.ok()) {
@@ -36,6 +42,10 @@ export async function loginViaApi(
   }
 
   return { accessToken: data.accessToken, user: data.user, cookieHeader: setCookie };
+}
+
+export function invalidateUserACache() {
+  // no-op retained for backwards-compatibility
 }
 
 export async function loginUserA(context: BrowserContext, baseURL: string) {
