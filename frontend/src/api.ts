@@ -1,16 +1,35 @@
 export const API_URL = import.meta.env.VITE_API_URL || '';
 
-// Memory-only access token storage
+export const TOKEN_STORAGE_KEY = 'kore_access_token';
+
+// In-memory access token cache with LocalStorage and SessionStorage persistence
 let inMemoryAccessToken: string | null = null;
 let onAuthFailureCallback: (() => void) | null = null;
 let refreshPromise: Promise<string | null> | null = null;
 
 export function setAccessToken(token: string | null) {
   inMemoryAccessToken = token;
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {}
 }
 
 export function getAccessToken(): string | null {
-  return inMemoryAccessToken;
+  if (inMemoryAccessToken) return inMemoryAccessToken;
+  try {
+    const stored = localStorage.getItem(TOKEN_STORAGE_KEY) || sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (stored) {
+      inMemoryAccessToken = stored;
+      return stored;
+    }
+  } catch {}
+  return null;
 }
 
 export function registerAuthFailureHandler(callback: () => void) {

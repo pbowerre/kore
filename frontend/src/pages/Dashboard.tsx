@@ -146,8 +146,8 @@ export function Dashboard() {
   return (
     <>
       {/* Clean, Spacious Page Header */}
-      <header className="page-title" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 20, marginBottom: 20, flexWrap: 'wrap' }}>
-        <div>
+      <header className="page-title dashboard-header">
+        <div className="dashboard-header-text">
           <div className="eyebrow mono" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
             <span className="live-dot" /> KOREAI TRADING ENVIRONMENT
           </div>
@@ -160,7 +160,7 @@ export function Dashboard() {
         </div>
 
         {/* Clean, Non-Jammed Toolbar */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div className="dashboard-header-actions">
           {planConfig.canCreateAgents ? (
             <Link to="/agents/create" className="button button-solid" style={{ padding: '8px 16px', fontSize: 13 }}>
               <Cpu size={14} /> New Agent
@@ -190,19 +190,14 @@ export function Dashboard() {
       </header>
 
       {/* Unified, Clean Workspace Status Bar (Replaces 3 redundant banners) */}
-      <div style={{
-        background: user.mode === 'TEST' ? 'rgba(230,170,87,0.06)' : 'rgba(103,209,164,0.06)',
-        border: `1px solid ${user.mode === 'TEST' ? 'rgba(230,170,87,0.25)' : 'rgba(103,209,164,0.25)'}`,
-        borderRadius: 'var(--radius)',
-        padding: '10px 16px',
-        marginBottom: 20,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: 12
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12 }}>
+      <div 
+        className={`dashboard-status-banner ${user.mode === 'LIVE' ? 'live-mode' : ''}`}
+        style={{
+          background: user.mode === 'TEST' ? 'rgba(230,170,87,0.06)' : 'rgba(103,209,164,0.06)',
+          border: `1px solid ${user.mode === 'TEST' ? 'rgba(230,170,87,0.25)' : 'rgba(103,209,164,0.25)'}`,
+        }}
+      >
+        <div className="dashboard-status-banner-left">
           <span className="badge" style={{ 
             background: user.mode === 'TEST' ? 'rgba(230,170,87,0.2)' : 'rgba(103,209,164,0.2)',
             color: user.mode === 'TEST' ? 'var(--accent)' : '#4ade80',
@@ -218,7 +213,7 @@ export function Dashboard() {
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div className="dashboard-status-banner-right">
           {user.mode === 'TEST' ? (
             <>
               <button 
@@ -259,19 +254,14 @@ export function Dashboard() {
 
       {/* Free Plan Advertisement Banner (Only displayed to Free users) */}
       {planConfig.hasAds && (
-        <div style={{ 
-          background: 'linear-gradient(90deg, rgba(230,170,87,0.1), rgba(255,255,255,0.02))', 
-          border: '1px solid rgba(230,170,87,0.25)', 
-          borderRadius: 'var(--radius)', 
-          padding: '10px 16px', 
-          marginBottom: 20, 
-          display: 'flex', 
-          alignItems: 'center', 
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 12
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div 
+          className="dashboard-ad-banner"
+          style={{ 
+            background: 'linear-gradient(90deg, rgba(230,170,87,0.1), rgba(255,255,255,0.02))', 
+            border: '1px solid rgba(230,170,87,0.25)', 
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span className="badge badge-amber" style={{ fontSize: 9 }}>SPONSORED</span>
             <span style={{ fontSize: 12, color: 'var(--foreground)' }}>
               Trade CFTC-Regulated Prediction Events with 0 Spread on Kalshi
@@ -359,12 +349,12 @@ export function Dashboard() {
 
       {/* Membership & Fee Model Breakdown Card */}
       <section className="panel dashboard-plan-panel" style={{ marginBottom: 20, padding: '20px 24px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16, paddingBottom: 14, borderBottom: '1px solid var(--border)' }}>
+        <div className="dashboard-plan-header">
           <div>
             <div className="eyebrow mono">PLATFORM REVENUE & MEMBERSHIP TIERS</div>
             <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>Active Plan: {planConfig.name} ({user.plan === 'FREE' ? 'Free' : `${formatMoney(toMinor(planConfig.price))}/month`})</h2>
           </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div className="dashboard-plan-actions">
             {(['FREE', 'PREMIUM', 'PREMIUM_PLUS'] as PlanType[]).map(p => (
               <button
                 key={p}

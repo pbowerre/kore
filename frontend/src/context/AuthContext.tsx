@@ -186,19 +186,87 @@ export const AuthContext = createContext<AuthContextType>({
 });
 
 const SIMULATION_MODAL_SHOWN_KEY = 'kore_simulation_onboarded_v1';
+export const USER_STORAGE_KEY = 'kore_user';
+export const MODE_STORAGE_KEY = 'kore_mode';
+export const SESSION_STORAGE_KEY = 'kore_session';
+
+function loadStoredUser(): { user: UserProfile; isAuthenticated: boolean } {
+  try {
+    const raw = localStorage.getItem(USER_STORAGE_KEY) || sessionStorage.getItem(USER_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.id) {
+        return {
+          user: { ...DEFAULT_USER, ...parsed },
+          isAuthenticated: true,
+        };
+      }
+    }
+  } catch {}
+  return { user: DEFAULT_USER, isAuthenticated: false };
+}
+
+function persistUserState(user: UserProfile | null) {
+  try {
+    if (user && user.id) {
+      const serializableUser = {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        plan: user.plan,
+        mode: user.mode,
+        testBalance: user.testBalance,
+        liveBalance: user.liveBalance,
+        walletBalance: user.walletBalance,
+        tradesToday: user.tradesToday,
+        creatorEarnings: user.creatorEarnings,
+        monetizedAgentsCount: user.monetizedAgentsCount,
+        walletAddress: user.walletAddress,
+        createdAt: user.createdAt,
+      };
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(serializableUser));
+      localStorage.setItem(MODE_STORAGE_KEY, user.mode);
+      sessionStorage.setItem(USER_STORAGE_KEY, JSON.stringify(serializableUser));
+      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({
+        authenticated: true,
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        plan: user.plan,
+        mode: user.mode,
+        walletBalance: user.walletBalance,
+        updatedAt: new Date().toISOString(),
+      }));
+    } else {
+      localStorage.removeItem(USER_STORAGE_KEY);
+      localStorage.removeItem(MODE_STORAGE_KEY);
+      sessionStorage.removeItem(USER_STORAGE_KEY);
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+  } catch {}
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
-  const [isHydrating, setIsHydrating] = useState<boolean>(true);
-  const [user, setUser] = useState<UserProfile>(DEFAULT_USER);
+  const initial = loadStoredUser();
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(initial.isAuthenticated);
+  const [isHydrating, setIsHydrating] = useState<boolean>(!initial.isAuthenticated);
+  const [user, setUser] = useState<UserProfile>(initial.user);
   const [showSimulationModal, setShowSimulationModal] = useState<boolean>(false);
   const [fundModalOpen, setFundModalOpen] = useState<boolean>(false);
   const [deployModalOpen, setDeployModalOpen] = useState<boolean>(false);
   const [selectedAgentForDeployment, setSelectedAgentForDeployment] = useState<any>(null);
 
+  // Keep storage in sync with user state
+  useEffect(() => {
+    if (user && user.id) {
+      persistUserState(user);
+    }
+  }, [user]);
+
   // Boot hydration from /auth/me
   useEffect(() => {
     registerAuthFailureHandler(() => {
+      persistUserState(null);
       setIsAuthenticated(false);
       setUser(DEFAULT_USER);
     });
@@ -214,7 +282,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const mode = (me.mode as OperatingMode) || 'TEST';
             const testBal = typeof me.testBalance === 'number' ? me.testBalance : 10000.0;
             const liveBal = typeof me.liveBalance === 'number' ? me.liveBalance : 0.0;
-            setUser({
+            const syncedUser: UserProfile = {
               id: me.id,
               name: me.name,
               email: me.email,
@@ -228,12 +296,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               monetizedAgentsCount: me.monetizedAgentsCount ?? 0,
               createdAt: me.createdAt,
               walletAddress: me.walletAddress,
-            });
+            };
+            setUser(syncedUser);
+            persistUserState(syncedUser);
             setIsAuthenticated(true);
           }
         }
       } catch {
         if (isMounted) {
+          persistUserState(null);
           setIsAuthenticated(false);
           setUser(DEFAULT_USER);
         }
@@ -437,6 +508,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
     } catch {}
     setAccessToken(null);
+    persistUserState(null);
     setIsAuthenticated(false);
     setUser(DEFAULT_USER);
   };

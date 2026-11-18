@@ -193,7 +193,10 @@ body {
 }
 .crumb-slash { opacity: 0.35; }
 .crumb span:last-child { color: var(--foreground); overflow: hidden; text-overflow: ellipsis; }
-.topbar-right { display: flex; align-items: center; gap: 10px; margin-left: auto; flex-shrink: 0; min-width: 0; }
+.topbar-right { display: flex; align-items: center; gap: 10px; margin-left: auto; flex-shrink: 1; min-width: 0; justify-content: flex-end; }
+.topbar-profile-link { flex-shrink: 0 !important; }
+.topbar-mode-btn { flex-shrink: 0; }
+.topbar-fund-btn { flex-shrink: 0; }
 .topbar-mode-short { display: none; }
 
 /* ── Page content ───────────────────────────────────────────────────── */
@@ -665,6 +668,14 @@ body {
   .metric-grid { grid-template-columns: repeat(2, 1fr); }
   .field-grid { grid-template-columns: 1fr; }
 }
+
+@media (max-width: 920px) {
+  .topbar-mode-full { display: none !important; }
+  .topbar-mode-short { display: inline !important; }
+  .topbar-profile-plan { display: none !important; }
+  .topbar { padding: 0 16px; gap: 8px; }
+}
+
 @media (max-width: 760px) {
   .mobile-menu-btn { display: flex !important; flex-shrink: 0; }
   .sidebar { transform: translateX(-100%); transition: transform 0.2s ease; width: 255px; }
@@ -675,34 +686,69 @@ body {
   .metric-grid { grid-template-columns: 1fr 1fr; }
   .topbar { padding: 0 12px; gap: 8px; }
   .topbar-right { gap: 6px; }
-  .topbar-profile-plan { display: none !important; }
+  .crumb-prefix { display: none !important; }
+  .topbar-profile-name { display: none !important; }
+  .topbar-profile-link { padding: 4px !important; border-radius: 50% !important; gap: 0 !important; }
+  .topbar-mode-btn { padding: 4px 8px !important; font-size: 9.5px !important; gap: 5px !important; }
+  .topbar-fund-btn { padding: 4px 9px !important; font-size: 10.5px !important; height: 26px !important; }
   .app-footer { padding: 8px 14px; gap: 4px 10px; }
   .footer-detail { margin-left: 0 !important; width: 100%; }
   .dashboard-plan-panel { padding: 16px !important; }
   .panel-heading { padding: 14px 16px; }
   .panel-body { padding: 16px; }
 }
+
 @media (max-width: 640px) {
-  .crumb-prefix { display: none !important; }
-  .topbar-mode-full { display: none !important; }
-  .topbar-mode-short { display: inline !important; }
-  .topbar-mode-btn { padding: 4px 8px !important; font-size: 9.5px !important; gap: 5px !important; }
-  .topbar-fund-btn { padding: 4px 9px !important; font-size: 10.5px !important; height: 26px !important; }
+  .dashboard-header-actions {
+    width: 100%;
+    gap: 8px;
+  }
+  .dashboard-header-actions > * {
+    flex: 1 1 auto;
+    text-align: center;
+    justify-content: center;
+  }
+  .dashboard-status-banner-right {
+    width: 100%;
+    gap: 8px;
+  }
+  .dashboard-status-banner-right > button {
+    flex: 1 1 auto;
+  }
+  .dashboard-ad-banner > a {
+    width: 100%;
+    text-align: center;
+    justify-content: center;
+  }
+  .dashboard-plan-actions {
+    width: 100%;
+  }
+  .dashboard-plan-actions > button {
+    flex: 1 1 auto;
+  }
 }
+
 @media (max-width: 520px) {
-  .topbar-profile-name { display: none !important; }
-  .topbar-profile-link { padding: 3px !important; border-radius: 50% !important; gap: 0 !important; }
+  .metric-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .metric-panel { padding: 10px 12px; min-height: 90px; }
+  .metric-value { font-size: 18px; }
 }
+
 @media (max-width: 480px) {
-  .metric-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
-  .metric-panel { padding: 12px 13px; min-height: 96px; }
-  .metric-value { font-size: 19px; }
+  .crumb { max-width: 90px; }
+  .topbar-fund-btn span { display: none !important; }
+  .topbar-fund-btn { padding: 4px 7px !important; }
+  .topbar { padding: 0 10px; gap: 6px; }
+  .topbar-right { gap: 5px; }
+  .metric-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .metric-panel { padding: 10px 12px; min-height: 90px; }
   .page-title h1 { font-size: 21px; }
   .event-row { padding: 12px 14px; gap: 10px; }
 }
-@media (max-width: 360px) {
+
+@media (max-width: 380px) {
   .metric-grid { grid-template-columns: 1fr; }
-  .crumb { display: none; }
+  .crumb { display: none !important; }
 }
 .mobile-menu-btn { display: none; }
 .mobile-menu-close { display: none; }

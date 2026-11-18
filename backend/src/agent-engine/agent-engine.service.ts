@@ -911,7 +911,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       // On terminal failure (409 CYCLE_AGENT_BUSY, 409 CYCLE_CONFLICT_RETRY_EXHAUSTED, or tx abort),
       // transition proposal to FAILED, refund spent tokens, and release the lock in finally.
       let trade: Trade;
-      let cycleLockInfo: { token: string; ticketId: string; heartbeat?: NodeJS.Timeout } | null = null;
+      let cycleLockInfo: { token: string; ticket: number; heartbeat?: NodeJS.Timeout } | null = null;
       try {
         cycleLockInfo = await this.acquireAgentCycleLock(agentId);
         const applied = await this.applyFill({
@@ -1884,10 +1884,10 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
     if serving >= myTicket then
       if redis.call("GET", lockKey) == false then
         redis.call("SET", lockKey, lockToken, "EX", ttl)
-        return 1
+        return {1, serving}
       end
     end
-    return 0
+    return {0, serving}
   `;
 
   private static readonly RELEASE_TICKET_LUA = `
@@ -1991,8 +1991,9 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
     }
 
     while (true) {
+      let currentServing = 1;
       try {
-        const acquired = (await client.eval(
+        const evalRes = (await client.eval(
           AgentEngineService.TRY_ACQUIRE_TICKET_LUA,
           2,
           servingKey,
@@ -2000,7 +2001,10 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
           myTicket,
           lockToken,
           lockTtlSec,
-        )) as number;
+        )) as [number, number];
+
+        const acquired = Number(evalRes[0]);
+        currentServing = Number(evalRes[1] || 1);
 
         if (acquired === 1) {
           const heartbeat = setInterval(async () => {
@@ -2043,8 +2047,12 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
         );
       }
 
-      // Sub-millisecond FIFO handoff: yield to event loop so the next ticket acquires on the very next tick
-      await new Promise((r) => setImmediate(r));
+      // Adaptive jittered sleep based on distance in ticket line (averaging ~20-50ms)
+      const distance = Math.max(0, myTicket - currentServing);
+      const sleepMs = distance === 0
+        ? Math.min(remainingMs, 5 + Math.floor(Math.random() * 5))
+        : Math.min(remainingMs, Math.min(50, 10 + distance * 3));
+      await new Promise((r) => setTimeout(r, sleepMs));
     }
   }
 
