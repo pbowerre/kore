@@ -42,9 +42,9 @@ export class AgentEngineController {
   async simulate(
     @Param('id', ParseObjectIdPipe) id: string,
     @Req() req: any,
-    @Res({ passthrough: true }) res: any,
     @Body(new ZodValidationPipe(SimulateAgentSchema)) body?: SimulateAgentDto,
     @Query('userId') queryUserId?: string,
+    @Res({ passthrough: true }) res?: any,
   ) {
     // Invariant 9: Caller identity comes from req.user.sub.
     // Reject with 400 if client attempts to pass a mismatched userId
@@ -55,40 +55,86 @@ export class AgentEngineController {
       throw new BadRequestException('userId in query parameters does not match authenticated user.');
     }
 
-    const idempotencyKey =
+    const userId: string = req.user.sub;
+    const rawKey =
       (req.headers?.['idempotency-key'] as string) || (body as any)?.idempotencyKey;
-    if (idempotencyKey && this.redisService) {
-      const client = this.redisService.getClient();
-      const lockKey = `idempotency:cycle:${idempotencyKey}`;
-      const acquired = await client.set(lockKey, '1', 'EX', 120, 'NX');
+    // Item 1 & 2: Scope lock key by authenticated userId (after JwtAuthGuard + OwnershipGuard).
+    // Explicit key -> idempotency:cycle:${userId}:${key}
+    // Synthesized fallback -> idempotency:cycle:${userId}:${agentId}:${Math.floor(Date.now() / 15000)}
+    const scopedKey = rawKey
+      ? `${userId}:${rawKey}`
+      : `${userId}:${id}:${Math.floor(Date.now() / 15000)}`;
+    const lockKey = `idempotency:cycle:${scopedKey}`;
+    const lockTtlSeconds = rawKey ? 120 : 20;
+    let client: any = null;
+
+    if (this.redisService) {
+      client = this.redisService.getClient();
+      // Lock acquisition with NX (strictly after OwnershipGuard + principal validation)
+      const acquired = await client.set(lockKey, 'PENDING', 'EX', lockTtlSeconds, 'NX');
       if (!acquired) {
-        return { success: true, message: 'Agent simulation cycle already processed (idempotent).' };
+        // Return 409 (Conflict) on duplicate, returning the stored first result
+        const stored = await client.get(lockKey);
+        let duplicateResult: any = {
+          success: true,
+          agentId: id,
+          userId,
+          message: 'Agent simulation cycle already processed (idempotent).',
+        };
+        if (stored && stored !== 'PENDING') {
+          try {
+            duplicateResult = JSON.parse(stored);
+          } catch {
+            duplicateResult = { success: true, agentId: id, userId, message: stored };
+          }
+        }
+        throw new HttpException(duplicateResult, HttpStatus.CONFLICT);
       }
     }
 
-    // Rate limiting check (P1 Item 9)
-    if (this.agentEngineService.costControlService && this.redisService) {
-      const primaryModel = process.env.LLM_PRIMARY || 'groq/qwen/qwen3.8-27b';
-      const client = this.redisService.getClient();
-      const tokenKey = `tokens:${primaryModel}`;
-      const spent = await client.get(tokenKey);
-      if (spent && Number(spent) >= 8000) {
-        const ttl = await client.ttl(tokenKey);
-        const retryAfter = ttl > 0 ? ttl : 60;
-        res.setHeader('Retry-After', String(retryAfter));
-        throw new HttpException(
-          {
-            statusCode: 429,
-            message: `RATE_LIMIT_EXCEEDED: Token bucket exhausted for model [${primaryModel}]. 8,000/min ceiling reached.`,
-            retryAfter,
-          },
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
+    try {
+      // Rate limiting check (P1 Item 9)
+      if (this.agentEngineService.costControlService && client) {
+        const primaryModel = process.env.LLM_PRIMARY || 'groq/qwen/qwen3.8-27b';
+        const tokenKey = `tokens:${primaryModel}`;
+        const spent = await client.get(tokenKey);
+        if (spent && Number(spent) >= 8000) {
+          const ttl = await client.ttl(tokenKey);
+          const retryAfter = ttl > 0 ? ttl : 60;
+          if (res && typeof res.setHeader === 'function') {
+            res.setHeader('Retry-After', String(retryAfter));
+          }
+          throw new HttpException(
+            {
+              statusCode: 429,
+              message: `RATE_LIMIT_EXCEEDED: Token bucket exhausted for model [${primaryModel}]. 8,000/min ceiling reached.`,
+              retryAfter,
+            },
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
       }
-    }
 
-    await this.agentEngineService.runAgentCycle(id, req.user.sub);
-    return { success: true, message: 'Agent simulation cycle completed successfully.' };
+      await this.agentEngineService.runAgentCycle(id, userId);
+      const outcome = {
+        success: true,
+        agentId: id,
+        userId,
+        message: 'Agent simulation cycle completed successfully.',
+      };
+
+      // Store the outcome in Redis for idempotency replays
+      if (client) {
+        await client.set(lockKey, JSON.stringify(outcome), 'EX', lockTtlSeconds);
+      }
+      return outcome;
+    } catch (err) {
+      // Item 3: Release the lock on failure so an immediate retry succeeds
+      if (client) {
+        await client.del(lockKey).catch(() => {});
+      }
+      throw err;
+    }
   }
 
   @UseGuards(JwtAuthGuard, OwnershipGuard)

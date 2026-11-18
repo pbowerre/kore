@@ -1,0 +1,7 @@
+# DEV ONLY: Direct host port publishing for local backend debugging
+# NOTE: Direct access to port 3500 bypasses the Nginx XFF overwrite and is strictly for dev/debugging.
+# Production and E2E traffic must enter through frontend port 5173 to enforce trusted client IP headers.
+services:
+  backend:
+    ports:
+      - '3500:3500'

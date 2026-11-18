@@ -22,6 +22,11 @@ yarn-debug.log*
 .system_generated/
 scratch/
 
+# Test reports & artifacts
+test-results/
+playwright-report/
+blob-report/
+
 # OS files
 .DS_Store
 Thumbs.db

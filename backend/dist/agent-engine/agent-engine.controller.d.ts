@@ -5,8 +5,10 @@ export declare class AgentEngineController {
     private readonly agentEngineService;
     private readonly redisService?;
     constructor(agentEngineService: AgentEngineService, redisService?: RedisService | undefined);
-    simulate(id: string, req: any, res: any, body?: SimulateAgentDto, queryUserId?: string): Promise<{
+    simulate(id: string, req: any, body?: SimulateAgentDto, queryUserId?: string, res?: any): Promise<{
         success: boolean;
+        agentId: string;
+        userId: string;
         message: string;
     }>;
     deploy(id: string, req: any, body: DeployAgentDto): Promise<{
@@ -28,7 +30,7 @@ export declare class AgentEngineController {
         } | {
             agentId: string;
             marketId: string;
-            action: "BUY_YES" | "BUY_NO";
+            action: "BUY_YES" | "BUY_NO" | "SELL_YES" | "SELL_NO";
             edge: number;
             confidence: number;
             suggestedSizeMinor: number;
@@ -68,35 +70,34 @@ export declare class AgentEngineController {
         avgWinRate: number;
         detectedArbitrageSpreads24h: number;
     }>;
-    getPositions(req: any, queryUserId?: string): Promise<({
+    getPositions(req: any, queryUserId?: string): Promise<{
+        realizedPnL: number;
+        unrealizedPnL: number;
         agent: {
             name: string;
             slug: string;
             role: string;
             specialty: string;
         };
-    } & {
         id: string;
+        marketId: string;
+        sizeMinor: number;
         status: string;
         createdAt: Date;
         updatedAt: Date;
-        marketId: string;
         agentId: string;
         userId: string | null;
         outcome: string;
         qtyMilli: number;
         costMinor: number;
         size: number;
-        sizeMinor: number;
         averageEntryPrice: number;
         averageEntryPriceMillis: number;
         currentPrice: number;
         currentPriceMillis: number;
-        unrealizedPnL: number;
         unrealizedPnLMinor: number;
-        realizedPnL: number;
         realizedPnLMinor: number;
-    })[]>;
+    }[]>;
     getTrades(req: any, queryUserId?: string): Promise<({
         agent: {
             name: string;
@@ -106,18 +107,20 @@ export declare class AgentEngineController {
         };
     } & {
         id: string;
-        status: string;
-        executionMode: import(".prisma/client").$Enums.ExecutionMode;
-        createdAt: Date;
         marketId: string;
+        priceMillis: number;
+        sizeMinor: number;
+        status: string;
+        createdAt: Date;
+        executionMode: import(".prisma/client").$Enums.ExecutionMode;
         agentId: string;
         userId: string | null;
         size: number;
-        sizeMinor: number;
+        positionId: string | null;
+        fillId: string | null;
         action: string;
         filledNotionalMinor: number;
         price: number;
-        priceMillis: number;
         pnl: number | null;
         pnlMinor: number | null;
         filledQtyMilli: number | null;

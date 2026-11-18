@@ -19,23 +19,48 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: koremarkets-backend
-    ports:
-      - '3500:3500'
     env_file:
       - ./backend/.env
+    # NOTE: Dev and E2E currently share the koremarkets_e2e database in local compose.
     environment:
       - PORT=3500
+      - DATABASE_URL=mongodb://mongo:27017/koremarkets_e2e?replicaSet=rs0&directConnection=true
       - REDIS_URL=redis://redis:6379
       - CORS_ORIGIN=http://localhost:5173,http://127.0.0.1:5173,http://localhost,http://127.0.0.1
     depends_on:
       redis:
+        condition: service_healthy
+      mongo:
         condition: service_healthy
     healthcheck:
       test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3500/healthz']
       interval: 5s
       timeout: 3s
       retries: 10
-      start_period: 15s
+      start_period: 20s
+    restart: unless-stopped
+
+  mongo:
+    image: mongo:7
+    container_name: koremarkets-mongo
+    command: ['--replSet', 'rs0', '--bind_ip_all']
+    ports:
+      - '27017:27017'
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'mongosh',
+          '--quiet',
+          '--eval',
+          'try { if (db.hello().isWritablePrimary) quit(0); } catch (e) {} try { rs.initiate({_id: "rs0", members: [{_id: 0, host: "mongo:27017"}]}); } catch (e) {} quit(db.hello().isWritablePrimary ? 0 : 1)',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
     restart: unless-stopped
 
   frontend:
@@ -57,3 +82,4 @@ services:
 
 volumes:
   redis_data:
+  mongo_data:

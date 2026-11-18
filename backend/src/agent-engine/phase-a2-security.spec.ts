@@ -504,4 +504,106 @@ describe('Phase A.2 — Security Fixes & Guard Invariants', () => {
       }
     });
   });
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // 8. Phase G2 Hardening — Cycle Idempotency Lock Release on Mid-Cycle Failure
+  // ─────────────────────────────────────────────────────────────────────────────
+  describe('Phase G2 Hardening: Cycle Idempotency Safety', () => {
+    it('releases idempotency lock on forced mid-cycle failure so immediate retry succeeds, and returns 409 with stored result on duplicate', async () => {
+      const store = new Map<string, string>();
+      const fakeRedisClient = {
+        set: jest.fn(async (key: string, val: string, ...args: any[]) => {
+          if (args.includes('NX') && store.has(key)) return null;
+          store.set(key, val);
+          return 'OK';
+        }),
+        get: jest.fn(async (key: string) => store.get(key) ?? null),
+        del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
+      };
+      const fakeRedisService = { getClient: () => fakeRedisClient } as any;
+      const controller = new AgentEngineController(agentEngineService, fakeRedisService);
+
+      const spy = jest
+        .spyOn(agentEngineService, 'runAgentCycle')
+        .mockRejectedValueOnce(new Error('FORCED_MID_CYCLE_FAILURE'))
+        .mockResolvedValueOnce(undefined as any);
+
+      const agentId = '507f1f77bcf86cd799439011';
+      const userId = '507f1f77bcf86cd799439022';
+      const key = 'forced-failure-retry-key';
+      const req = { user: { sub: userId }, headers: { 'idempotency-key': key } };
+
+      // 1. First attempt throws mid-cycle -> lock MUST be deleted
+      await expect(controller.simulate(agentId, req)).rejects.toThrow('FORCED_MID_CYCLE_FAILURE');
+      expect(fakeRedisClient.del).toHaveBeenCalledWith(`idempotency:cycle:${userId}:${key}`);
+      expect(store.has(`idempotency:cycle:${userId}:${key}`)).toBe(false);
+
+      // 2. Immediate retry with the exact same Idempotency-Key succeeds
+      const retryRes = await controller.simulate(agentId, req);
+      expect(retryRes).toEqual({
+        success: true,
+        agentId,
+        userId,
+        message: 'Agent simulation cycle completed successfully.',
+      });
+      expect(spy).toHaveBeenCalledTimes(2);
+
+      // 3. Duplicate submission returns HTTP 409 with the stored first result without re-running cycle
+      let caughtConflict: any = null;
+      try {
+        await controller.simulate(agentId, req);
+      } catch (err) {
+        caughtConflict = err;
+      }
+      expect(caughtConflict).toBeInstanceOf(HttpException);
+      expect(caughtConflict.getStatus()).toBe(409);
+      expect(caughtConflict.getResponse()).toEqual(retryRes);
+      expect(spy).toHaveBeenCalledTimes(2);
+
+      spy.mockRestore();
+    });
+
+    it('scopes idempotency lock by userId so two users sharing a literal key both succeed with distinct outcomes and no 409', async () => {
+      const store = new Map<string, string>();
+      const fakeRedisClient = {
+        set: jest.fn(async (key: string, val: string, ...args: any[]) => {
+          if (args.includes('NX') && store.has(key)) return null;
+          store.set(key, val);
+          return 'OK';
+        }),
+        get: jest.fn(async (key: string) => store.get(key) ?? null),
+        del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
+      };
+      const controller = new AgentEngineController(agentEngineService, {
+        getClient: () => fakeRedisClient,
+      } as any);
+      const spy = jest.spyOn(agentEngineService, 'runAgentCycle').mockResolvedValue(undefined as any);
+
+      const sharedKey = 'same-literal-key-across-users';
+      const userA = '507f1f77bcf86cd799439031';
+      const userB = '507f1f77bcf86cd799439032';
+      const agentA = '507f1f77bcf86cd799439041';
+      const agentB = '507f1f77bcf86cd799439042';
+
+      const resA = await controller.simulate(agentA, {
+        user: { sub: userA },
+        headers: { 'idempotency-key': sharedKey },
+      });
+      const resB = await controller.simulate(agentB, {
+        user: { sub: userB },
+        headers: { 'idempotency-key': sharedKey },
+      });
+
+      expect(resA.userId).toBe(userA);
+      expect(resA.agentId).toBe(agentA);
+      expect(resB.userId).toBe(userB);
+      expect(resB.agentId).toBe(agentB);
+      expect(resA).not.toEqual(resB);
+      expect(store.has(`idempotency:cycle:${userA}:${sharedKey}`)).toBe(true);
+      expect(store.has(`idempotency:cycle:${userB}:${sharedKey}`)).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(2);
+
+      spy.mockRestore();
+    });
+  });
 });

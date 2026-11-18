@@ -4,15 +4,15 @@ export declare const CreateAgentSchema: z.ZodObject<{
     slug: z.ZodOptional<z.ZodString>;
     description: z.ZodOptional<z.ZodString>;
     role: z.ZodOptional<z.ZodEnum<{
-        TRADING: "TRADING";
         ARBITRAGE: "ARBITRAGE";
+        TRADING: "TRADING";
         ANALYSIS: "ANALYSIS";
         SENTINEL: "SENTINEL";
     }>>;
     specialty: z.ZodOptional<z.ZodEnum<{
         ARBITRAGE: "ARBITRAGE";
-        MOMENTUM: "MOMENTUM";
         PREDICTION: "PREDICTION";
+        MOMENTUM: "MOMENTUM";
         VALUE: "VALUE";
         RISK: "RISK";
     }>>;

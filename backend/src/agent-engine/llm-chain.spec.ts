@@ -144,6 +144,7 @@ describe('AgentEngineService Chain Order (Phase 3.0d)', () => {
   });
 
   it('skips open breakers in the chain', async () => {
+    process.env.GROQ_API_KEY = 'test-groq-key';
     process.env.LLM_PRIMARY = 'qwen/qwen3.8-27b';
     process.env.LLM_SECONDARY = 'gemini-3.5-flash';
     process.env.LLM_TERTIARY = 'openai/gpt-oss-20b';

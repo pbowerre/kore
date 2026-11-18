@@ -14,10 +14,10 @@ import { getTierLimits, getUtcDateKey } from '../config/tiers';
 import { AgentsService } from '../agents/agents.service';
 import { MarketsService } from '../markets/markets.service';
 import { QuantService } from '../trading/quant.service';
-import { LedgerService } from '../ledger/ledger.service';
+import { LedgerService, TRANSACTION_OPTIONS } from '../ledger/ledger.service';
 import { FillSimulator, BookSnapshotInput, FillResult, OrderSide } from '../trading/fill-simulator';
 import { BookFeedService } from '../trading/book-feed.service';
-import { Position, TradeProposal } from '@prisma/client';
+import { ExecutionMode, Position, Trade, TradeProposal } from '@prisma/client';
 import { toMinor, fromMinor, toMillis, fromMillis } from '../common/money';
 import { CircuitBreaker } from '../common/circuit-breaker';
 
@@ -401,7 +401,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     options?: {
       proposalOverride?: {
         marketId?: string;
-        action?: 'BUY_YES' | 'BUY_NO';
+        action?: 'BUY_YES' | 'BUY_NO' | 'SELL_YES' | 'SELL_NO';
         estimatedProbability?: number;
         confidence?: number;
         suggestedSizeMinor?: number;
@@ -410,6 +410,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       };
       snapshotInput?: BookSnapshotInput;
       now?: Date | number;
+      feeBps?: number;
+      fillId?: string;
     },
   ) {
     const agent = await this.agentsService.findOne(agentId);
@@ -777,8 +779,9 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
 
-      // 5. Invariant 2 Rejection Code: INSUFFICIENT_BALANCE
-      if (userId) {
+      // 5. Invariant 2 Rejection Code: INSUFFICIENT_BALANCE (only applies to BUY legs)
+      const orderSide: OrderSide = action === 'BUY_YES' || action === 'BUY_NO' ? 'BUY' : 'SELL';
+      if (userId && orderSide === 'BUY') {
         const userCashAccount = await this.ledgerService!.getOrCreateUserCashAccount(userId);
         const userBal = await this.ledgerService!.balanceOf(userCashAccount.id);
         if (userBal < allocatedSizeMinor) {
@@ -805,11 +808,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
       // 6. Invariant 2 Rejection Codes: STALE_BOOK, CROSSED_BOOK via FillSimulator
       let fillResult: FillResult;
-      const orderSide: OrderSide = action === 'BUY_YES' || action === 'BUY_NO' ? 'BUY' : 'SELL';
       try {
         fillResult = FillSimulator.simulate(snapshot, orderSide, allocatedSizeMinor, {
           now: options?.now,
-          feeBps: 10,
+          feeBps: options?.feeBps ?? 0,
         });
       } catch (err: any) {
         const errMsg = err?.message || '';
@@ -849,110 +851,22 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         data: { status: 'APPROVED' },
       });
 
-      // 7. Post Ledger: User cash -> Agent cash for filledNotionalMinor; Fee leg Agent cash -> FEE
-      if (userId) {
-        await this.ledgerService!.postExecutionFill({
-          userId,
-          agentId: agent.id,
-          proposalId: proposal.id,
-          filledNotionalMinor: fillResult.filledNotionalMinor,
-          feeMinor: fillResult.feeMinor,
-        });
-      }
-
-      // 8. Write Trade with filledQtyMilli, fillVwapMillis, feeMinor, slippageMinor, partial
-      const trade = await this.prisma.trade.create({
-        data: {
-          agentId,
-          marketId: market.id,
-          userId: userId || undefined,
-          action,
-          sizeMinor: allocatedSizeMinor,
-          filledNotionalMinor: fillResult.filledNotionalMinor,
-          priceMillis: fillResult.fillVwapMillis,
-          pnlMinor: 0,
-          filledQtyMilli: fillResult.filledQtyMilli,
-          fillVwapMillis: fillResult.fillVwapMillis,
-          feeMinor: fillResult.feeMinor,
-          slippageMinor: fillResult.slippageMinor,
-          partial: fillResult.partial,
-          status: 'EXECUTED',
-          executionMode: agent.executionMode,
-        },
+      // 7–11. Atomically apply fill (Trade + Position + Ledger postings + Stats) in a single Mongo transaction
+      const { trade } = await this.applyFill({
+        fillId: options?.fillId ?? proposal.id,
+        agentId,
+        marketId: market.id,
+        userId,
+        action,
+        sizeMinor: allocatedSizeMinor,
+        filledNotionalMinor: fillResult.filledNotionalMinor,
+        filledQtyMilli: fillResult.filledQtyMilli,
+        priceMillis: fillResult.fillVwapMillis,
+        feeMinor: fillResult.feeMinor,
+        slippageMinor: fillResult.slippageMinor,
+        partial: fillResult.partial,
+        executionMode: agent.executionMode,
       });
-
-      // Maintain User.tradesToday on executed trade
-      if (userId) {
-        await this.prisma.user.update({
-          where: { id: userId },
-          data: { tradesToday: { increment: 1 } },
-        });
-      }
-
-      // 9. Upsert Position with qtyMilli and costMinor adjusted by the fill
-      const existingPos = await this.prisma.position.findFirst({
-        where: { agentId, marketId: market.id, status: 'OPEN', ...(userId ? { userId } : { userId: null }) },
-      });
-
-      if (existingPos) {
-        const newQtyMilli = existingPos.qtyMilli + fillResult.filledQtyMilli;
-        const newCostMinor = existingPos.costMinor + fillResult.filledNotionalMinor;
-        const newAvgCost =
-          newQtyMilli > 0
-            ? Math.round((newCostMinor * 10000) / newQtyMilli)
-            : fillResult.fillVwapMillis;
-
-        await this.withRetry(() =>
-          this.prisma.position.update({
-            where: { id: existingPos.id },
-            data: {
-              qtyMilli: newQtyMilli,
-              costMinor: newCostMinor,
-              sizeMinor: newCostMinor,
-              averageEntryPriceMillis: newAvgCost,
-              currentPriceMillis: fillResult.fillVwapMillis,
-              unrealizedPnLMinor: 0,
-            },
-          }),
-        );
-      } else {
-        const avgCost =
-          fillResult.filledQtyMilli > 0
-            ? Math.round((fillResult.filledNotionalMinor * 10000) / fillResult.filledQtyMilli)
-            : fillResult.fillVwapMillis;
-
-        await this.withRetry(() =>
-          this.prisma.position.create({
-            data: {
-              agentId,
-              marketId: market.id,
-              userId: userId || undefined,
-              outcome: action === 'BUY_YES' ? 'YES' : 'NO',
-              qtyMilli: fillResult.filledQtyMilli,
-              costMinor: fillResult.filledNotionalMinor,
-              sizeMinor: fillResult.filledNotionalMinor,
-              averageEntryPriceMillis: avgCost,
-              currentPriceMillis: fillResult.fillVwapMillis,
-              unrealizedPnLMinor: 0,
-              realizedPnLMinor: 0,
-              status: 'OPEN',
-            },
-          }),
-        );
-      }
-
-      // 10. No remainder chasing. If partial, post the filled portion and close the proposal with partial: true
-      // (Proposal was marked APPROVED above, filledNotionalMinor was posted to ledger and recorded to position)
-
-      // 11. Update Agent stats
-      await this.withRetry(() =>
-        this.prisma.agent.update({
-          where: { id: agent.id },
-          data: {
-            totalTrades: { increment: 1 },
-          },
-        }),
-      );
 
       await this.prisma.reasoningEvent.create({
         data: {
@@ -973,6 +887,375 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     }
 
     return { success: true, cycleSuccess: true };
+  }
+
+  /**
+   * Atomically applies a BUY or SELL fill inside a single MongoDB replica-set transaction:
+   * - Idempotent by fillId: re-applying an existing fillId returns the original trade/position with zero extra writes.
+   * - Writes Position update, Trade record, balanced double-entry Ledger postings (linked to trade.id),
+   *   and user/agent stat counters in one transaction so any mid-write throw rolls back completely.
+   */
+  async applyFill(params: {
+    fillId: string;
+    agentId: string;
+    marketId: string;
+    userId?: string;
+    positionId?: string;
+    action: 'BUY_YES' | 'BUY_NO' | 'SELL_YES' | 'SELL_NO';
+    sizeMinor: number;
+    filledNotionalMinor: number;
+    filledQtyMilli: number;
+    priceMillis: number;
+    feeMinor?: number;
+    slippageMinor?: number;
+    partial?: boolean;
+    executionMode?: ExecutionMode;
+  }): Promise<{
+    idempotentReplay: boolean;
+    trade: Trade;
+    position: Position;
+    realizedPnLMinor: number;
+    costBasisMinor: number;
+    proceedsMinor: number;
+    feeMinor: number;
+  }> {
+    const feeMinor = params.feeMinor ?? 0;
+    const isBuy = params.action === 'BUY_YES' || params.action === 'BUY_NO';
+    const outcome = params.action === 'BUY_YES' || params.action === 'SELL_YES' ? 'YES' : 'NO';
+    const executionMode = params.executionMode ?? ExecutionMode.PAPER;
+
+    // Ensure platform accounts exist before entering the multi-document transaction
+    if (params.userId && this.ledgerService) {
+      await this.ledgerService.ensurePlatformAccounts('USD');
+      await this.ledgerService.getOrCreateUserCashAccount(params.userId, 'USD');
+      await this.ledgerService.getOrCreateAgentCashAccount(params.agentId, 'USD');
+    }
+
+    const maxRetries =
+      process.env.APPLY_FILL_MAX_RETRIES !== undefined
+        ? Number(process.env.APPLY_FILL_MAX_RETRIES)
+        : 3;
+
+    return await this.withRetry(() =>
+      this.prisma.$transaction(async (tx) => {
+        // 1. Fill idempotency check inside the transaction
+        const existingTrade = await tx.trade.findFirst({
+          where: { fillId: params.fillId },
+        });
+        if (existingTrade) {
+          const existingPos = existingTrade.positionId
+            ? await tx.position.findUnique({ where: { id: existingTrade.positionId } })
+            : await tx.position.findFirst({
+                where: {
+                  agentId: params.agentId,
+                  marketId: params.marketId,
+                  outcome,
+                  ...(params.userId ? { userId: params.userId } : { userId: null }),
+                },
+                orderBy: { updatedAt: 'desc' },
+              });
+          return {
+            idempotentReplay: true,
+            trade: existingTrade,
+            position: existingPos!,
+            realizedPnLMinor: existingTrade.pnlMinor ?? 0,
+            costBasisMinor: isBuy ? existingTrade.filledNotionalMinor : 0,
+            proceedsMinor: isBuy ? 0 : existingTrade.filledNotionalMinor,
+            feeMinor: existingTrade.feeMinor ?? 0,
+          };
+        }
+
+        if (isBuy) {
+          // 2a. Upsert OPEN position for BUY fill
+          const existingPos = params.positionId
+            ? await tx.position.findUnique({ where: { id: params.positionId } })
+            : await tx.position.findFirst({
+                where: {
+                  agentId: params.agentId,
+                  marketId: params.marketId,
+                  outcome,
+                  status: 'OPEN',
+                  ...(params.userId ? { userId: params.userId } : { userId: null }),
+                },
+              });
+
+          // Optional flag-gated delay after position read and before position write (for concurrency diagnostics)
+          const conflictDelayMs = Number(process.env.APPLY_FILL_CONFLICT_DELAY_MS || 0);
+          if (conflictDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, conflictDelayMs));
+          }
+
+          let position: Position;
+          if (existingPos) {
+            const newQtyMilli = existingPos.qtyMilli + params.filledQtyMilli;
+            const newCostMinor = existingPos.costMinor + params.filledNotionalMinor;
+            const newAvgCost =
+              newQtyMilli > 0
+                ? Math.round((newCostMinor * 10000) / newQtyMilli)
+                : params.priceMillis;
+            const markNotional = Math.round((newQtyMilli * params.priceMillis) / 10000);
+            const newUnrealized = markNotional - newCostMinor;
+
+            position = await tx.position.update({
+              where: { id: existingPos.id },
+              data: {
+                qtyMilli: newQtyMilli,
+                costMinor: newCostMinor,
+                sizeMinor: newCostMinor,
+                size: fromMinor(newCostMinor),
+                averageEntryPriceMillis: newAvgCost,
+                averageEntryPrice: fromMillis(newAvgCost),
+                currentPriceMillis: params.priceMillis,
+                currentPrice: fromMillis(params.priceMillis),
+                unrealizedPnLMinor: newUnrealized,
+                unrealizedPnL: fromMinor(newUnrealized),
+              },
+            });
+          } else {
+            const avgCost =
+              params.filledQtyMilli > 0
+                ? Math.round((params.filledNotionalMinor * 10000) / params.filledQtyMilli)
+                : params.priceMillis;
+
+            position = await tx.position.create({
+              data: {
+                agentId: params.agentId,
+                marketId: params.marketId,
+                userId: params.userId || undefined,
+                outcome,
+                qtyMilli: params.filledQtyMilli,
+                costMinor: params.filledNotionalMinor,
+                sizeMinor: params.filledNotionalMinor,
+                size: fromMinor(params.filledNotionalMinor),
+                averageEntryPriceMillis: avgCost,
+                averageEntryPrice: fromMillis(avgCost),
+                currentPriceMillis: params.priceMillis,
+                currentPrice: fromMillis(params.priceMillis),
+                unrealizedPnLMinor: 0,
+                unrealizedPnL: 0,
+                realizedPnLMinor: 0,
+                realizedPnL: 0,
+                status: 'OPEN',
+              },
+            });
+          }
+
+          // 3a. Create Trade linked to position and fillId
+          const trade = await tx.trade.create({
+            data: {
+              agentId: params.agentId,
+              marketId: params.marketId,
+              userId: params.userId || undefined,
+              positionId: position.id,
+              fillId: params.fillId,
+              action: params.action,
+              size: fromMinor(params.sizeMinor),
+              sizeMinor: params.sizeMinor,
+              filledNotionalMinor: params.filledNotionalMinor,
+              price: fromMillis(params.priceMillis),
+              priceMillis: params.priceMillis,
+              pnl: 0,
+              pnlMinor: 0,
+              filledQtyMilli: params.filledQtyMilli,
+              fillVwapMillis: params.priceMillis,
+              feeMinor,
+              slippageMinor: params.slippageMinor ?? 0,
+              partial: params.partial ?? false,
+              status: 'EXECUTED',
+              executionMode,
+            },
+          });
+
+          // 4a. Post double-entry ledger fill inside the SAME Mongo transaction
+          if (params.userId && this.ledgerService) {
+            await this.ledgerService.postExecutionFill({
+              userId: params.userId,
+              agentId: params.agentId,
+              proposalId: params.fillId,
+              tradeId: trade.id,
+              idempotencyKey: `fill:${params.fillId}`,
+              filledNotionalMinor: params.filledNotionalMinor,
+              feeMinor,
+              tx,
+            });
+          }
+
+          // 5a. Update User & Agent counters inside the SAME transaction
+          if (params.userId) {
+            await tx.user.update({
+              where: { id: params.userId },
+              data: { tradesToday: { increment: 1 } },
+            });
+          }
+          await tx.agent.update({
+            where: { id: params.agentId },
+            data: { totalTrades: { increment: 1 } },
+          });
+
+          return {
+            idempotentReplay: false,
+            trade,
+            position,
+            realizedPnLMinor: 0,
+            costBasisMinor: params.filledNotionalMinor,
+            proceedsMinor: 0,
+            feeMinor,
+          };
+        }
+
+        // 2b. SELL fill (partial reduction or full net-to-zero close)
+        const existingPos = params.positionId
+          ? await tx.position.findUnique({ where: { id: params.positionId } })
+          : await tx.position.findFirst({
+              where: {
+                agentId: params.agentId,
+                marketId: params.marketId,
+                outcome,
+                status: 'OPEN',
+                ...(params.userId ? { userId: params.userId } : { userId: null }),
+              },
+            });
+
+        if (!existingPos || existingPos.status !== 'OPEN') {
+          throw new BadRequestException(
+            `No OPEN ${outcome} position found for agent ${params.agentId} on market ${params.marketId}.`,
+          );
+        }
+
+        if (params.filledQtyMilli <= 0 || params.filledQtyMilli > existingPos.qtyMilli) {
+          throw new BadRequestException(
+            `OVERSELL_REJECTED: Cannot sell ${params.filledQtyMilli} milli-shares against open position quantity ${existingPos.qtyMilli}.`,
+          );
+        }
+
+        const isFullClose = params.filledQtyMilli === existingPos.qtyMilli;
+        const costBasisReleasedMinor = isFullClose
+          ? existingPos.costMinor
+          : Math.round((existingPos.costMinor * params.filledQtyMilli) / existingPos.qtyMilli);
+        const proceedsMinor = params.filledNotionalMinor;
+        const netProceedsMinor = proceedsMinor - feeMinor;
+        const realizedPnLMinor = netProceedsMinor - costBasisReleasedMinor;
+
+        const remainingQtyMilli = existingPos.qtyMilli - params.filledQtyMilli;
+        const remainingCostMinor = existingPos.costMinor - costBasisReleasedMinor;
+        const newRealizedPnLMinor = existingPos.realizedPnLMinor + realizedPnLMinor;
+
+        // Optional flag-gated delay after position read and before position write (for concurrency diagnostics)
+        const sellConflictDelayMs = Number(process.env.APPLY_FILL_CONFLICT_DELAY_MS || 0);
+        if (sellConflictDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, sellConflictDelayMs));
+        }
+
+        let position: Position;
+        if (remainingQtyMilli === 0) {
+          position = await tx.position.update({
+            where: { id: existingPos.id },
+            data: {
+              status: 'CLOSED',
+              qtyMilli: 0,
+              costMinor: 0,
+              sizeMinor: 0,
+              size: 0,
+              realizedPnLMinor: newRealizedPnLMinor,
+              realizedPnL: fromMinor(newRealizedPnLMinor),
+              unrealizedPnLMinor: 0,
+              unrealizedPnL: 0,
+              currentPriceMillis: params.priceMillis,
+              currentPrice: fromMillis(params.priceMillis),
+            },
+          });
+        } else {
+          const newAvgCost = Math.round((remainingCostMinor * 10000) / remainingQtyMilli);
+          const markNotional = Math.round((remainingQtyMilli * params.priceMillis) / 10000);
+          const newUnrealized = markNotional - remainingCostMinor;
+          position = await tx.position.update({
+            where: { id: existingPos.id },
+            data: {
+              status: 'OPEN',
+              qtyMilli: remainingQtyMilli,
+              costMinor: remainingCostMinor,
+              sizeMinor: remainingCostMinor,
+              size: fromMinor(remainingCostMinor),
+              averageEntryPriceMillis: newAvgCost,
+              averageEntryPrice: fromMillis(newAvgCost),
+              realizedPnLMinor: newRealizedPnLMinor,
+              realizedPnL: fromMinor(newRealizedPnLMinor),
+              unrealizedPnLMinor: newUnrealized,
+              unrealizedPnL: fromMinor(newUnrealized),
+              currentPriceMillis: params.priceMillis,
+              currentPrice: fromMillis(params.priceMillis),
+            },
+          });
+        }
+
+        // 3b. Write SELL Trade linked to position and fillId
+        const trade = await tx.trade.create({
+          data: {
+            agentId: params.agentId,
+            marketId: params.marketId,
+            userId: params.userId || undefined,
+            positionId: existingPos.id,
+            fillId: params.fillId,
+            action: params.action,
+            size: fromMinor(params.sizeMinor),
+            sizeMinor: params.sizeMinor,
+            filledNotionalMinor: proceedsMinor,
+            price: fromMillis(params.priceMillis),
+            priceMillis: params.priceMillis,
+            pnl: fromMinor(realizedPnLMinor),
+            pnlMinor: realizedPnLMinor,
+            filledQtyMilli: params.filledQtyMilli,
+            fillVwapMillis: params.priceMillis,
+            feeMinor,
+            slippageMinor: params.slippageMinor ?? 0,
+            partial: params.partial ?? !isFullClose,
+            status: 'EXECUTED',
+            executionMode,
+          },
+        });
+
+        // 4b. Post double-entry close/realized-PnL settlement inside the SAME Mongo transaction
+        if (params.userId && this.ledgerService) {
+          await this.ledgerService.postPositionClose({
+            userId: params.userId,
+            agentId: params.agentId,
+            positionId: existingPos.id,
+            tradeId: trade.id,
+            idempotencyKey: `close:${params.fillId}`,
+            proceedsMinor,
+            feeMinor,
+            costBasisMinor: costBasisReleasedMinor,
+            tx,
+          });
+        }
+
+        // 5b. Update User & Agent stats inside the SAME transaction
+        if (params.userId) {
+          await tx.user.update({
+            where: { id: params.userId },
+            data: { tradesToday: { increment: 1 } },
+          });
+        }
+        await tx.agent.update({
+          where: { id: params.agentId },
+          data: {
+            totalProfitMinor: { increment: realizedPnLMinor },
+            totalTrades: { increment: 1 },
+          },
+        });
+
+        return {
+          idempotentReplay: false,
+          trade,
+          position,
+          realizedPnLMinor,
+          costBasisMinor: costBasisReleasedMinor,
+          proceedsMinor,
+          feeMinor,
+        };
+      }, TRANSACTION_OPTIONS),
+      maxRetries,
+    );
   }
 
   /**
@@ -1045,82 +1328,34 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
     const proceedsMinor = fillResult.filledNotionalMinor;
     const feeMinor = fillResult.feeMinor;
-    const costBasisMinor = position.costMinor;
-    const netProceedsMinor = proceedsMinor - feeMinor;
-    const realizedPnLMinor = netProceedsMinor - costBasisMinor;
-
-    // Post cash back to user, book difference against PnL account
-    if (position.userId) {
-      await this.ledgerService!.postPositionClose({
-        userId: position.userId,
-        agentId: position.agentId,
-        positionId: position.id,
-        proceedsMinor,
-        feeMinor,
-        costBasisMinor,
-      });
-    }
-
-    // Write Trade
     const closeAction = position.outcome === 'YES' ? 'SELL_YES' : 'SELL_NO';
-    await this.prisma.trade.create({
-      data: {
-        agentId: position.agentId,
-        marketId: position.marketId,
-        userId: position.userId || undefined,
-        action: closeAction,
-        sizeMinor: requestedNotionalMinor,
-        filledNotionalMinor: proceedsMinor,
-        priceMillis: fillResult.fillVwapMillis,
-        pnlMinor: realizedPnLMinor,
-        filledQtyMilli: fillResult.filledQtyMilli,
-        fillVwapMillis: fillResult.fillVwapMillis,
-        feeMinor,
-        slippageMinor: fillResult.slippageMinor,
-        partial: fillResult.partial,
-        status: 'EXECUTED',
-        executionMode: position.agent.executionMode,
-      },
-    });
+    const closeFillId = `close:${position.id}:${proceedsMinor}:${feeMinor}`;
 
-    if (position.userId) {
-      await this.prisma.user.update({
-        where: { id: position.userId },
-        data: { tradesToday: { increment: 1 } },
-      });
-    }
-
-    // Update Position to CLOSED
-    const closedPosition = await this.prisma.position.update({
-      where: { id: position.id },
-      data: {
-        status: 'CLOSED',
-        qtyMilli: 0,
-        costMinor: 0,
-        sizeMinor: 0,
-        realizedPnLMinor: { increment: realizedPnLMinor },
-        unrealizedPnLMinor: 0,
-        currentPriceMillis: fillResult.fillVwapMillis,
-      },
-    });
-
-    // Update Agent total profit
-    await this.prisma.agent.update({
-      where: { id: position.agentId },
-      data: {
-        totalProfitMinor: { increment: realizedPnLMinor },
-        totalTrades: { increment: 1 },
-      },
+    const applied = await this.applyFill({
+      fillId: closeFillId,
+      agentId: position.agentId,
+      marketId: position.marketId,
+      userId: position.userId || undefined,
+      positionId: position.id,
+      action: closeAction,
+      sizeMinor: requestedNotionalMinor,
+      filledNotionalMinor: proceedsMinor,
+      filledQtyMilli: position.qtyMilli,
+      priceMillis: fillResult.fillVwapMillis,
+      feeMinor,
+      slippageMinor: fillResult.slippageMinor,
+      partial: fillResult.partial,
+      executionMode: position.agent.executionMode,
     });
 
     return {
       success: true,
-      closedPosition,
+      closedPosition: applied.position,
       fillResult,
-      proceedsMinor,
-      feeMinor,
-      costBasisMinor,
-      realizedPnLMinor,
+      proceedsMinor: applied.proceedsMinor,
+      feeMinor: applied.feeMinor,
+      costBasisMinor: applied.costBasisMinor,
+      realizedPnLMinor: applied.realizedPnLMinor,
     };
   }
 
@@ -1144,7 +1379,9 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       where: { id: positionId },
       data: {
         unrealizedPnLMinor,
+        unrealizedPnL: fromMinor(unrealizedPnLMinor),
         currentPriceMillis: currentBestBidMillis,
+        currentPrice: fromMillis(currentBestBidMillis),
       },
     });
 
@@ -1159,7 +1396,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     if (!userId) {
       return [];
     }
-    return this.prisma.position.findMany({
+    const positions = await this.prisma.position.findMany({
       where: { status: 'OPEN', userId },
       orderBy: { updatedAt: 'desc' },
       take: 20,
@@ -1167,6 +1404,12 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         agent: { select: { name: true, slug: true, role: true, specialty: true } },
       },
     });
+    // Derive float mirrors from authoritative minor-unit integers at read time
+    return positions.map((p) => ({
+      ...p,
+      realizedPnL: fromMinor(p.realizedPnLMinor),
+      unrealizedPnL: fromMinor(p.unrealizedPnLMinor),
+    }));
   }
 
   async getTrades(userId?: string) {
@@ -1293,6 +1536,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     prompt: string,
     timeoutMs = 6000,
   ): Promise<string | null> {
+    if (process.env.G3_STUB_LLM === 'true') {
+      return 'Stubbed deterministic proposal rationale.';
+    }
+
     const isGoogle = model.toLowerCase().includes('gemini');
     const provider = isGoogle ? 'google' : 'groq';
 

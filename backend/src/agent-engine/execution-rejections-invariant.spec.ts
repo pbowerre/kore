@@ -64,13 +64,16 @@ describe('Execution Service — Invariants & Rejections', () => {
 
     it('asserts the invariant while a position is open (non-zero agent-cash leg)', async () => {
       const fillProposalId = `open-inv-${Date.now()}`;
-      await ledgerService.postExecutionFill({
-        userId: user.id,
-        agentId: agent.id,
-        proposalId: fillProposalId,
-        filledNotionalMinor: 10000,
-        feeMinor: 0,
-      });
+      await prisma.$transaction((tx: any) =>
+        ledgerService.postExecutionFill({
+          userId: user.id,
+          agentId: agent.id,
+          proposalId: fillProposalId,
+          filledNotionalMinor: 10000,
+          feeMinor: 0,
+          tx,
+        }),
+      );
 
       const openPos = await prisma.position.create({
         data: {

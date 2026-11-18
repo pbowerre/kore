@@ -406,6 +406,23 @@ describe('Phase 2 — Authentication and Authorization Specification', () => {
         body: { email: 'other@kore.markets' },
       });
       expect(tracker2).toBe('192.168.1.10:other@kore.markets');
+
+      // Uses x-real-client-ip header over req.ip
+      const trackerXReal = await (guard as any).getTracker({
+        headers: { 'x-real-client-ip': '203.0.113.195' },
+        ip: '10.0.0.1',
+        originalUrl: '/auth/login',
+        body: { email: 'other@kore.markets' },
+      });
+      expect(trackerXReal).toBe('203.0.113.195:other@kore.markets');
+
+      // Tracks /auth/refresh strictly by IP, dropping token suffix
+      const trackerRefresh = await (guard as any).getTracker({
+        ip: '198.51.100.5',
+        originalUrl: '/auth/refresh',
+        body: { refreshToken: 'arbitrary-token-suffix-12345678' },
+      });
+      expect(trackerRefresh).toBe('198.51.100.5');
     });
 
     it('blocks the 6th login attempt in a minute with 429', async () => {

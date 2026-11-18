@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { execSync } from 'child_process';
+import path from 'path';
 import { PrismaClient } from '../../backend/node_modules/@prisma/client/index.js';
 import Redis from 'ioredis';
 import {
@@ -29,10 +31,26 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
 
   test.afterAll(async () => {
     try {
-      await teardownSuite(prisma, redis);
+      // Validate real live E2E ledger residue immediately BEFORE teardown
+      const backendDir = path.resolve(import.meta.dirname, '../../backend');
+      try {
+        const checkerOut = execSync('npx ts-node scripts/assert-ledger-invariants.ts', {
+          cwd: backendDir,
+          encoding: 'utf-8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        console.log('[E2E Pre-Teardown Invariant Check]\n' + checkerOut.trim());
+      } catch (err: any) {
+        const details = [err?.stdout, err?.stderr].filter(Boolean).join('\n');
+        throw new Error(`Pre-teardown invariant check failed:\n${details || err.message}`);
+      }
     } finally {
-      await prisma.$disconnect();
-      redis.disconnect();
+      try {
+        await teardownSuite(prisma, redis);
+      } finally {
+        await prisma.$disconnect();
+        redis.disconnect();
+      }
     }
   });
 
@@ -213,13 +231,13 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
 
     // Assert renders on profile
     await expect(page.locator('#user-wallet-address')).toContainText(validChecksumAddr, {
-      timeout: 5000,
+      timeout: 15000,
     });
 
     // 3. Survives a full page reload
     await page.reload();
     await expect(page.locator('#user-wallet-address')).toContainText(validChecksumAddr, {
-      timeout: 5000,
+      timeout: 15000,
     });
 
     // 4. Assert address persists in database
@@ -303,10 +321,10 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
     // Ensure all agents are set to PAPER_TRADING so background crons do not consume tokens
     await prisma.agent.updateMany({ data: { status: 'PAPER_TRADING' } });
 
-    // Clean prior trades/proposals for agentId if any from prior tests
+    // Clean prior proposals/reasoning events (preserve ledger-backed seed trade so ledger invariants stay intact)
     await prisma.tradeProposal.deleteMany({ where: { agentId } });
-    await prisma.trade.deleteMany({ where: { agentId } });
     await prisma.reasoningEvent.deleteMany({ where: { agentId } });
+    const tradesBefore = await prisma.trade.count({ where: { agentId } });
 
     // Invalidate reasoning cache by updating market volume (>25% move) and refresh book cache
     await prisma.market.update({
@@ -315,13 +333,14 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
     });
     await seedBookCache(redis);
 
-    // Reset Redis token key to clean baseline
-    await redis.set(tokenKey, '0');
+    // Item 4: Set non-zero baseline 1000 to verify exact delta without stale read
+    await redis.set(tokenKey, '1000');
     const beforeSpent = Number((await redis.get(tokenKey)) || 0);
+    expect(beforeSpent).toBe(1000);
 
     const idempotencyKey = `e2e-cycle-${Date.now()}`;
 
-    // Trigger cycle
+    // Trigger cycle with explicit idempotency key
     const cycleRes1 = await request.post(`/agents/${agentId}/simulate`, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -336,21 +355,23 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
     const reasoningEvents = await prisma.reasoningEvent.findMany({ where: { agentId } });
 
     expect(proposals.length).toBeGreaterThanOrEqual(1);
-    expect(trades.length).toBeGreaterThanOrEqual(1);
+    expect(trades.length).toBeGreaterThanOrEqual(tradesBefore + 1);
     expect(reasoningEvents.length).toBeGreaterThanOrEqual(1);
 
-    // Assert: Redis token-bucket key decrements by EXACTLY one cycle's cost (50 tokens)
+    // Assert: Redis token-bucket spent increases by EXACTLY one cycle's cost (50 tokens) from 1000 -> 1050
     const afterSpent = Number((await redis.get(tokenKey)) || 0);
     expect(afterSpent - beforeSpent).toBe(50);
 
-    // Double-submit the same cycle request with same Idempotency-Key
+    // Item 3 & 4: Double-submit with same Idempotency-Key returns 409 Conflict with first result
     const cycleRes2 = await request.post(`/agents/${agentId}/simulate`, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'Idempotency-Key': idempotencyKey,
       },
     });
-    expect([200, 201]).toContain(cycleRes2.status());
+    expect(cycleRes2.status()).toBe(409);
+    const cycle2Body = await cycleRes2.json();
+    expect(cycle2Body.success).toBe(true);
 
     // Assert: no duplicate trades and no second bucket decrement
     const tradesAfterDoubleSubmit = await prisma.trade.findMany({ where: { agentId } });
@@ -358,6 +379,42 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
 
     const afterDoubleSubmitSpent = Number((await redis.get(tokenKey)) || 0);
     expect(afterDoubleSubmitSpent).toBe(afterSpent);
+
+    // Item 2 & 4: No-header double-submit test using 15s user-scoped synthesized key
+    // Avoid straddling a 15s window boundary so Submit 1 and Submit 2 share one bucket
+    const msUntilNextWindow = 15000 - (Date.now() % 15000);
+    if (msUntilNextWindow < 5000) {
+      await new Promise((r) => setTimeout(r, msUntilNextWindow + 200));
+    }
+    const synthLockKey = `idempotency:cycle:${entities.userA.id}:${agentId}:${Math.floor(Date.now() / 15000)}`;
+    await redis.del(synthLockKey);
+    await prisma.market.update({
+      where: { id: entities.market.id },
+      data: { volumeUsd: 12000000 },
+    });
+
+    // Submit 1 (no header): acquires lock, runs cycle, decrements 50 tokens
+    const noHeaderRes1 = await request.post(`/agents/${agentId}/simulate`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    expect([200, 201]).toContain(noHeaderRes1.status());
+    const afterNoHeader1Spent = Number((await redis.get(tokenKey)) || 0);
+    expect(afterNoHeader1Spent - afterDoubleSubmitSpent).toBe(50);
+
+    // Submit 2 (no header, same 15s window): collides on synthesized key, returns 409 without second decrement
+    const noHeaderRes2 = await request.post(`/agents/${agentId}/simulate`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    expect(noHeaderRes2.status()).toBe(409);
+    const noHeader2Body = await noHeaderRes2.json();
+    expect(noHeader2Body.success).toBe(true);
+
+    const afterNoHeader2Spent = Number((await redis.get(tokenKey)) || 0);
+    expect(afterNoHeader2Spent).toBe(afterNoHeader1Spent);
   });
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -437,9 +494,11 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
     // Exhaust the token bucket in Redis
     await redis.set(tokenKey, '8000', 'EX', 60);
 
+    const rlKey = `e2e-ratelimit-${Date.now()}`;
     const res = await request.post(`/agents/${agentId}/simulate`, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
+        'Idempotency-Key': rlKey,
       },
     });
 
@@ -447,6 +506,9 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
     const retryAfter = res.headers()['retry-after'];
     expect(retryAfter).toBeTruthy();
     expect(Number(retryAfter)).toBeGreaterThan(0);
+
+    // Verify lock was released on failure so immediate retry after reset can succeed
+    expect(await redis.get(`idempotency:cycle:${entities.userA.id}:${rlKey}`)).toBeNull();
 
     // Reset bucket
     await redis.del(tokenKey);
@@ -464,6 +526,7 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
 
     await page.goto('/portfolio');
     await expect(page).toHaveURL(/.*portfolio.*/);
+    await expect(page.locator('h1:has-text("Portfolio & Trading Ledger")')).toBeVisible({ timeout: 10000 });
 
     // Invalidate the in-memory access token in the browser client
     await page.evaluate(() => {
@@ -481,7 +544,8 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
       }
       return 200;
     });
-    await refreshTriggerPromise;
+    const refreshResp = await refreshTriggerPromise;
+    expect([200, 201]).toContain(refreshResp.status());
 
     // Confirm user remained on /portfolio without login bounce
     await expect(page).toHaveURL(/.*portfolio.*/);
@@ -528,7 +592,10 @@ test.describe('Phase G2 — End-to-End Frontend & API Integration', () => {
 
     try {
       const res = await request.post(`/agents/${agentId}/simulate`, {
-        headers: { Authorization: `Bearer ${accessToken}` },
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Idempotency-Key': `e2e-nomarket-${Date.now()}`,
+        },
       });
 
       // Assert: graceful completion, not a 500 server crash

@@ -189,27 +189,30 @@ async function main() {
   const qtyMilli = 100000;        // 100 contracts
 
   const proposalId = `${LIFECYCLE_MARKER}:p1:${Date.now()}`;
-  await ledgerService.postExecutionFill({
-    userId: user.id,
-    agentId: agent.id,
-    proposalId,
-    filledNotionalMinor: positionCostMinor,
-    feeMinor: 0,
-  });
-
-  const position = await prisma.position.create({
-    data: {
-      agentId: agent.id,
-      marketId: market.id,
+  const position = await prisma.$transaction(async (tx) => {
+    await ledgerService.postExecutionFill({
       userId: user.id,
-      outcome: 'YES',
-      qtyMilli,
-      costMinor: positionCostMinor,
-      sizeMinor: positionCostMinor,
-      averageEntryPriceMillis: 650,
-      currentPriceMillis: 650,
-      status: 'OPEN',
-    },
+      agentId: agent.id,
+      proposalId,
+      filledNotionalMinor: positionCostMinor,
+      feeMinor: 0,
+      tx,
+    });
+
+    return tx.position.create({
+      data: {
+        agentId: agent.id,
+        marketId: market.id,
+        userId: user.id,
+        outcome: 'YES',
+        qtyMilli,
+        costMinor: positionCostMinor,
+        sizeMinor: positionCostMinor,
+        averageEntryPriceMillis: 650,
+        currentPriceMillis: 650,
+        status: 'OPEN',
+      },
+    });
   });
   console.log(`[Phase 1] Position created: ${position.id} (costMinor: ${position.costMinor}, qtyMilli: ${position.qtyMilli})`);
 
@@ -276,27 +279,30 @@ async function main() {
   // ─────────────────────────────────────────────────────────────────────────────
   console.log('\n>>> PHASE 3: Seeding Open Position with marker to leave database green with position open...');
   const propId2 = `${LIFECYCLE_MARKER}:p3:${Date.now()}`;
-  await ledgerService.postExecutionFill({
-    userId: user.id,
-    agentId: agent.id,
-    proposalId: propId2,
-    filledNotionalMinor: positionCostMinor,
-    feeMinor: 0,
-  });
-
-  const finalOpenPos = await prisma.position.create({
-    data: {
-      agentId: agent.id,
-      marketId: market.id,
+  const finalOpenPos = await prisma.$transaction(async (tx) => {
+    await ledgerService.postExecutionFill({
       userId: user.id,
-      outcome: 'YES',
-      qtyMilli,
-      costMinor: positionCostMinor,
-      sizeMinor: positionCostMinor,
-      averageEntryPriceMillis: 650,
-      currentPriceMillis: 650,
-      status: 'OPEN',
-    },
+      agentId: agent.id,
+      proposalId: propId2,
+      filledNotionalMinor: positionCostMinor,
+      feeMinor: 0,
+      tx,
+    });
+
+    return tx.position.create({
+      data: {
+        agentId: agent.id,
+        marketId: market.id,
+        userId: user.id,
+        outcome: 'YES',
+        qtyMilli,
+        costMinor: positionCostMinor,
+        sizeMinor: positionCostMinor,
+        averageEntryPriceMillis: 650,
+        currentPriceMillis: 650,
+        status: 'OPEN',
+      },
+    });
   });
   console.log(`[Phase 3] Position seeded and open: ${finalOpenPos.id} (costMinor: ${finalOpenPos.costMinor})`);
 

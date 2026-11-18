@@ -86,15 +86,19 @@ export class LedgerService implements OnModuleInit {
     await this.ensurePlatformAccounts(DEFAULT_CURRENCY);
   }
 
-  async ensurePlatformAccounts(currency: string = DEFAULT_CURRENCY): Promise<{
+  async ensurePlatformAccounts(
+    currency: string = DEFAULT_CURRENCY,
+    tx?: Prisma.TransactionClient,
+  ): Promise<{
     treasury: LedgerAccount;
     fee: LedgerAccount;
     pnl: LedgerAccount;
   }> {
+    const client = tx || this.prisma;
     const cached = LedgerService.platformAccountsCache.get(currency);
     if (cached) {
       // Re-resolve if the account record returns zero rows in the current database
-      const exists = await this.prisma.ledgerAccount.findUnique({
+      const exists = await client.ledgerAccount.findUnique({
         where: { id: cached.treasury.id },
         select: { id: true },
       });
@@ -103,7 +107,7 @@ export class LedgerService implements OnModuleInit {
       }
       LedgerService.platformAccountsCache.delete(currency);
     }
-    const treasury = await this.prisma.ledgerAccount.upsert({
+    const treasury = await client.ledgerAccount.upsert({
       where: {
         ownerType_ownerId_currency: {
           ownerType: LedgerOwnerType.PLATFORM,
@@ -120,7 +124,7 @@ export class LedgerService implements OnModuleInit {
       },
     });
 
-    const fee = await this.prisma.ledgerAccount.upsert({
+    const fee = await client.ledgerAccount.upsert({
       where: {
         ownerType_ownerId_currency: {
           ownerType: LedgerOwnerType.FEE,
@@ -137,7 +141,7 @@ export class LedgerService implements OnModuleInit {
       },
     });
 
-    const pnl = await this.prisma.ledgerAccount.upsert({
+    const pnl = await client.ledgerAccount.upsert({
       where: {
         ownerType_ownerId_currency: {
           ownerType: LedgerOwnerType.PLATFORM,
@@ -155,7 +159,7 @@ export class LedgerService implements OnModuleInit {
     });
 
     const result = { treasury, fee, pnl };
-    LedgerService.platformAccountsCache.set(currency, result);
+    if (!tx) LedgerService.platformAccountsCache.set(currency, result);
     return result;
   }
 
@@ -520,95 +524,97 @@ export class LedgerService implements OnModuleInit {
     filledNotionalMinor: number;
     feeMinor: number;
     currency?: string;
+    tradeId?: string;
+    idempotencyKey?: string;
+    tx: Prisma.TransactionClient;
   }): Promise<LedgerTransaction & { entries: LedgerEntry[] }> {
     const currency = params.currency || DEFAULT_CURRENCY;
-    const idempotencyKey = `fill:${params.proposalId}`;
+    const idempotencyKey = params.idempotencyKey || `fill:${params.proposalId}`;
+    const tx = params.tx;
 
-    return await this.prisma.$transaction(async (tx) => {
-      // 1. Idempotency check
-      const existing = await tx.ledgerTransaction.findUnique({
-        where: { idempotencyKey },
-        include: { entries: true },
-      });
-      if (existing) {
-        return existing;
-      }
+    // 1. Idempotency check
+    const existing = await tx.ledgerTransaction.findUnique({
+      where: { idempotencyKey },
+      include: { entries: true },
+    });
+    if (existing) {
+      return existing;
+    }
 
-      // 2. Fetch accounts
-      const userCash = await this.getOrCreateUserCashAccount(params.userId, currency, tx);
-      const agentCash = await this.getOrCreateAgentCashAccount(params.agentId, currency, tx);
-      const { fee } = await this.ensurePlatformAccounts(currency);
+    // 2. Fetch accounts within caller's transaction
+    const { fee } = await this.ensurePlatformAccounts(currency, tx);
+    const userCash = await this.getOrCreateUserCashAccount(params.userId, currency, tx);
+    const agentCash = await this.getOrCreateAgentCashAccount(params.agentId, currency, tx);
 
-      // 3. Balance verification inside transaction
-      const userBal = await this.balanceOf(userCash.id, tx);
-      if (userBal < params.filledNotionalMinor) {
-        throw new BadRequestException(
-          `Insufficient ledger balance: available ${userBal} cents, required ${params.filledNotionalMinor} cents.`,
-        );
-      }
+    // 3. Balance verification inside transaction
+    const userBal = await this.balanceOf(userCash.id, tx);
+    if (userBal < params.filledNotionalMinor) {
+      throw new BadRequestException(
+        `Insufficient ledger balance: available ${userBal} cents, required ${params.filledNotionalMinor} cents.`,
+      );
+    }
 
-      // 4. Construct balanced entries
-      const entries: Array<{
-        accountId: string;
-        direction: LedgerEntryDirection;
-        amountMinor: number;
-      }> = [
-        {
-          accountId: userCash.id,
-          direction: LedgerEntryDirection.DEBIT,
-          amountMinor: params.filledNotionalMinor,
-        },
+    // 4. Construct balanced entries
+    const entries: Array<{
+      accountId: string;
+      direction: LedgerEntryDirection;
+      amountMinor: number;
+    }> = [
+      {
+        accountId: userCash.id,
+        direction: LedgerEntryDirection.DEBIT,
+        amountMinor: params.filledNotionalMinor,
+      },
+      {
+        accountId: agentCash.id,
+        direction: LedgerEntryDirection.CREDIT,
+        amountMinor: params.filledNotionalMinor,
+      },
+    ];
+
+    if (params.feeMinor > 0) {
+      entries.push(
         {
           accountId: agentCash.id,
+          direction: LedgerEntryDirection.DEBIT,
+          amountMinor: params.feeMinor,
+        },
+        {
+          accountId: fee.id,
           direction: LedgerEntryDirection.CREDIT,
-          amountMinor: params.filledNotionalMinor,
+          amountMinor: params.feeMinor,
         },
-      ];
+      );
+    }
 
-      if (params.feeMinor > 0) {
-        entries.push(
-          {
-            accountId: agentCash.id,
-            direction: LedgerEntryDirection.DEBIT,
-            amountMinor: params.feeMinor,
-          },
-          {
-            accountId: fee.id,
-            direction: LedgerEntryDirection.CREDIT,
-            amountMinor: params.feeMinor,
-          },
-        );
-      }
-
-      // 5. Post transaction and entries
-      const createdTx = await tx.ledgerTransaction.create({
-        data: {
-          idempotencyKey,
-          currency,
-          refType: 'TRADE_FILL',
-          refId: params.proposalId,
-          entries: {
-            create: entries,
-          },
+    // 5. Post transaction and entries
+    const createdTx = await tx.ledgerTransaction.create({
+      data: {
+        idempotencyKey,
+        currency,
+        refType: 'TRADE_FILL',
+        refId: params.tradeId ?? params.proposalId,
+        entries: {
+          create: entries,
         },
-        include: { entries: true },
-      });
+      },
+      include: { entries: true },
+    });
 
-      // 6. Update user cache atomically in same transaction
-      await tx.user.update({
-        where: { id: params.userId },
-        data: {
-          testBalanceMinor: { decrement: params.filledNotionalMinor },
-        },
-      });
+    // 6. Update user cache atomically in same transaction
+    await tx.user.update({
+      where: { id: params.userId },
+      data: {
+        testBalanceMinor: { decrement: params.filledNotionalMinor },
+      },
+    });
 
-      return createdTx;
-    }, TRANSACTION_OPTIONS);
+    return createdTx;
   }
 
   // SIGN: user profit DEBITS PnL (positive expense, platform loses). User loss CREDITS PnL.
   /**
-   * Posts position closing settlement:
+   * Posts position closing settlement inside the caller's MongoDB transaction:
    * Realized PnL = proceeds − cost basis − fees.
    * Posts cash back to user, books difference against platform PnL account
    * (user profit debits PnL expense, user loss credits PnL expense).
@@ -621,106 +627,112 @@ export class LedgerService implements OnModuleInit {
     feeMinor: number;
     costBasisMinor: number;
     currency?: string;
+    tradeId?: string;
+    idempotencyKey?: string;
+    tx: Prisma.TransactionClient;
   }): Promise<{
     transaction: LedgerTransaction & { entries: LedgerEntry[] };
     realizedPnLMinor: number;
     netProceedsMinor: number;
   }> {
     const currency = params.currency || DEFAULT_CURRENCY;
-    const idempotencyKey = `close:${params.positionId}:${params.proceedsMinor}:${params.feeMinor}`;
+    const idempotencyKey =
+      params.idempotencyKey ||
+      `close:${params.positionId}:${params.proceedsMinor}:${params.feeMinor}`;
     const netProceedsMinor = params.proceedsMinor - params.feeMinor;
     const realizedPnLMinor = netProceedsMinor - params.costBasisMinor;
+    const tx = params.tx;
 
-    const txResult = await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.ledgerTransaction.findUnique({
-        where: { idempotencyKey },
-        include: { entries: true },
+    const existing = await tx.ledgerTransaction.findUnique({
+      where: { idempotencyKey },
+      include: { entries: true },
+    });
+    if (existing) {
+      return {
+        transaction: existing,
+        realizedPnLMinor,
+        netProceedsMinor,
+      };
+    }
+
+    const { fee, pnl } = await this.ensurePlatformAccounts(currency, tx);
+    const userCash = await this.getOrCreateUserCashAccount(params.userId, currency, tx);
+    const agentCash = await this.getOrCreateAgentCashAccount(params.agentId, currency, tx);
+
+    const entries: Array<{
+      accountId: string;
+      direction: LedgerEntryDirection;
+      amountMinor: number;
+    }> = [];
+
+    // 1. Release cost basis from agent cash
+    if (params.costBasisMinor > 0) {
+      entries.push({
+        accountId: agentCash.id,
+        direction: LedgerEntryDirection.DEBIT,
+        amountMinor: params.costBasisMinor,
       });
-      if (existing) {
-        return existing;
-      }
+    }
 
-      const userCash = await this.getOrCreateUserCashAccount(params.userId, currency, tx);
-      const agentCash = await this.getOrCreateAgentCashAccount(params.agentId, currency, tx);
-      const { fee, pnl } = await this.ensurePlatformAccounts(currency);
+    // 2. Return net proceeds to user cash
+    if (netProceedsMinor > 0) {
+      entries.push({
+        accountId: userCash.id,
+        direction: LedgerEntryDirection.CREDIT,
+        amountMinor: netProceedsMinor,
+      });
+    }
 
-      const entries: Array<{
-        accountId: string;
-        direction: LedgerEntryDirection;
-        amountMinor: number;
-      }> = [];
+    // 3. Fee leg
+    if (params.feeMinor > 0) {
+      entries.push({
+        accountId: fee.id,
+        direction: LedgerEntryDirection.CREDIT,
+        amountMinor: params.feeMinor,
+      });
+    }
 
-      // 1. Release cost basis from agent cash
-      if (params.costBasisMinor > 0) {
-        entries.push({
-          accountId: agentCash.id,
-          direction: LedgerEntryDirection.DEBIT,
-          amountMinor: params.costBasisMinor,
-        });
-      }
+    // 4. Difference booked to Platform PnL
+    const delta = params.proceedsMinor - params.costBasisMinor;
+    if (delta > 0) {
+      entries.push({
+        accountId: pnl.id,
+        direction: LedgerEntryDirection.DEBIT,
+        amountMinor: delta,
+      });
+    } else if (delta < 0) {
+      entries.push({
+        accountId: pnl.id,
+        direction: LedgerEntryDirection.CREDIT,
+        amountMinor: Math.abs(delta),
+      });
+    }
 
-      // 2. Return net proceeds to user cash
-      if (netProceedsMinor > 0) {
-        entries.push({
-          accountId: userCash.id,
-          direction: LedgerEntryDirection.CREDIT,
-          amountMinor: netProceedsMinor,
-        });
-      }
-
-      // 3. Fee leg
-      if (params.feeMinor > 0) {
-        entries.push({
-          accountId: fee.id,
-          direction: LedgerEntryDirection.CREDIT,
-          amountMinor: params.feeMinor,
-        });
-      }
-
-      // 4. Difference booked to Platform PnL
-      const delta = params.proceedsMinor - params.costBasisMinor;
-      if (delta > 0) {
-        entries.push({
-          accountId: pnl.id,
-          direction: LedgerEntryDirection.DEBIT,
-          amountMinor: delta,
-        });
-      } else if (delta < 0) {
-        entries.push({
-          accountId: pnl.id,
-          direction: LedgerEntryDirection.CREDIT,
-          amountMinor: Math.abs(delta),
-        });
-      }
-
-      const createdTx = await tx.ledgerTransaction.create({
-        data: {
-          idempotencyKey,
-          currency,
-          refType: 'POSITION_CLOSE',
-          refId: params.positionId,
-          entries: {
-            create: entries,
-          },
+    const createdTx = await tx.ledgerTransaction.create({
+      data: {
+        idempotencyKey,
+        currency,
+        refType: 'POSITION_CLOSE',
+        refId: params.tradeId ?? params.positionId,
+        entries: {
+          create: entries,
         },
-        include: { entries: true },
+      },
+      include: { entries: true },
+    });
+
+    // Update user cache atomically in same transaction
+    if (netProceedsMinor > 0) {
+      await tx.user.update({
+        where: { id: params.userId },
+        data: {
+          testBalanceMinor: { increment: netProceedsMinor },
+        },
       });
-
-      // Update user cache atomically in same transaction
-      if (netProceedsMinor > 0) {
-        await tx.user.update({
-          where: { id: params.userId },
-          data: {
-            testBalanceMinor: { increment: netProceedsMinor },
-          },
-        });
-      }
-
-      return createdTx;
-    }, TRANSACTION_OPTIONS);
+    }
 
     return {
-      transaction: txResult,
+      transaction: createdTx,
       realizedPnLMinor,
       netProceedsMinor,
     };

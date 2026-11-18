@@ -1,5 +1,6 @@
 import { createTestDb, TestDbContext } from '../../test/test-db';
 import { setupExecutionFixture } from './execution-fixture';
+import { assertLedgerInvariants } from '../../scripts/assert-ledger-invariants';
 
 describe('Execution Service — Fill & Close Paths', () => {
   let testCtx: TestDbContext;
@@ -37,6 +38,10 @@ describe('Execution Service — Fill & Close Paths', () => {
     market = fixture.market;
     service = fixture.service;
     ledgerService = fixture.ledgerService;
+  });
+
+  afterEach(async () => {
+    await assertLedgerInvariants(prisma);
   });
 
   // ─────────────────────────────────────────────────────────────────────────────

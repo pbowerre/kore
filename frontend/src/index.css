@@ -156,6 +156,7 @@ body {
 /* ── Main column ────────────────────────────────────────────────────── */
 .main-column {
   flex: 1;
+  min-width: 0;
   margin-left: 230px;
   width: calc(100% - 230px);
   display: flex;
@@ -171,8 +172,10 @@ body {
   padding: 0 28px;
   border-bottom: 1px solid var(--border);
   background: var(--background);
-  gap: 16px;
+  gap: 12px;
   flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 .crumb {
   display: flex;
@@ -183,10 +186,15 @@ body {
   color: var(--muted-foreground);
   text-transform: uppercase;
   letter-spacing: 0.07em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .crumb-slash { opacity: 0.35; }
-.crumb span:last-child { color: var(--foreground); }
-.topbar-right { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.crumb span:last-child { color: var(--foreground); overflow: hidden; text-overflow: ellipsis; }
+.topbar-right { display: flex; align-items: center; gap: 10px; margin-left: auto; flex-shrink: 0; min-width: 0; }
+.topbar-mode-short { display: none; }
 
 /* ── Page content ───────────────────────────────────────────────────── */
 .page-content {
@@ -276,6 +284,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
   padding: 16px 20px;
   border-bottom: 1px solid var(--border);
 }
@@ -295,6 +305,7 @@ body {
   border-radius: calc(var(--radius) + 2px);
   padding: 16px 18px;
   min-height: 110px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -635,9 +646,10 @@ body {
 .app-footer {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 0 28px;
-  height: 36px;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 8px 28px;
+  min-height: 36px;
   border-top: 1px solid var(--border);
   font-size: 9px;
   font-family: var(--app-font-mono);
@@ -654,19 +666,43 @@ body {
   .field-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
-  .mobile-menu-btn { display: flex !important; }
+  .mobile-menu-btn { display: flex !important; flex-shrink: 0; }
   .sidebar { transform: translateX(-100%); transition: transform 0.2s ease; width: 255px; }
   .sidebar.open { transform: translateX(0); }
   .main-column { margin-left: 0; width: 100%; }
-  .page-content { padding: 20px 16px 40px; }
+  .page-content { padding: 18px 14px 36px; }
   .dashboard-grid { grid-template-columns: 1fr; }
   .metric-grid { grid-template-columns: 1fr 1fr; }
-  .topbar { padding: 0 16px; }
+  .topbar { padding: 0 12px; gap: 8px; }
+  .topbar-right { gap: 6px; }
+  .topbar-profile-plan { display: none !important; }
+  .app-footer { padding: 8px 14px; gap: 4px 10px; }
+  .footer-detail { margin-left: 0 !important; width: 100%; }
+  .dashboard-plan-panel { padding: 16px !important; }
+  .panel-heading { padding: 14px 16px; }
+  .panel-body { padding: 16px; }
+}
+@media (max-width: 640px) {
+  .crumb-prefix { display: none !important; }
+  .topbar-mode-full { display: none !important; }
+  .topbar-mode-short { display: inline !important; }
+  .topbar-mode-btn { padding: 4px 8px !important; font-size: 9.5px !important; gap: 5px !important; }
+  .topbar-fund-btn { padding: 4px 9px !important; font-size: 10.5px !important; height: 26px !important; }
+}
+@media (max-width: 520px) {
+  .topbar-profile-name { display: none !important; }
+  .topbar-profile-link { padding: 3px !important; border-radius: 50% !important; gap: 0 !important; }
 }
 @media (max-width: 480px) {
-  .metric-grid { grid-template-columns: 1fr 1fr; }
-  .metric-value { font-size: 20px; }
-  .page-title h1 { font-size: 22px; }
+  .metric-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .metric-panel { padding: 12px 13px; min-height: 96px; }
+  .metric-value { font-size: 19px; }
+  .page-title h1 { font-size: 21px; }
+  .event-row { padding: 12px 14px; gap: 10px; }
+}
+@media (max-width: 360px) {
+  .metric-grid { grid-template-columns: 1fr; }
+  .crumb { display: none; }
 }
 .mobile-menu-btn { display: none; }
 .mobile-menu-close { display: none; }

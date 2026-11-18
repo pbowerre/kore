@@ -222,8 +222,8 @@ export async function seedSuite(prisma: PrismaClient, redis: Redis): Promise<See
     },
   });
 
-  // Seed baseline position for agentA so portfolio tests pass reliably
-  await prisma.position.create({
+  // Seed baseline position for agentA with balanced Trade + LedgerTransaction so global invariants hold
+  const seedPos = await prisma.position.create({
     data: {
       agentId: agentA.id,
       marketId: market.id,
@@ -238,6 +238,75 @@ export async function seedSuite(prisma: PrismaClient, redis: Redis): Promise<See
       realizedPnLMinor: 0,
       status: 'OPEN',
     },
+  });
+
+  const seedFillId = `seed-baseline-${agentA.id}-${Date.now()}`;
+  const seedTrade = await prisma.trade.create({
+    data: {
+      agentId: agentA.id,
+      marketId: market.id,
+      userId: userA.id,
+      positionId: seedPos.id,
+      fillId: seedFillId,
+      action: 'BUY_YES',
+      size: 65.0,
+      sizeMinor: 6500,
+      filledNotionalMinor: 6500,
+      price: 0.65,
+      priceMillis: 650,
+      pnl: 0,
+      pnlMinor: 0,
+      filledQtyMilli: 100000,
+      fillVwapMillis: 650,
+      feeMinor: 0,
+      slippageMinor: 0,
+      partial: false,
+      status: 'EXECUTED',
+      executionMode: 'PAPER',
+    },
+  });
+
+  const agentCash = await prisma.ledgerAccount.upsert({
+    where: {
+      ownerType_ownerId_currency: {
+        ownerType: 'AGENT',
+        ownerId: agentA.id,
+        currency: 'USD',
+      },
+    },
+    update: {},
+    create: {
+      ownerType: 'AGENT',
+      ownerId: agentA.id,
+      currency: 'USD',
+      kind: 'LIABILITY',
+    },
+  });
+
+  await prisma.ledgerTransaction.create({
+    data: {
+      idempotencyKey: `fill:${seedFillId}`,
+      currency: 'USD',
+      refType: 'TRADE_FILL',
+      refId: seedTrade.id,
+      entries: {
+        create: [
+          { accountId: userCash.id, direction: 'DEBIT', amountMinor: 6500 },
+          { accountId: agentCash.id, direction: 'CREDIT', amountMinor: 6500 },
+        ],
+      },
+    },
+  });
+
+  await prisma.user.update({
+    where: { id: userA.id },
+    data: { testBalanceMinor: { decrement: 6500 } },
+  });
+
+  // Ensure no ACTIVE agents (including platform agents) exist so CycleQueueService does not consume tokens during E2E
+  await prisma.agent.updateMany({
+    where: { status: 'ACTIVE' },
+    data: { status: 'PAPER_TRADING' },
   });
 
   return { userA, userB, market, agentA };
@@ -302,14 +371,23 @@ export async function teardownSuite(prisma: PrismaClient, redis: Redis): Promise
     await prisma.position.deleteMany({ where: { userId: { in: userIds } } });
     await prisma.trade.deleteMany({ where: { userId: { in: userIds } } });
 
-    // 3. User Ledger Accounts & Entries
+    // 3. User & Agent Ledger Transactions, Entries, and Accounts (delete full txs to preserve double-entry balance)
+    const ownerIds = [...userIds, ...agentIds];
     const accounts = await prisma.ledgerAccount.findMany({
-      where: { ownerId: { in: userIds } },
+      where: { ownerId: { in: ownerIds } },
       select: { id: true },
     });
     const accountIds = accounts.map((a) => a.id);
     if (accountIds.length > 0) {
-      await prisma.ledgerEntry.deleteMany({ where: { accountId: { in: accountIds } } });
+      const affectedEntries = await prisma.ledgerEntry.findMany({
+        where: { accountId: { in: accountIds } },
+        select: { transactionId: true },
+      });
+      const txIds = Array.from(new Set(affectedEntries.map((e) => e.transactionId)));
+      if (txIds.length > 0) {
+        await prisma.ledgerEntry.deleteMany({ where: { transactionId: { in: txIds } } });
+        await prisma.ledgerTransaction.deleteMany({ where: { id: { in: txIds } } });
+      }
       await prisma.ledgerAccount.deleteMany({ where: { id: { in: accountIds } } });
     }
 

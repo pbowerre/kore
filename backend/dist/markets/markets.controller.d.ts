@@ -4,10 +4,12 @@ export declare class MarketsController {
     constructor(marketsService: MarketsService);
     findAll(): Promise<{
         id: string;
-        title: string;
-        description: string | null;
-        category: string;
         status: string;
+        createdAt: Date;
+        description: string | null;
+        updatedAt: Date;
+        title: string;
+        category: string;
         yesPrice: number;
         yesPriceMillis: number;
         noPrice: number;
@@ -20,8 +22,6 @@ export declare class MarketsController {
         source: string;
         yesTokenId: string | null;
         noTokenId: string | null;
-        createdAt: Date;
-        updatedAt: Date;
     }[]>;
     seed(): Promise<{
         count: number;
@@ -35,6 +35,7 @@ export declare class MarketsController {
     findOne(id: string): Promise<{
         snapshots: {
             id: string;
+            marketId: string;
             yesPrice: number;
             yesPriceMillis: number;
             noPrice: number;
@@ -43,15 +44,16 @@ export declare class MarketsController {
             volumeUsd: number;
             liquidity: number;
             liquidityUsd: number;
-            marketId: string;
             timestamp: Date;
         }[];
     } & {
         id: string;
-        title: string;
-        description: string | null;
-        category: string;
         status: string;
+        createdAt: Date;
+        description: string | null;
+        updatedAt: Date;
+        title: string;
+        category: string;
         yesPrice: number;
         yesPriceMillis: number;
         noPrice: number;
@@ -64,7 +66,5 @@ export declare class MarketsController {
         source: string;
         yesTokenId: string | null;
         noTokenId: string | null;
-        createdAt: Date;
-        updatedAt: Date;
     }>;
 }

@@ -29,10 +29,10 @@ ENV NODE_ENV=production
 COPY package*.json ./
 COPY prisma ./prisma/
 
-RUN npm ci --omit=dev && npx prisma generate
+RUN npm ci --omit=dev && npm install --no-save prisma@5.22.0 && ./node_modules/.bin/prisma generate
 
 COPY --from=builder /app/dist ./dist
 
 EXPOSE 3500
 
-CMD ["node", "dist/main"]
+CMD ["sh", "-c", "./node_modules/.bin/prisma db push --skip-generate --accept-data-loss && exec node dist/main"]

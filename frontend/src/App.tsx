@@ -188,15 +188,15 @@ function Topbar({ onMenuClick, sidebarOpen, crumb }: { onMenuClick: () => void; 
         {sidebarOpen ? <X size={18} /> : <Menu size={18} />}
       </button>
       <div className="crumb mono">
-        <span>KOREAI</span>
-        <span className="crumb-slash">/</span>
-        <span>{crumb}</span>
+        <span className="crumb-prefix">KOREAI</span>
+        <span className="crumb-slash crumb-prefix">/</span>
+        <span className="crumb-current">{crumb}</span>
       </div>
-      <div className="topbar-right" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div className="topbar-right">
         {/* Fund Wallet Button */}
         <button
           onClick={() => setFundModalOpen(true)}
-          className="button button-solid button-sm"
+          className="button button-solid button-sm topbar-fund-btn"
           style={{
             padding: '5px 12px',
             fontSize: 11,
@@ -216,22 +216,24 @@ function Topbar({ onMenuClick, sidebarOpen, crumb }: { onMenuClick: () => void; 
         {user.mode === 'TEST' ? (
           <button 
             onClick={() => setMode('LIVE')}
-            className="badge badge-amber"
+            className="badge badge-amber topbar-mode-btn"
             title="Trading in Test Simulation Mode ($10,000 virtual balance). Click to switch to Live."
             style={{ cursor: 'pointer', border: '1px solid rgba(230,170,87,0.4)', padding: '5px 10px', display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, fontFamily: 'var(--app-font-mono)' }}
           >
-            <span className="live-dot" style={{ background: 'var(--accent)' }} /> 
-            TESTNET ($10K) · GO LIVE
+            <span className="live-dot" style={{ background: 'var(--accent)', flexShrink: 0 }} /> 
+            <span className="topbar-mode-full">TESTNET ($10K) · GO LIVE</span>
+            <span className="topbar-mode-short">TESTNET</span>
           </button>
         ) : (
           <button 
             onClick={() => setMode('TEST')}
-            className="badge badge-green"
+            className="badge badge-green topbar-mode-btn"
             title="Trading in Live Non-Custodial Mode ($0.00 real funds). Click to switch to Test."
             style={{ cursor: 'pointer', border: '1px solid rgba(103,209,164,0.4)', padding: '5px 10px', display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, fontFamily: 'var(--app-font-mono)' }}
           >
-            <span className="live-dot" /> 
-            LIVE ($0.00) · TESTNET
+            <span className="live-dot" style={{ flexShrink: 0 }} /> 
+            <span className="topbar-mode-full">LIVE ($0.00) · TESTNET</span>
+            <span className="topbar-mode-short">LIVE</span>
           </button>
         )}
 
@@ -239,6 +241,7 @@ function Topbar({ onMenuClick, sidebarOpen, crumb }: { onMenuClick: () => void; 
         <Link 
           to="/profile" 
           title="View Account Profile & Privileges"
+          className="topbar-profile-link"
           style={{ 
             display: 'flex', 
             alignItems: 'center', 
@@ -249,16 +252,17 @@ function Topbar({ onMenuClick, sidebarOpen, crumb }: { onMenuClick: () => void; 
             borderRadius: 'var(--radius)', 
             background: 'rgba(255,255,255,0.03)', 
             border: '1px solid var(--border)',
-            transition: 'all 0.15s ease'
+            transition: 'all 0.15s ease',
+            flexShrink: 0,
           }}
           onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--primary)')}
           onMouseLeave={e => (e.currentTarget.style.borderColor = 'var(--border)')}
         >
-          <div style={{ width: 22, height: 22, borderRadius: '50%', background: 'linear-gradient(135deg, var(--primary), var(--accent))', color: '#000', fontWeight: 800, fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div style={{ width: 22, height: 22, borderRadius: '50%', background: 'linear-gradient(135deg, var(--primary), var(--accent))', color: '#000', fontWeight: 800, fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
             {(user.name || 'O').charAt(0).toUpperCase()}
           </div>
-          <span style={{ fontSize: 12, fontWeight: 600 }}>{(user?.name || 'Operator').split(' ')[0]}</span>
-          <span className={`badge ${user.plan === 'FREE' ? 'badge-quiet' : user.plan === 'PREMIUM' ? 'badge-amber' : 'badge-green'}`} style={{ fontSize: 9 }}>
+          <span className="topbar-profile-name" style={{ fontSize: 12, fontWeight: 600 }}>{(user?.name || 'Operator').split(' ')[0]}</span>
+          <span className={`badge topbar-profile-plan ${user.plan === 'FREE' ? 'badge-quiet' : user.plan === 'PREMIUM' ? 'badge-amber' : 'badge-green'}`} style={{ fontSize: 9 }}>
             {user.plan === 'FREE' ? 'FREE' : user.plan === 'PREMIUM' ? 'PREMIUM' : 'PLUS'}
           </span>
         </Link>
@@ -311,7 +315,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
         <footer className="app-footer">
           <span className="mono">KOREAI v0.1.0</span>
           <span className="mono">NON-CUSTODIAL PREDICTION TRADING</span>
-          <span className="mono" style={{ marginLeft: 'auto' }}>Supports Polymarket, Limitless, and Kalshi with 0.5% platform fee.</span>
+          <span className="mono footer-detail" style={{ marginLeft: 'auto' }}>Supports Polymarket, Limitless, and Kalshi with 0.5% platform fee.</span>
         </footer>
       </div>
     </div>

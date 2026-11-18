@@ -154,7 +154,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "login", null);
 __decorate([
-    (0, throttler_1.Throttle)({ default: { limit: 10, ttl: 60000 } }),
+    (0, throttler_1.Throttle)({ default: { limit: 60, ttl: 60000 } }),
     (0, common_1.Post)('auth/refresh'),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
     __param(0, (0, common_1.Req)()),

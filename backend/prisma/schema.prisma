@@ -227,6 +227,8 @@ model Trade {
   agentId           String   @db.ObjectId
   marketId          String   @db.ObjectId
   userId            String?  @db.ObjectId
+  positionId        String?  @db.ObjectId
+  fillId            String?
   action            String   // BUY_YES, BUY_NO, SELL_YES, SELL_NO
   // DEPRECATED: read sizeMinor
   size              Float    @default(0.0)
@@ -254,6 +256,8 @@ model Trade {
   @@index([userId, createdAt])
   @@index([agentId])
   @@index([agentId, marketId])
+  @@index([fillId])
+  @@index([positionId])
 }
 
 model Position {

@@ -10,12 +10,13 @@ const env_schema_1 = require("./config/env.schema");
 async function bootstrap() {
     const env = (0, env_schema_1.validateEnv)();
     const app = await core_1.NestFactory.create(app_module_1.AppModule, { bodyParser: false });
+    app.set('trust proxy', 1);
     app.use((0, helmet_1.default)());
     app.use(cookieParser());
     (0, middleware_config_1.configureAppMiddleware)(app);
     const allowedOrigins = env.CORS_ORIGIN
         ? env.CORS_ORIGIN.split(',').map((o) => o.trim())
-        : ['http://localhost:5173', 'http://localhost:3000', 'http://127.0.0.1:5173'];
+        : ['http://localhost:5173', 'http://localhost:5174', 'http://localhost:3000', 'http://127.0.0.1:5173'];
     app.enableCors({
         origin: (origin, callback) => {
             if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes('*')) {

@@ -1,5 +1,6 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
 import * as cookieParser from 'cookie-parser';
 import { configureAppMiddleware } from './common/middleware.config';
@@ -9,7 +10,10 @@ import { validateEnv } from './config/env.schema';
 async function bootstrap() {
   const env = validateEnv();
 
-  const app = await NestFactory.create(AppModule, { bodyParser: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
+
+  // Close XFF spoof path: trust 1 hop from upstream reverse proxy (Nginx)
+  app.set('trust proxy', 1);
 
   app.use(helmet());
   app.use(cookieParser());
@@ -19,7 +23,7 @@ async function bootstrap() {
 
   const allowedOrigins = env.CORS_ORIGIN
     ? env.CORS_ORIGIN.split(',').map((o) => o.trim())
-    : ['http://localhost:5173', 'http://localhost:3000', 'http://127.0.0.1:5173'];
+    : ['http://localhost:5173', 'http://localhost:5174','http://localhost:3000', 'http://127.0.0.1:5173'];
 
   app.enableCors({
     origin: (origin, callback) => {
@@ -42,4 +46,3 @@ async function bootstrap() {
   await app.listen(env.PORT || 3000);
 }
 bootstrap();
-

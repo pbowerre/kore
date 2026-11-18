@@ -21,6 +21,7 @@ const quant_service_1 = require("../trading/quant.service");
 const ledger_service_1 = require("../ledger/ledger.service");
 const fill_simulator_1 = require("../trading/fill-simulator");
 const book_feed_service_1 = require("../trading/book-feed.service");
+const client_1 = require("@prisma/client");
 const money_1 = require("../common/money");
 const circuit_breaker_1 = require("../common/circuit-breaker");
 const reasoning_context_service_1 = require("./reasoning-context.service");
@@ -669,7 +670,8 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 });
                 continue;
             }
-            if (userId) {
+            const orderSide = action === 'BUY_YES' || action === 'BUY_NO' ? 'BUY' : 'SELL';
+            if (userId && orderSide === 'BUY') {
                 const userCashAccount = await this.ledgerService.getOrCreateUserCashAccount(userId);
                 const userBal = await this.ledgerService.balanceOf(userCashAccount.id);
                 if (userBal < allocatedSizeMinor) {
@@ -694,11 +696,10 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 }
             }
             let fillResult;
-            const orderSide = action === 'BUY_YES' || action === 'BUY_NO' ? 'BUY' : 'SELL';
             try {
                 fillResult = fill_simulator_1.FillSimulator.simulate(snapshot, orderSide, allocatedSizeMinor, {
                     now: options?.now,
-                    feeBps: 10,
+                    feeBps: options?.feeBps ?? 0,
                 });
             }
             catch (err) {
@@ -736,88 +737,21 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 where: { id: proposal.id },
                 data: { status: 'APPROVED' },
             });
-            if (userId) {
-                await this.ledgerService.postExecutionFill({
-                    userId,
-                    agentId: agent.id,
-                    proposalId: proposal.id,
-                    filledNotionalMinor: fillResult.filledNotionalMinor,
-                    feeMinor: fillResult.feeMinor,
-                });
-            }
-            const trade = await this.prisma.trade.create({
-                data: {
-                    agentId,
-                    marketId: market.id,
-                    userId: userId || undefined,
-                    action,
-                    sizeMinor: allocatedSizeMinor,
-                    filledNotionalMinor: fillResult.filledNotionalMinor,
-                    priceMillis: fillResult.fillVwapMillis,
-                    pnlMinor: 0,
-                    filledQtyMilli: fillResult.filledQtyMilli,
-                    fillVwapMillis: fillResult.fillVwapMillis,
-                    feeMinor: fillResult.feeMinor,
-                    slippageMinor: fillResult.slippageMinor,
-                    partial: fillResult.partial,
-                    status: 'EXECUTED',
-                    executionMode: agent.executionMode,
-                },
+            const { trade } = await this.applyFill({
+                fillId: options?.fillId ?? proposal.id,
+                agentId,
+                marketId: market.id,
+                userId,
+                action,
+                sizeMinor: allocatedSizeMinor,
+                filledNotionalMinor: fillResult.filledNotionalMinor,
+                filledQtyMilli: fillResult.filledQtyMilli,
+                priceMillis: fillResult.fillVwapMillis,
+                feeMinor: fillResult.feeMinor,
+                slippageMinor: fillResult.slippageMinor,
+                partial: fillResult.partial,
+                executionMode: agent.executionMode,
             });
-            if (userId) {
-                await this.prisma.user.update({
-                    where: { id: userId },
-                    data: { tradesToday: { increment: 1 } },
-                });
-            }
-            const existingPos = await this.prisma.position.findFirst({
-                where: { agentId, marketId: market.id, status: 'OPEN', ...(userId ? { userId } : { userId: null }) },
-            });
-            if (existingPos) {
-                const newQtyMilli = existingPos.qtyMilli + fillResult.filledQtyMilli;
-                const newCostMinor = existingPos.costMinor + fillResult.filledNotionalMinor;
-                const newAvgCost = newQtyMilli > 0
-                    ? Math.round((newCostMinor * 10000) / newQtyMilli)
-                    : fillResult.fillVwapMillis;
-                await this.withRetry(() => this.prisma.position.update({
-                    where: { id: existingPos.id },
-                    data: {
-                        qtyMilli: newQtyMilli,
-                        costMinor: newCostMinor,
-                        sizeMinor: newCostMinor,
-                        averageEntryPriceMillis: newAvgCost,
-                        currentPriceMillis: fillResult.fillVwapMillis,
-                        unrealizedPnLMinor: 0,
-                    },
-                }));
-            }
-            else {
-                const avgCost = fillResult.filledQtyMilli > 0
-                    ? Math.round((fillResult.filledNotionalMinor * 10000) / fillResult.filledQtyMilli)
-                    : fillResult.fillVwapMillis;
-                await this.withRetry(() => this.prisma.position.create({
-                    data: {
-                        agentId,
-                        marketId: market.id,
-                        userId: userId || undefined,
-                        outcome: action === 'BUY_YES' ? 'YES' : 'NO',
-                        qtyMilli: fillResult.filledQtyMilli,
-                        costMinor: fillResult.filledNotionalMinor,
-                        sizeMinor: fillResult.filledNotionalMinor,
-                        averageEntryPriceMillis: avgCost,
-                        currentPriceMillis: fillResult.fillVwapMillis,
-                        unrealizedPnLMinor: 0,
-                        realizedPnLMinor: 0,
-                        status: 'OPEN',
-                    },
-                }));
-            }
-            await this.withRetry(() => this.prisma.agent.update({
-                where: { id: agent.id },
-                data: {
-                    totalTrades: { increment: 1 },
-                },
-            }));
             await this.prisma.reasoningEvent.create({
                 data: {
                     agentId,
@@ -835,6 +769,291 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
             break;
         }
         return { success: true, cycleSuccess: true };
+    }
+    async applyFill(params) {
+        const feeMinor = params.feeMinor ?? 0;
+        const isBuy = params.action === 'BUY_YES' || params.action === 'BUY_NO';
+        const outcome = params.action === 'BUY_YES' || params.action === 'SELL_YES' ? 'YES' : 'NO';
+        const executionMode = params.executionMode ?? client_1.ExecutionMode.PAPER;
+        if (params.userId && this.ledgerService) {
+            await this.ledgerService.ensurePlatformAccounts('USD');
+            await this.ledgerService.getOrCreateUserCashAccount(params.userId, 'USD');
+            await this.ledgerService.getOrCreateAgentCashAccount(params.agentId, 'USD');
+        }
+        return await this.withRetry(() => this.prisma.$transaction(async (tx) => {
+            const existingTrade = await tx.trade.findFirst({
+                where: { fillId: params.fillId },
+            });
+            if (existingTrade) {
+                const existingPos = existingTrade.positionId
+                    ? await tx.position.findUnique({ where: { id: existingTrade.positionId } })
+                    : await tx.position.findFirst({
+                        where: {
+                            agentId: params.agentId,
+                            marketId: params.marketId,
+                            outcome,
+                            ...(params.userId ? { userId: params.userId } : { userId: null }),
+                        },
+                        orderBy: { updatedAt: 'desc' },
+                    });
+                return {
+                    idempotentReplay: true,
+                    trade: existingTrade,
+                    position: existingPos,
+                    realizedPnLMinor: existingTrade.pnlMinor ?? 0,
+                    costBasisMinor: isBuy ? existingTrade.filledNotionalMinor : 0,
+                    proceedsMinor: isBuy ? 0 : existingTrade.filledNotionalMinor,
+                    feeMinor: existingTrade.feeMinor ?? 0,
+                };
+            }
+            if (isBuy) {
+                const existingPos = params.positionId
+                    ? await tx.position.findUnique({ where: { id: params.positionId } })
+                    : await tx.position.findFirst({
+                        where: {
+                            agentId: params.agentId,
+                            marketId: params.marketId,
+                            outcome,
+                            status: 'OPEN',
+                            ...(params.userId ? { userId: params.userId } : { userId: null }),
+                        },
+                    });
+                let position;
+                if (existingPos) {
+                    const newQtyMilli = existingPos.qtyMilli + params.filledQtyMilli;
+                    const newCostMinor = existingPos.costMinor + params.filledNotionalMinor;
+                    const newAvgCost = newQtyMilli > 0
+                        ? Math.round((newCostMinor * 10000) / newQtyMilli)
+                        : params.priceMillis;
+                    const markNotional = Math.round((newQtyMilli * params.priceMillis) / 10000);
+                    const newUnrealized = markNotional - newCostMinor;
+                    position = await tx.position.update({
+                        where: { id: existingPos.id },
+                        data: {
+                            qtyMilli: newQtyMilli,
+                            costMinor: newCostMinor,
+                            sizeMinor: newCostMinor,
+                            size: (0, money_1.fromMinor)(newCostMinor),
+                            averageEntryPriceMillis: newAvgCost,
+                            averageEntryPrice: (0, money_1.fromMillis)(newAvgCost),
+                            currentPriceMillis: params.priceMillis,
+                            currentPrice: (0, money_1.fromMillis)(params.priceMillis),
+                            unrealizedPnLMinor: newUnrealized,
+                            unrealizedPnL: (0, money_1.fromMinor)(newUnrealized),
+                        },
+                    });
+                }
+                else {
+                    const avgCost = params.filledQtyMilli > 0
+                        ? Math.round((params.filledNotionalMinor * 10000) / params.filledQtyMilli)
+                        : params.priceMillis;
+                    position = await tx.position.create({
+                        data: {
+                            agentId: params.agentId,
+                            marketId: params.marketId,
+                            userId: params.userId || undefined,
+                            outcome,
+                            qtyMilli: params.filledQtyMilli,
+                            costMinor: params.filledNotionalMinor,
+                            sizeMinor: params.filledNotionalMinor,
+                            size: (0, money_1.fromMinor)(params.filledNotionalMinor),
+                            averageEntryPriceMillis: avgCost,
+                            averageEntryPrice: (0, money_1.fromMillis)(avgCost),
+                            currentPriceMillis: params.priceMillis,
+                            currentPrice: (0, money_1.fromMillis)(params.priceMillis),
+                            unrealizedPnLMinor: 0,
+                            unrealizedPnL: 0,
+                            realizedPnLMinor: 0,
+                            realizedPnL: 0,
+                            status: 'OPEN',
+                        },
+                    });
+                }
+                const trade = await tx.trade.create({
+                    data: {
+                        agentId: params.agentId,
+                        marketId: params.marketId,
+                        userId: params.userId || undefined,
+                        positionId: position.id,
+                        fillId: params.fillId,
+                        action: params.action,
+                        size: (0, money_1.fromMinor)(params.sizeMinor),
+                        sizeMinor: params.sizeMinor,
+                        filledNotionalMinor: params.filledNotionalMinor,
+                        price: (0, money_1.fromMillis)(params.priceMillis),
+                        priceMillis: params.priceMillis,
+                        pnl: 0,
+                        pnlMinor: 0,
+                        filledQtyMilli: params.filledQtyMilli,
+                        fillVwapMillis: params.priceMillis,
+                        feeMinor,
+                        slippageMinor: params.slippageMinor ?? 0,
+                        partial: params.partial ?? false,
+                        status: 'EXECUTED',
+                        executionMode,
+                    },
+                });
+                if (params.userId && this.ledgerService) {
+                    await this.ledgerService.postExecutionFill({
+                        userId: params.userId,
+                        agentId: params.agentId,
+                        proposalId: params.fillId,
+                        tradeId: trade.id,
+                        idempotencyKey: `fill:${params.fillId}`,
+                        filledNotionalMinor: params.filledNotionalMinor,
+                        feeMinor,
+                        tx,
+                    });
+                }
+                if (params.userId) {
+                    await tx.user.update({
+                        where: { id: params.userId },
+                        data: { tradesToday: { increment: 1 } },
+                    });
+                }
+                await tx.agent.update({
+                    where: { id: params.agentId },
+                    data: { totalTrades: { increment: 1 } },
+                });
+                return {
+                    idempotentReplay: false,
+                    trade,
+                    position,
+                    realizedPnLMinor: 0,
+                    costBasisMinor: params.filledNotionalMinor,
+                    proceedsMinor: 0,
+                    feeMinor,
+                };
+            }
+            const existingPos = params.positionId
+                ? await tx.position.findUnique({ where: { id: params.positionId } })
+                : await tx.position.findFirst({
+                    where: {
+                        agentId: params.agentId,
+                        marketId: params.marketId,
+                        outcome,
+                        status: 'OPEN',
+                        ...(params.userId ? { userId: params.userId } : { userId: null }),
+                    },
+                });
+            if (!existingPos || existingPos.status !== 'OPEN') {
+                throw new common_1.BadRequestException(`No OPEN ${outcome} position found for agent ${params.agentId} on market ${params.marketId}.`);
+            }
+            if (params.filledQtyMilli <= 0 || params.filledQtyMilli > existingPos.qtyMilli) {
+                throw new common_1.BadRequestException(`OVERSELL_REJECTED: Cannot sell ${params.filledQtyMilli} milli-shares against open position quantity ${existingPos.qtyMilli}.`);
+            }
+            const isFullClose = params.filledQtyMilli === existingPos.qtyMilli;
+            const costBasisReleasedMinor = isFullClose
+                ? existingPos.costMinor
+                : Math.round((existingPos.costMinor * params.filledQtyMilli) / existingPos.qtyMilli);
+            const proceedsMinor = params.filledNotionalMinor;
+            const netProceedsMinor = proceedsMinor - feeMinor;
+            const realizedPnLMinor = netProceedsMinor - costBasisReleasedMinor;
+            const remainingQtyMilli = existingPos.qtyMilli - params.filledQtyMilli;
+            const remainingCostMinor = existingPos.costMinor - costBasisReleasedMinor;
+            const newRealizedPnLMinor = existingPos.realizedPnLMinor + realizedPnLMinor;
+            let position;
+            if (remainingQtyMilli === 0) {
+                position = await tx.position.update({
+                    where: { id: existingPos.id },
+                    data: {
+                        status: 'CLOSED',
+                        qtyMilli: 0,
+                        costMinor: 0,
+                        sizeMinor: 0,
+                        size: 0,
+                        realizedPnLMinor: newRealizedPnLMinor,
+                        realizedPnL: (0, money_1.fromMinor)(newRealizedPnLMinor),
+                        unrealizedPnLMinor: 0,
+                        unrealizedPnL: 0,
+                        currentPriceMillis: params.priceMillis,
+                        currentPrice: (0, money_1.fromMillis)(params.priceMillis),
+                    },
+                });
+            }
+            else {
+                const newAvgCost = Math.round((remainingCostMinor * 10000) / remainingQtyMilli);
+                const markNotional = Math.round((remainingQtyMilli * params.priceMillis) / 10000);
+                const newUnrealized = markNotional - remainingCostMinor;
+                position = await tx.position.update({
+                    where: { id: existingPos.id },
+                    data: {
+                        status: 'OPEN',
+                        qtyMilli: remainingQtyMilli,
+                        costMinor: remainingCostMinor,
+                        sizeMinor: remainingCostMinor,
+                        size: (0, money_1.fromMinor)(remainingCostMinor),
+                        averageEntryPriceMillis: newAvgCost,
+                        averageEntryPrice: (0, money_1.fromMillis)(newAvgCost),
+                        realizedPnLMinor: newRealizedPnLMinor,
+                        realizedPnL: (0, money_1.fromMinor)(newRealizedPnLMinor),
+                        unrealizedPnLMinor: newUnrealized,
+                        unrealizedPnL: (0, money_1.fromMinor)(newUnrealized),
+                        currentPriceMillis: params.priceMillis,
+                        currentPrice: (0, money_1.fromMillis)(params.priceMillis),
+                    },
+                });
+            }
+            const trade = await tx.trade.create({
+                data: {
+                    agentId: params.agentId,
+                    marketId: params.marketId,
+                    userId: params.userId || undefined,
+                    positionId: existingPos.id,
+                    fillId: params.fillId,
+                    action: params.action,
+                    size: (0, money_1.fromMinor)(params.sizeMinor),
+                    sizeMinor: params.sizeMinor,
+                    filledNotionalMinor: proceedsMinor,
+                    price: (0, money_1.fromMillis)(params.priceMillis),
+                    priceMillis: params.priceMillis,
+                    pnl: (0, money_1.fromMinor)(realizedPnLMinor),
+                    pnlMinor: realizedPnLMinor,
+                    filledQtyMilli: params.filledQtyMilli,
+                    fillVwapMillis: params.priceMillis,
+                    feeMinor,
+                    slippageMinor: params.slippageMinor ?? 0,
+                    partial: params.partial ?? !isFullClose,
+                    status: 'EXECUTED',
+                    executionMode,
+                },
+            });
+            if (params.userId && this.ledgerService) {
+                await this.ledgerService.postPositionClose({
+                    userId: params.userId,
+                    agentId: params.agentId,
+                    positionId: existingPos.id,
+                    tradeId: trade.id,
+                    idempotencyKey: `close:${params.fillId}`,
+                    proceedsMinor,
+                    feeMinor,
+                    costBasisMinor: costBasisReleasedMinor,
+                    tx,
+                });
+            }
+            if (params.userId) {
+                await tx.user.update({
+                    where: { id: params.userId },
+                    data: { tradesToday: { increment: 1 } },
+                });
+            }
+            await tx.agent.update({
+                where: { id: params.agentId },
+                data: {
+                    totalProfitMinor: { increment: realizedPnLMinor },
+                    totalTrades: { increment: 1 },
+                },
+            });
+            return {
+                idempotentReplay: false,
+                trade,
+                position,
+                realizedPnLMinor,
+                costBasisMinor: costBasisReleasedMinor,
+                proceedsMinor,
+                feeMinor,
+            };
+        }, ledger_service_1.TRANSACTION_OPTIONS));
     }
     async closePosition(positionId, options) {
         const position = await this.prisma.position.findUnique({
@@ -886,72 +1105,32 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
         });
         const proceedsMinor = fillResult.filledNotionalMinor;
         const feeMinor = fillResult.feeMinor;
-        const costBasisMinor = position.costMinor;
-        const netProceedsMinor = proceedsMinor - feeMinor;
-        const realizedPnLMinor = netProceedsMinor - costBasisMinor;
-        if (position.userId) {
-            await this.ledgerService.postPositionClose({
-                userId: position.userId,
-                agentId: position.agentId,
-                positionId: position.id,
-                proceedsMinor,
-                feeMinor,
-                costBasisMinor,
-            });
-        }
         const closeAction = position.outcome === 'YES' ? 'SELL_YES' : 'SELL_NO';
-        await this.prisma.trade.create({
-            data: {
-                agentId: position.agentId,
-                marketId: position.marketId,
-                userId: position.userId || undefined,
-                action: closeAction,
-                sizeMinor: requestedNotionalMinor,
-                filledNotionalMinor: proceedsMinor,
-                priceMillis: fillResult.fillVwapMillis,
-                pnlMinor: realizedPnLMinor,
-                filledQtyMilli: fillResult.filledQtyMilli,
-                fillVwapMillis: fillResult.fillVwapMillis,
-                feeMinor,
-                slippageMinor: fillResult.slippageMinor,
-                partial: fillResult.partial,
-                status: 'EXECUTED',
-                executionMode: position.agent.executionMode,
-            },
-        });
-        if (position.userId) {
-            await this.prisma.user.update({
-                where: { id: position.userId },
-                data: { tradesToday: { increment: 1 } },
-            });
-        }
-        const closedPosition = await this.prisma.position.update({
-            where: { id: position.id },
-            data: {
-                status: 'CLOSED',
-                qtyMilli: 0,
-                costMinor: 0,
-                sizeMinor: 0,
-                realizedPnLMinor: { increment: realizedPnLMinor },
-                unrealizedPnLMinor: 0,
-                currentPriceMillis: fillResult.fillVwapMillis,
-            },
-        });
-        await this.prisma.agent.update({
-            where: { id: position.agentId },
-            data: {
-                totalProfitMinor: { increment: realizedPnLMinor },
-                totalTrades: { increment: 1 },
-            },
+        const closeFillId = `close:${position.id}:${proceedsMinor}:${feeMinor}`;
+        const applied = await this.applyFill({
+            fillId: closeFillId,
+            agentId: position.agentId,
+            marketId: position.marketId,
+            userId: position.userId || undefined,
+            positionId: position.id,
+            action: closeAction,
+            sizeMinor: requestedNotionalMinor,
+            filledNotionalMinor: proceedsMinor,
+            filledQtyMilli: position.qtyMilli,
+            priceMillis: fillResult.fillVwapMillis,
+            feeMinor,
+            slippageMinor: fillResult.slippageMinor,
+            partial: fillResult.partial,
+            executionMode: position.agent.executionMode,
         });
         return {
             success: true,
-            closedPosition,
+            closedPosition: applied.position,
             fillResult,
-            proceedsMinor,
-            feeMinor,
-            costBasisMinor,
-            realizedPnLMinor,
+            proceedsMinor: applied.proceedsMinor,
+            feeMinor: applied.feeMinor,
+            costBasisMinor: applied.costBasisMinor,
+            realizedPnLMinor: applied.realizedPnLMinor,
         };
     }
     async markToMarket(positionId, currentBestBidMillis) {
@@ -967,7 +1146,9 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
             where: { id: positionId },
             data: {
                 unrealizedPnLMinor,
+                unrealizedPnL: (0, money_1.fromMinor)(unrealizedPnLMinor),
                 currentPriceMillis: currentBestBidMillis,
+                currentPrice: (0, money_1.fromMillis)(currentBestBidMillis),
             },
         });
         return {
@@ -980,7 +1161,7 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
         if (!userId) {
             return [];
         }
-        return this.prisma.position.findMany({
+        const positions = await this.prisma.position.findMany({
             where: { status: 'OPEN', userId },
             orderBy: { updatedAt: 'desc' },
             take: 20,
@@ -988,6 +1169,11 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 agent: { select: { name: true, slug: true, role: true, specialty: true } },
             },
         });
+        return positions.map((p) => ({
+            ...p,
+            realizedPnL: (0, money_1.fromMinor)(p.realizedPnLMinor),
+            unrealizedPnL: (0, money_1.fromMinor)(p.unrealizedPnLMinor),
+        }));
     }
     async getTrades(userId) {
         if (!userId) {

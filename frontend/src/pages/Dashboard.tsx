@@ -218,7 +218,7 @@ export function Dashboard() {
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {user.mode === 'TEST' ? (
             <>
               <button 
@@ -328,7 +328,7 @@ export function Dashboard() {
         </div>
 
         <div className="metric-panel">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <div className="metric-label"><Wallet size={12} /> {user.mode === 'TEST' ? 'Simulated Balance' : 'Real Wallet Balance'}</div>
             <button
               onClick={() => setFundModalOpen(true)}
@@ -358,13 +358,13 @@ export function Dashboard() {
       </div>
 
       {/* Membership & Fee Model Breakdown Card */}
-      <section className="panel" style={{ marginBottom: 20, padding: '20px 24px' }}>
+      <section className="panel dashboard-plan-panel" style={{ marginBottom: 20, padding: '20px 24px' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16, paddingBottom: 14, borderBottom: '1px solid var(--border)' }}>
           <div>
             <div className="eyebrow mono">PLATFORM REVENUE & MEMBERSHIP TIERS</div>
             <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>Active Plan: {planConfig.name} ({user.plan === 'FREE' ? 'Free' : `${formatMoney(toMinor(planConfig.price))}/month`})</h2>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {(['FREE', 'PREMIUM', 'PREMIUM_PLUS'] as PlanType[]).map(p => (
               <button
                 key={p}
@@ -378,7 +378,7 @@ export function Dashboard() {
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 16 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(250px, 100%), 1fr))', gap: 16 }}>
           {/* Plan Rules */}
           <div style={{ background: 'rgba(255,255,255,0.02)', padding: 16, borderRadius: 'var(--radius)', border: '1px solid var(--border)' }}>
             <div className="mono" style={{ fontSize: 11, color: 'var(--muted-foreground)', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -462,12 +462,12 @@ export function Dashboard() {
               <p style={{ fontSize: 12, color: 'var(--muted-foreground)', margin: '0 0 10px', lineHeight: 1.5 }}>
                 Free tier operators can run 1 platform-provided or community-monetized agent (capped at 2 trades/day).
               </p>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <select 
                   className="field-input" 
                   value={attachedPlatformAgent}
                   onChange={e => setAttachedPlatformAgent(e.target.value)}
-                  style={{ fontSize: 12, padding: '6px 10px' }}
+                  style={{ fontSize: 12, padding: '6px 10px', flex: '1 1 200px', minWidth: 0 }}
                 >
                   <option value="kore-alpha-sentiment">Kore Alpha Sentiment (Polymarket)</option>
                   <option value="limitless-arb-scanner">Limitless Arb Scanner (Base)</option>
@@ -507,9 +507,9 @@ export function Dashboard() {
 
           {agents.map((agent: any) => (
             <div key={agent.id} style={{ padding: '14px 20px', borderBottom: '1px solid var(--border)' }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ minWidth: 0, flex: '1 1 180px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: 700, fontSize: 14 }}>{agent.name}</span>
                     <StatusBadge status={agent.status} />
                     <span className="badge badge-quiet mono" style={{ fontSize: 9 }}>
@@ -522,7 +522,7 @@ export function Dashboard() {
                     <span>FEE 0.5%</span>
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexShrink: 0 }}>
                   {agent.role === 'TRADING' && (
                     <button
                       className="button button-outline button-sm"
