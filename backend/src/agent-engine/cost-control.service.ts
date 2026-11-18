@@ -56,6 +56,15 @@ export class ModelTokenBucket {
     return false;
   }
 
+  refund(amount: number): void {
+    if (amount <= 0) return;
+    this.refill();
+    this.tokens = Math.min(this.capacity, this.tokens + amount);
+    if (this.tokens >= 100) {
+      this.hasLoggedExhaustion = false;
+    }
+  }
+
   getAvailableTokens(): number {
     this.refill();
     return Math.floor(this.tokens);
@@ -106,6 +115,11 @@ export class CostControlService {
     return `${marketId}:${action}:${priceBucket}`;
   }
 
+  private isReasoningCacheDisabled(): boolean {
+    const flag = process.env.G3_DISABLE_REASONING_CACHE;
+    return flag === '1' || flag === 'true';
+  }
+
   /**
    * Checks the reasoning cache with TTL 30 min and 25% volume move invalidation.
    */
@@ -115,6 +129,7 @@ export class CostControlService {
     priceMillis: number,
     currentVolumeUsd: number,
   ): string | null {
+    if (this.isReasoningCacheDisabled()) return null;
     const key = this.getCacheKey(marketId, action, priceMillis);
     const entry = this.cache.get(key);
     if (!entry) return null;
@@ -147,6 +162,7 @@ export class CostControlService {
     currentVolumeUsd: number,
     rationale: string,
   ): void {
+    if (this.isReasoningCacheDisabled()) return;
     const key = this.getCacheKey(marketId, action, priceMillis);
     const priceBucket = Math.floor(priceMillis / 10) * 10;
     this.cache.set(key, {
@@ -223,6 +239,51 @@ end
     }
     bucket.consume(usageOrEstimated);
     return { allowed: true, available: bucket.getAvailableTokens() };
+  }
+
+  /**
+   * Refunds tokens previously spent by a cycle that later failed terminally (e.g. conflict exhaustion).
+   * Atomically decrements Redis counter clamped at 0 while preserving existing TTL, or refunds memory bucket.
+   */
+  async refundTokens(
+    model: string,
+    tokens = 50,
+  ): Promise<{ refunded: number; available: number }> {
+    if (tokens <= 0) {
+      return { refunded: 0, available: 8000 };
+    }
+
+    if (this.redisService) {
+      try {
+        const key = `tokens:${model}`;
+        const LUA_REFUND_BUCKET = `
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+local nextVal = current - tonumber(ARGV[1])
+if nextVal < 0 then
+  nextVal = 0
+end
+local ttl = redis.call('TTL', KEYS[1])
+if ttl > 0 then
+  redis.call('SET', KEYS[1], nextVal, 'EX', ttl)
+elseif current > 0 then
+  redis.call('SET', KEYS[1], nextVal, 'EX', 60)
+end
+return nextVal
+`;
+        const nextSpent = Number(await this.redisService.eval(LUA_REFUND_BUCKET, 1, key, tokens));
+        const available = Math.max(0, 8000 - nextSpent);
+        if (available >= 100) {
+          this.loggedExhaustionRedis.delete(model);
+        }
+        return { refunded: tokens, available };
+      } catch (err: any) {
+        this.logger.warn(`Redis token refund error: ${err.message}, falling back to memory bucket`);
+      }
+    }
+
+    const bucket = this.getOrCreateBucket(model);
+    bucket.refund(tokens);
+    return { refunded: tokens, available: bucket.getAvailableTokens() };
   }
 
   /**

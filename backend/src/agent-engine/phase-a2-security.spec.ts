@@ -274,10 +274,10 @@ describe('Phase A.2 — Security Fixes & Guard Invariants', () => {
   });
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // 5. withRetry: injects P2034, retries, then exhausts cleanly after 3 attempts
+  // 5. withRetry: deadline-based P2034-only retry, 409 CYCLE_CONFLICT_RETRY_EXHAUSTED
   // ─────────────────────────────────────────────────────────────────────────────
   describe('Requirement 11: withRetry WriteConflict Handling & Exhaustion', () => {
-    it('retries on P2034 and succeeds if operation clears before max retries', async () => {
+    it('retries on P2034 and succeeds if operation clears before wall deadline', async () => {
       let callCount = 0;
       const operation = jest.fn(async () => {
         callCount++;
@@ -289,12 +289,16 @@ describe('Phase A.2 — Security Fixes & Guard Invariants', () => {
         return 'success_val';
       });
 
-      const result = await agentEngineService.withRetry(operation, 3, 1);
+      const result = await agentEngineService.withRetry(operation, {
+        maxWallMs: 500,
+        baseDelayMs: 5,
+        capDelayMs: 20,
+      });
       expect(result).toBe('success_val');
       expect(callCount).toBe(3);
     });
 
-    it('retries on P2034, then exhausts cleanly after 3 attempts (4 total calls) and throws', async () => {
+    it('retries on P2034 until deadline exhaustion, then throws HTTP 409 CYCLE_CONFLICT_RETRY_EXHAUSTED', async () => {
       let callCount = 0;
       const operation = jest.fn(async () => {
         callCount++;
@@ -303,11 +307,43 @@ describe('Phase A.2 — Security Fixes & Guard Invariants', () => {
         throw err;
       });
 
-      await expect(agentEngineService.withRetry(operation, 3, 1)).rejects.toThrow(
-        'Persistent write conflict',
-      );
-      // Initial call (attempt 0) + 3 retries (attempts 1, 2, 3) = 4 total calls
-      expect(callCount).toBe(4);
+      let caught: any = null;
+      try {
+        await agentEngineService.withRetry(operation, {
+          maxWallMs: 60,
+          baseDelayMs: 10,
+          capDelayMs: 25,
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(HttpException);
+      expect(caught.getStatus()).toBe(409);
+      expect(caught.getResponse()).toMatchObject({
+        statusCode: 409,
+        code: 'CYCLE_CONFLICT_RETRY_EXHAUSTED',
+      });
+      expect(callCount).toBeGreaterThanOrEqual(2);
+    });
+
+    it('does NOT retry non-P2034 errors (rethrows immediately on attempt 1)', async () => {
+      let callCount = 0;
+      const operation = jest.fn(async () => {
+        callCount++;
+        const err: any = new Error('Unique constraint failed (non-P2034)');
+        err.code = 'P2002';
+        throw err;
+      });
+
+      await expect(
+        agentEngineService.withRetry(operation, {
+          maxWallMs: 500,
+          baseDelayMs: 10,
+          capDelayMs: 50,
+        }),
+      ).rejects.toThrow('Unique constraint failed (non-P2034)');
+      expect(callCount).toBe(1);
     });
   });
 

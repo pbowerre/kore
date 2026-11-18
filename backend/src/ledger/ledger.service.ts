@@ -82,6 +82,20 @@ export class LedgerService implements OnModuleInit {
   constructor(private prisma: PrismaService) {}
 
   async onModuleInit() {
+    // Ensure compound unique index on LedgerAccount
+    try {
+      await (this.prisma as any).$runCommandRaw({
+        createIndexes: 'LedgerAccount',
+        indexes: [
+          {
+            key: { ownerType: 1, ownerId: 1, currency: 1 },
+            name: 'ownerType_ownerId_currency',
+            unique: true,
+          },
+        ],
+      });
+    } catch {}
+
     // Seed PLATFORM treasury, FEE, and PNL accounts per currency at boot
     await this.ensurePlatformAccounts(DEFAULT_CURRENCY);
   }
@@ -247,14 +261,22 @@ export class LedgerService implements OnModuleInit {
     return this.getOrCreateAgentAccount(agentId, currency, tx);
   }
 
-  async balanceOf(accountId: string, tx?: Prisma.TransactionClient): Promise<number> {
+  async balanceOf(
+    accountId: string,
+    tx?: Prisma.TransactionClient,
+    knownKind?: LedgerAccountKind,
+  ): Promise<number> {
     const client = tx || this.prisma;
-    const account = await client.ledgerAccount.findUnique({
-      where: { id: accountId },
-      select: { kind: true },
-    });
-    if (!account) {
-      throw new NotFoundException(`Ledger account not found: ${accountId}`);
+    let kind = knownKind;
+    if (!kind) {
+      const account = await client.ledgerAccount.findUnique({
+        where: { id: accountId },
+        select: { kind: true },
+      });
+      if (!account) {
+        throw new NotFoundException(`Ledger account not found: ${accountId}`);
+      }
+      kind = account.kind;
     }
 
     const entries = await client.ledgerEntry.findMany({
@@ -263,7 +285,7 @@ export class LedgerService implements OnModuleInit {
     });
 
     const isNormalDebit =
-      account.kind === LedgerAccountKind.ASSET || account.kind === LedgerAccountKind.EXPENSE;
+      kind === LedgerAccountKind.ASSET || kind === LedgerAccountKind.EXPENSE;
 
     return entries.reduce((sum, e) => {
       const isDebit = e.direction === LedgerEntryDirection.DEBIT;
@@ -527,6 +549,12 @@ export class LedgerService implements OnModuleInit {
     tradeId?: string;
     idempotencyKey?: string;
     tx: Prisma.TransactionClient;
+    incrementTradesToday?: boolean;
+    resolvedAccounts?: {
+      fee: LedgerAccount;
+      userCash: LedgerAccount;
+      agentCash: LedgerAccount;
+    };
   }): Promise<LedgerTransaction & { entries: LedgerEntry[] }> {
     const currency = params.currency || DEFAULT_CURRENCY;
     const idempotencyKey = params.idempotencyKey || `fill:${params.proposalId}`;
@@ -541,13 +569,18 @@ export class LedgerService implements OnModuleInit {
       return existing;
     }
 
-    // 2. Fetch accounts within caller's transaction
-    const { fee } = await this.ensurePlatformAccounts(currency, tx);
-    const userCash = await this.getOrCreateUserCashAccount(params.userId, currency, tx);
-    const agentCash = await this.getOrCreateAgentCashAccount(params.agentId, currency, tx);
+    // 2. Use pre-resolved accounts when supplied by caller (avoids 3 redundant serial round-trips inside tx)
+    const fee =
+      params.resolvedAccounts?.fee ?? (await this.ensurePlatformAccounts(currency, tx)).fee;
+    const userCash =
+      params.resolvedAccounts?.userCash ??
+      (await this.getOrCreateUserCashAccount(params.userId, currency, tx));
+    const agentCash =
+      params.resolvedAccounts?.agentCash ??
+      (await this.getOrCreateAgentCashAccount(params.agentId, currency, tx));
 
-    // 3. Balance verification inside transaction
-    const userBal = await this.balanceOf(userCash.id, tx);
+    // 3. Balance verification inside transaction (uses known account kind to skip redundant findUnique)
+    const userBal = await this.balanceOf(userCash.id, tx, userCash.kind);
     if (userBal < params.filledNotionalMinor) {
       throw new BadRequestException(
         `Insufficient ledger balance: available ${userBal} cents, required ${params.filledNotionalMinor} cents.`,
@@ -601,11 +634,12 @@ export class LedgerService implements OnModuleInit {
       include: { entries: true },
     });
 
-    // 6. Update user cache atomically in same transaction
+    // 6. Update user cache (and optional tradesToday counter) atomically in one write
     await tx.user.update({
       where: { id: params.userId },
       data: {
         testBalanceMinor: { decrement: params.filledNotionalMinor },
+        ...(params.incrementTradesToday ? { tradesToday: { increment: 1 } } : {}),
       },
     });
 

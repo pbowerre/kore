@@ -7,8 +7,11 @@ import {
   NotFoundException,
   HttpException,
   HttpStatus,
+  Optional,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { RedisService } from '../redis/redis.service';
 import { RiskService } from '../risk/risk.service';
 import { getTierLimits, getUtcDateKey } from '../config/tiers';
 import { AgentsService } from '../agents/agents.service';
@@ -46,6 +49,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     public structuredOutputService?: StructuredOutputService,
     public intentGateService?: IntentGateService,
     public costControlService?: CostControlService,
+    @Optional() public redisService?: RedisService,
   ) {
     if (!this.quantService) {
       this.quantService = new QuantService();
@@ -106,29 +110,54 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     }, 60000);
   }
 
-  // Automatic retry wrapper for MongoDB optimistic locking / WiredTiger WriteConflict errors
-  async withRetry<T>(operation: () => Promise<T>, maxRetries = 3, baseDelayMs = 150): Promise<T> {
+  // A1 & A2: Deadline-based retry wrapper for MongoDB WiredTiger write conflicts.
+  // Catches Prisma P2034 ONLY; non-P2034 errors rethrow immediately without retry.
+  // Max 10s wall deadline, exponential backoff with full jitter (base 50ms, cap 1000ms).
+  // On deadline exhaustion throws HTTP 409 CYCLE_CONFLICT_RETRY_EXHAUSTED.
+  async withRetry<T>(
+    operation: () => Promise<T>,
+    options: {
+      maxWallMs?: number;
+      baseDelayMs?: number;
+      capDelayMs?: number;
+    } = {},
+  ): Promise<T> {
+    const maxWallMs = options.maxWallMs ?? 10_000;
+    const baseDelayMs = options.baseDelayMs ?? 50;
+    const capDelayMs = options.capDelayMs ?? 1_000;
+    const deadline = Date.now() + maxWallMs;
     let attempt = 0;
+
     while (true) {
       try {
         return await operation();
       } catch (error: any) {
-        attempt++;
-        const errMsg = error?.message || '';
-        const isConflict =
-          errMsg.includes('write conflict') ||
-          errMsg.includes('deadlock') ||
-          errMsg.includes('WriteConflict') ||
-          error?.code === 'P2034' ||
-          error?.code === 112;
-
-        if (isConflict && attempt <= maxRetries) {
-          const delay = baseDelayMs * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 50);
-          this.logger.warn(`Database write conflict on attempt ${attempt}. Retrying in ${delay}ms...`);
-          await new Promise((resolve) => setTimeout(resolve, delay));
-          continue;
+        // Strictly catch P2034 only — never retry non-P2034 errors
+        if (error?.code !== 'P2034') {
+          throw error;
         }
-        throw error;
+
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          throw new HttpException(
+            {
+              statusCode: HttpStatus.CONFLICT,
+              code: 'CYCLE_CONFLICT_RETRY_EXHAUSTED',
+              message: `Write conflict retry deadline (${maxWallMs}ms) exhausted after ${attempt + 1} attempt(s).`,
+            },
+            HttpStatus.CONFLICT,
+          );
+        }
+
+        attempt++;
+        const expDelay = Math.min(capDelayMs, baseDelayMs * Math.pow(2, attempt - 1));
+        const jitteredDelay = Math.min(remainingMs, Math.floor(Math.random() * (expDelay + 1)));
+        this.logger.warn(
+          `Database write conflict (P2034) on attempt ${attempt}. Retrying in ${jitteredDelay}ms (remaining wall: ${remainingMs}ms)...`,
+        );
+        if (jitteredDelay > 0) {
+          await new Promise((resolve) => setTimeout(resolve, jitteredDelay));
+        }
       }
     }
   }
@@ -614,6 +643,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       const isOutsideBand = this.costControlService!.isEdgeOutsideBand(edge, minEdgeRequired, 15.0);
 
       let reasoningText: string;
+      const spentTokens: Array<{ model: string; tokens: number }> = [];
       if (isOutsideBand) {
         // Edge-band skip produces a complete proposal with NO model call
         reasoningText = `Deterministic evaluation: edge ${edge}% is more than 15 points outside agent target band (${minEdgeRequired}%). Model call skipped.`;
@@ -628,6 +658,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           market.id,
           market.volumeUsd,
           market.yesPriceMillis,
+          spentTokens,
         );
       }
 
@@ -704,11 +735,14 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
       // 3.5 Invariant 2 Rejection Code: TRADE_LIMIT — daily trade counter keyed (userId, UTC date), resets midnight UTC
       if (userId) {
-        const user = await this.prisma.user.findUnique({
-          where: { id: userId },
-          select: { plan: true },
-        });
-        const userPlan = user?.plan || 'FREE';
+        let userPlan = userId === agent.ownerId ? ownerPlan : undefined;
+        if (!userPlan) {
+          const user = await this.prisma.user.findUnique({
+            where: { id: userId },
+            select: { plan: true },
+          });
+          userPlan = user?.plan || 'FREE';
+        }
         const tier = getTierLimits(userPlan);
 
         if (tier.tradesPerDay !== null) {
@@ -781,9 +815,14 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
       // 5. Invariant 2 Rejection Code: INSUFFICIENT_BALANCE (only applies to BUY legs)
       const orderSide: OrderSide = action === 'BUY_YES' || action === 'BUY_NO' ? 'BUY' : 'SELL';
+      let cachedUserCashAccount: any = undefined;
       if (userId && orderSide === 'BUY') {
-        const userCashAccount = await this.ledgerService!.getOrCreateUserCashAccount(userId);
-        const userBal = await this.ledgerService!.balanceOf(userCashAccount.id);
+        cachedUserCashAccount = await this.ledgerService!.getOrCreateUserCashAccount(userId);
+        const userBal = await this.ledgerService!.balanceOf(
+          cachedUserCashAccount.id,
+          undefined,
+          cachedUserCashAccount.kind,
+        );
         if (userBal < allocatedSizeMinor) {
           await this.prisma.tradeProposal.update({
             where: { id: proposal.id },
@@ -851,22 +890,85 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         data: { status: 'APPROVED' },
       });
 
-      // 7–11. Atomically apply fill (Trade + Position + Ledger postings + Stats) in a single Mongo transaction
-      const { trade } = await this.applyFill({
-        fillId: options?.fillId ?? proposal.id,
-        agentId,
-        marketId: market.id,
-        userId,
-        action,
-        sizeMinor: allocatedSizeMinor,
-        filledNotionalMinor: fillResult.filledNotionalMinor,
-        filledQtyMilli: fillResult.filledQtyMilli,
-        priceMillis: fillResult.fillVwapMillis,
-        feeMinor: fillResult.feeMinor,
-        slippageMinor: fillResult.slippageMinor,
-        partial: fillResult.partial,
-        executionMode: agent.executionMode,
-      });
+      // Pre-resolve ledger accounts outside the per-agent lock critical section
+      let preResolvedAccounts:
+        | { fee: any; userCash: any; agentCash: any }
+        | undefined;
+      if (userId && this.ledgerService) {
+        const [{ fee }, userCash, agentCash] = await Promise.all([
+          this.ledgerService.ensurePlatformAccounts('USD'),
+          cachedUserCashAccount
+            ? Promise.resolve(cachedUserCashAccount)
+            : this.ledgerService.getOrCreateUserCashAccount(userId, 'USD'),
+          this.ledgerService.getOrCreateAgentCashAccount(agentId, 'USD'),
+        ]);
+        preResolvedAccounts = { fee, userCash, agentCash };
+      }
+
+      // 7–11. Acquire per-agent Redis lock (cycle:lock:${agentId}, SET NX EX 30, 15s bounded wait)
+      // before atomically applying the fill in a single MongoDB transaction.
+      // applyFill's P2034 retry stays active as the backstop for cross-agent/shared-account contention.
+      // On terminal failure (409 CYCLE_AGENT_BUSY, 409 CYCLE_CONFLICT_RETRY_EXHAUSTED, or tx abort),
+      // transition proposal to FAILED, refund spent tokens, and release the lock in finally.
+      let trade: Trade;
+      let cycleLockInfo: { token: string; ticketId: string; heartbeat?: NodeJS.Timeout } | null = null;
+      try {
+        cycleLockInfo = await this.acquireAgentCycleLock(agentId);
+        const applied = await this.applyFill({
+          fillId: options?.fillId ?? proposal.id,
+          agentId,
+          marketId: market.id,
+          userId,
+          action,
+          sizeMinor: allocatedSizeMinor,
+          filledNotionalMinor: fillResult.filledNotionalMinor,
+          filledQtyMilli: fillResult.filledQtyMilli,
+          priceMillis: fillResult.fillVwapMillis,
+          feeMinor: fillResult.feeMinor,
+          slippageMinor: fillResult.slippageMinor,
+          partial: fillResult.partial,
+          executionMode: agent.executionMode,
+          resolvedAccounts: preResolvedAccounts,
+        });
+        trade = applied.trade;
+      } catch (err: any) {
+        const errResp = typeof err?.getResponse === 'function' ? err.getResponse() : null;
+        const failureCode =
+          (typeof errResp === 'object' && errResp?.code) ||
+          (err?.message?.includes('Insufficient ledger balance')
+            ? 'INSUFFICIENT_BALANCE'
+            : 'EXECUTION_FAILED');
+        const failureReason =
+          (typeof errResp === 'object' && errResp?.message) ||
+          err?.message ||
+          'Fill execution failed';
+
+        // A3: Transition APPROVED proposal to FAILED with explicit reason
+        await this.prisma.tradeProposal
+          .update({
+            where: { id: proposal.id },
+            data: {
+              status: 'FAILED',
+              failureCode,
+              failureRule: failureCode === 'CYCLE_AGENT_BUSY' ? 'cycleLock' : 'applyFill',
+              reasoning: `${proposal.reasoning || ''} [FAILED: ${failureCode} — ${failureReason}]`.trim(),
+            },
+          })
+          .catch(() => {});
+
+        // A4: Refund tokens spent for this proposal on terminal failure
+        if (this.costControlService && spentTokens.length > 0) {
+          for (const spend of spentTokens) {
+            await this.costControlService.refundTokens(spend.model, spend.tokens);
+          }
+        }
+
+        throw err;
+      } finally {
+        if (cycleLockInfo) {
+          await this.releaseAgentCycleLock(agentId, cycleLockInfo);
+        }
+      }
 
       await this.prisma.reasoningEvent.create({
         data: {
@@ -910,6 +1012,11 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     slippageMinor?: number;
     partial?: boolean;
     executionMode?: ExecutionMode;
+    resolvedAccounts?: {
+      fee: any;
+      userCash: any;
+      agentCash: any;
+    };
   }): Promise<{
     idempotentReplay: boolean;
     trade: Trade;
@@ -924,20 +1031,25 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     const outcome = params.action === 'BUY_YES' || params.action === 'SELL_YES' ? 'YES' : 'NO';
     const executionMode = params.executionMode ?? ExecutionMode.PAPER;
 
-    // Ensure platform accounts exist before entering the multi-document transaction
-    if (params.userId && this.ledgerService) {
-      await this.ledgerService.ensurePlatformAccounts('USD');
-      await this.ledgerService.getOrCreateUserCashAccount(params.userId, 'USD');
-      await this.ledgerService.getOrCreateAgentCashAccount(params.agentId, 'USD');
+    // Ensure platform/user/agent accounts exist before entering the multi-document transaction
+    let resolvedAccounts = params.resolvedAccounts;
+    if (params.userId && this.ledgerService && !resolvedAccounts) {
+      const [{ fee }, userCash, agentCash] = await Promise.all([
+        this.ledgerService.ensurePlatformAccounts('USD'),
+        this.ledgerService.getOrCreateUserCashAccount(params.userId, 'USD'),
+        this.ledgerService.getOrCreateAgentCashAccount(params.agentId, 'USD'),
+      ]);
+      resolvedAccounts = { fee, userCash, agentCash };
     }
 
-    const maxRetries =
-      process.env.APPLY_FILL_MAX_RETRIES !== undefined
-        ? Number(process.env.APPLY_FILL_MAX_RETRIES)
-        : 3;
+    const maxWallMs =
+      process.env.APPLY_FILL_RETRY_DEADLINE_MS !== undefined
+        ? Number(process.env.APPLY_FILL_RETRY_DEADLINE_MS)
+        : 100_000; // A1: Cap cycle wall time at 100s (< 120s lock TTL)
 
-    return await this.withRetry(() =>
-      this.prisma.$transaction(async (tx) => {
+    return await this.withRetry(
+      () =>
+        this.prisma.$transaction(async (tx) => {
         // 1. Fill idempotency check inside the transaction
         const existingTrade = await tx.trade.findFirst({
           where: { fillId: params.fillId },
@@ -1077,16 +1189,17 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
               filledNotionalMinor: params.filledNotionalMinor,
               feeMinor,
               tx,
+              incrementTradesToday: true,
+              resolvedAccounts,
             });
-          }
-
-          // 5a. Update User & Agent counters inside the SAME transaction
-          if (params.userId) {
+          } else if (params.userId) {
             await tx.user.update({
               where: { id: params.userId },
               data: { tradesToday: { increment: 1 } },
             });
           }
+
+          // 5a. Update Agent counter inside the SAME transaction
           await tx.agent.update({
             where: { id: params.agentId },
             data: { totalTrades: { increment: 1 } },
@@ -1116,9 +1229,20 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
               },
             });
 
-        if (!existingPos || existingPos.status !== 'OPEN') {
+        if (!existingPos) {
           throw new BadRequestException(
             `No OPEN ${outcome} position found for agent ${params.agentId} on market ${params.marketId}.`,
+          );
+        }
+
+        if (existingPos.status !== 'OPEN') {
+          throw new HttpException(
+            {
+              statusCode: HttpStatus.CONFLICT,
+              code: 'POSITION_ALREADY_CLOSED',
+              message: `Position is already closed: ${existingPos.id}`,
+            },
+            HttpStatus.CONFLICT,
           );
         }
 
@@ -1253,8 +1377,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           proceedsMinor,
           feeMinor,
         };
-      }, TRANSACTION_OPTIONS),
-      maxRetries,
+        }, TRANSACTION_OPTIONS),
+      { maxWallMs },
     );
   }
 
@@ -1281,7 +1405,14 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException(`Position not found: ${positionId}`);
     }
     if (position.status !== 'OPEN') {
-      throw new BadRequestException(`Position is already closed: ${positionId}`);
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.CONFLICT,
+          code: 'POSITION_ALREADY_CLOSED',
+          message: `Position is already closed: ${positionId}`,
+        },
+        HttpStatus.CONFLICT,
+      );
     }
 
     let snapshot: BookSnapshotInput;
@@ -1347,6 +1478,17 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       partial: fillResult.partial,
       executionMode: position.agent.executionMode,
     });
+
+    if (applied.idempotentReplay) {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.CONFLICT,
+          code: 'POSITION_ALREADY_CLOSED',
+          message: `Position was already closed concurrently: ${positionId}`,
+        },
+        HttpStatus.CONFLICT,
+      );
+    }
 
     return {
       success: true,
@@ -1639,6 +1781,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     marketId?: string,
     volumeUsd?: number,
     priceMillis?: number,
+    spendTracker?: Array<{ model: string; tokens: number }>,
   ): Promise<string> {
     const effectiveMarketId = marketId || agentName;
     const effectivePriceMillis = priceMillis ?? Math.round(yesPrice * 1000);
@@ -1674,6 +1817,7 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
         if (!bucketCheck.allowed) {
           continue;
         }
+        spendTracker?.push({ model, tokens: 50 });
       }
 
       const rationale = await this.executeLlmTier(model, prompt);
@@ -1703,6 +1847,232 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
       );
     }
     return fallbackRationale;
+  }
+
+  private static readonly ENQUEUE_AND_ACQUIRE_TICKET_LUA = `
+    local ticketKey = KEYS[1]
+    local servingKey = KEYS[2]
+    local lockKey = KEYS[3]
+    local lockToken = ARGV[1]
+    local ttl = tonumber(ARGV[2])
+
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if not redis.call("EXISTS", servingKey) then
+      redis.call("SET", servingKey, "1", "EX", ttl)
+      serving = 1
+    end
+
+    local ticket = redis.call("INCR", ticketKey)
+    redis.call("EXPIRE", ticketKey, ttl)
+
+    if ticket == serving and redis.call("GET", lockKey) == false then
+      redis.call("SET", lockKey, lockToken, "EX", ttl)
+      return {ticket, 1}
+    end
+
+    return {ticket, 0}
+  `;
+
+  private static readonly TRY_ACQUIRE_TICKET_LUA = `
+    local servingKey = KEYS[1]
+    local lockKey = KEYS[2]
+    local myTicket = tonumber(ARGV[1])
+    local lockToken = ARGV[2]
+    local ttl = tonumber(ARGV[3])
+
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if serving >= myTicket then
+      if redis.call("GET", lockKey) == false then
+        redis.call("SET", lockKey, lockToken, "EX", ttl)
+        return 1
+      end
+    end
+    return 0
+  `;
+
+  private static readonly RELEASE_TICKET_LUA = `
+    local servingKey = KEYS[1]
+    local lockKey = KEYS[2]
+    local lockToken = ARGV[1]
+    local myTicket = tonumber(ARGV[2])
+
+    if redis.call("GET", lockKey) == lockToken then
+      redis.call("DEL", lockKey)
+    end
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if serving <= myTicket then
+      redis.call("SET", servingKey, tostring(myTicket + 1), "EX", 120)
+    end
+    return 1
+  `;
+
+  private static readonly TIMEOUT_TICKET_LUA = `
+    local servingKey = KEYS[1]
+    local myTicket = tonumber(ARGV[1])
+
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if serving == myTicket then
+      redis.call("SET", servingKey, tostring(myTicket + 1), "EX", 120)
+    end
+    return 1
+  `;
+
+  private static readonly RENEW_CYCLE_LOCK_LUA = `
+    if redis.call("GET", KEYS[1]) == ARGV[1] then
+      return redis.call("EXPIRE", KEYS[1], ARGV[2])
+    else
+      return 0
+    end
+  `;
+
+  /**
+   * Acquires per-agent Redis lock `cycle:lock:${agentId}` with:
+   * - A1: 120s TTL with a 10s heartbeat renewal while held (cycle wall time capped at 100s).
+   * - A2: FIFO per-agent monotonic ticket counter (`cycle:ticket:${agentId}`, `cycle:serving:${agentId}`).
+   * Bounded wait up to 15s (overrideable via CYCLE_LOCK_WAIT_MS).
+   * Throws HTTP 409 CYCLE_AGENT_BUSY if still held past the wait deadline.
+   * Falls through cleanly to applyFill's P2034 retry backstop if Redis is unavailable.
+   */
+  private async acquireAgentCycleLock(agentId: string): Promise<{
+    token: string;
+    ticket: number;
+    heartbeat: NodeJS.Timeout;
+  } | null> {
+    const client = this.redisService?.getClient?.();
+    if (!client || client.status !== 'ready') {
+      return null;
+    }
+
+    const ticketKey = `cycle:ticket:${agentId}`;
+    const servingKey = `cycle:serving:${agentId}`;
+    const lockKey = `cycle:lock:${agentId}`;
+    const lockToken = randomUUID();
+    const lockTtlSec = 120; // A1: Raised TTL to 120s
+    const maxWaitMs =
+      process.env.CYCLE_LOCK_WAIT_MS !== undefined
+        ? Number(process.env.CYCLE_LOCK_WAIT_MS)
+        : 15_000;
+    const deadlineMs = Date.now() + Math.max(0, maxWaitMs);
+    let consecutiveRedisErrors = 0;
+
+    let myTicket: number;
+    try {
+      const res = (await client.eval(
+        AgentEngineService.ENQUEUE_AND_ACQUIRE_TICKET_LUA,
+        3,
+        ticketKey,
+        servingKey,
+        lockKey,
+        lockToken,
+        lockTtlSec,
+      )) as [number, number];
+
+      myTicket = Number(res[0]);
+      if (res[1] === 1) {
+        // Acquired immediately on turn
+        const heartbeat = setInterval(async () => {
+          try {
+            await client.eval(
+              AgentEngineService.RENEW_CYCLE_LOCK_LUA,
+              1,
+              lockKey,
+              lockToken,
+              lockTtlSec,
+            );
+          } catch {}
+        }, 10_000);
+        heartbeat.unref();
+
+        return { token: lockToken, ticket: myTicket, heartbeat };
+      }
+    } catch (err: any) {
+      this.logger.warn(`Redis cycle ticket error for agent ${agentId}: ${err?.message}`);
+      return null;
+    }
+
+    while (true) {
+      try {
+        const acquired = (await client.eval(
+          AgentEngineService.TRY_ACQUIRE_TICKET_LUA,
+          2,
+          servingKey,
+          lockKey,
+          myTicket,
+          lockToken,
+          lockTtlSec,
+        )) as number;
+
+        if (acquired === 1) {
+          const heartbeat = setInterval(async () => {
+            try {
+              await client.eval(
+                AgentEngineService.RENEW_CYCLE_LOCK_LUA,
+                1,
+                lockKey,
+                lockToken,
+                lockTtlSec,
+              );
+            } catch {}
+          }, 10_000);
+          heartbeat.unref();
+
+          return { token: lockToken, ticket: myTicket, heartbeat };
+        }
+        consecutiveRedisErrors = 0;
+      } catch (err: any) {
+        consecutiveRedisErrors++;
+        if (consecutiveRedisErrors >= 3) {
+          this.logger.warn(
+            `Redis cycle lock unavailable for agent ${agentId} (${err?.message}); falling back to P2034 retry backstop.`,
+          );
+          await client.eval(AgentEngineService.TIMEOUT_TICKET_LUA, 1, servingKey, myTicket).catch(() => {});
+          return null;
+        }
+      }
+
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        await client.eval(AgentEngineService.TIMEOUT_TICKET_LUA, 1, servingKey, myTicket).catch(() => {});
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.CONFLICT,
+            code: 'CYCLE_AGENT_BUSY',
+            message: `Agent ${agentId} cycle lock remained held after ${maxWaitMs}ms wait`,
+          },
+          HttpStatus.CONFLICT,
+        );
+      }
+
+      // Sub-millisecond FIFO handoff: yield to event loop so the next ticket acquires on the very next tick
+      await new Promise((r) => setImmediate(r));
+    }
+  }
+
+  private async releaseAgentCycleLock(
+    agentId: string,
+    lockInfo: { token: string; ticket: number; heartbeat?: NodeJS.Timeout },
+  ): Promise<void> {
+    if (lockInfo.heartbeat) {
+      clearInterval(lockInfo.heartbeat);
+    }
+    const client = this.redisService?.getClient?.();
+    if (!client || client.status !== 'ready') {
+      return;
+    }
+    const servingKey = `cycle:serving:${agentId}`;
+    const lockKey = `cycle:lock:${agentId}`;
+    try {
+      await client.eval(
+        AgentEngineService.RELEASE_TICKET_LUA,
+        2,
+        servingKey,
+        lockKey,
+        lockInfo.token,
+        lockInfo.ticket,
+      );
+    } catch (err: any) {
+      this.logger.warn(`Failed to release cycle lock ${lockKey}: ${err?.message}`);
+    }
   }
 
   /**

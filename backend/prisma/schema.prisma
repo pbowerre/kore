@@ -220,6 +220,7 @@ enum ProposalStatus {
   PENDING
   APPROVED
   REJECTED
+  FAILED
 }
 
 model Trade {
