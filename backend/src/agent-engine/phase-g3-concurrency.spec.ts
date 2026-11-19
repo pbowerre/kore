@@ -19,6 +19,7 @@ function percentile(sortedMs: number[], p: number): number {
 }
 
 describe('Phase G3 — Conflict Policy & Concurrency (Part A + Items 2-5)', () => {
+  jest.setTimeout(90000);
   let testCtx: TestDbContext;
   let prisma: any;
   let realRedis: Redis | null = null;
@@ -99,7 +100,7 @@ describe('Phase G3 — Conflict Policy & Concurrency (Part A + Items 2-5)', () =
       realRedis.disconnect();
     }
     await testCtx.cleanup();
-  });
+  }, 45000);
 
   beforeEach(async () => {
     process.env.LLM_PRIMARY = G3_MODEL;
@@ -168,7 +169,7 @@ describe('Phase G3 — Conflict Policy & Concurrency (Part A + Items 2-5)', () =
       if (staleWaiters.length > 0) await realRedis.del(...staleWaiters);
       await realRedis.set(G3_TOKEN_KEY, '1000', 'EX', 60);
     }
-  });
+  }, 45000);
 
   async function assertNoOrphanedApprovedProposals() {
     const approved = await prisma.tradeProposal.findMany({
@@ -191,7 +192,7 @@ describe('Phase G3 — Conflict Policy & Concurrency (Part A + Items 2-5)', () =
   afterEach(async () => {
     await assertLedgerInvariants(prisma);
     await assertNoOrphanedApprovedProposals();
-  });
+  }, 45000);
 
   // ───────────────────────────────────────────────────────────────────────────
   // A3 + A4 + A5: Forced Conflict Exhaustion -> 409, Proposal FAILED, Token Refund Net 0

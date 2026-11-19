@@ -235,6 +235,7 @@ model Trade {
   size              Float    @default(0.0)
   sizeMinor         Int
   filledNotionalMinor Int    @default(0)
+  unfilledNotionalMinor Int? @default(0)
   // NOTE: backfilled during migration:price-mills:v2 — already matches millis/1000, do not re-convert.
   // DEPRECATED: read priceMillis
   price             Float    @default(0.0)
@@ -243,6 +244,7 @@ model Trade {
   pnl               Float?   @default(0.0)
   pnlMinor          Int?     @default(0)
   filledQtyMilli    Int?     @default(0)
+  unfilledQtyMilli  Int?     @default(0)
   fillVwapMillis    Int?     @default(0)
   feeMinor          Int?     @default(0)
   slippageMinor     Int?     @default(0)

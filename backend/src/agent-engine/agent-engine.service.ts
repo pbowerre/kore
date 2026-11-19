@@ -19,7 +19,7 @@ import { MarketsService } from '../markets/markets.service';
 import { QuantService } from '../trading/quant.service';
 import { LedgerService, TRANSACTION_OPTIONS } from '../ledger/ledger.service';
 import { FillSimulator, BookSnapshotInput, FillResult, OrderSide } from '../trading/fill-simulator';
-import { BookFeedService } from '../trading/book-feed.service';
+import { BookFeedService, validateOrderbook } from '../trading/book-feed.service';
 import { ExecutionMode, Position, Trade, TradeProposal } from '@prisma/client';
 import { toMinor, fromMinor, toMillis, fromMillis } from '../common/money';
 import { CircuitBreaker } from '../common/circuit-breaker';
@@ -435,9 +435,11 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         confidence?: number;
         suggestedSizeMinor?: number;
         snapshotInput?: BookSnapshotInput;
+        snapshot?: BookSnapshotInput;
         edge?: number;
       };
       snapshotInput?: BookSnapshotInput;
+      snapshot?: BookSnapshotInput;
       now?: Date | number;
       feeBps?: number;
       fillId?: string;
@@ -504,10 +506,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
       // 1. Capture BookSnapshot immediately before evaluation and persist it
       let snapshot: BookSnapshotInput;
-      if (options?.proposalOverride?.snapshotInput) {
-        snapshot = options.proposalOverride.snapshotInput;
-      } else if (options?.snapshotInput) {
-        snapshot = options.snapshotInput;
+      if (options?.proposalOverride?.snapshotInput || (options?.proposalOverride as any)?.snapshot) {
+        snapshot = (options?.proposalOverride?.snapshotInput || (options?.proposalOverride as any)?.snapshot)!;
+      } else if (options?.snapshotInput || options?.snapshot) {
+        snapshot = (options?.snapshot || options?.snapshotInput)!;
       } else {
         try {
           const persisted = await this.captureAndPersistBookSnapshot(market.id);
@@ -551,6 +553,45 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           });
           continue;
         }
+      }
+
+      // B3 & B2: Validate orderbook using validateOrderbook before evaluating edge or creating proposal
+      const agentEdgeMills = agent.strategy?.minProbabilityEdge
+        ? Math.round(agent.strategy.minProbabilityEdge * 10)
+        : undefined;
+      const validation = validateOrderbook(snapshot, agentEdgeMills);
+      if (!validation.valid) {
+        await this.prisma.tradeProposal.create({
+          data: {
+            agentId,
+            marketId: market.id,
+            action,
+            estimatedProbability: 0.5,
+            marketProbability: marketYesPrice,
+            edge: 0,
+            confidence: 0,
+            suggestedSizeMinor: 0,
+            status: 'REJECTED',
+            failureCode: validation.code,
+            failureRule:
+              validation.code === 'STALE_BOOK'
+                ? 'staleAfterMs'
+                : validation.code === 'CROSSED_BOOK'
+                ? 'crossedBookCheck'
+                : 'degenerateBookValidation',
+            reasoning: `Orderbook skipped with ${validation.code}: ${validation.message}`,
+          },
+        });
+        await this.prisma.reasoningEvent.create({
+          data: {
+            agentId,
+            marketId: market.id,
+            type: 'REJECTED',
+            message: `Orderbook skipped with ${validation.code}: ${validation.message}`,
+            metadata: { failureCode: validation.code, message: validation.message },
+          },
+        });
+        continue;
       }
 
       // Model probability from proposal / override or deterministic strategy estimate (no synthesized randomness)
@@ -845,23 +886,40 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      // 6. Invariant 2 Rejection Codes: STALE_BOOK, CROSSED_BOOK via FillSimulator
+      // 6. Fill Simulator matching with Touch Capping (B4) and Staleness/Integrity validation (B2/B3)
       let fillResult: FillResult;
       try {
         fillResult = FillSimulator.simulate(snapshot, orderSide, allocatedSizeMinor, {
           now: options?.now,
           feeBps: options?.feeBps ?? 0,
+          capAtTouch: true,
+          agentEdgeMills,
         });
       } catch (err: any) {
         const errMsg = err?.message || '';
         let failureCode = 'SIMULATION_ERROR';
         let failureRule = 'fillSimulator';
-        if (errMsg.toLowerCase().includes('stale')) {
+        if (errMsg.includes('STALE_BOOK')) {
           failureCode = 'STALE_BOOK';
           failureRule = 'staleAfterMs';
-        } else if (errMsg.toLowerCase().includes('crossed')) {
+        } else if (errMsg.includes('CROSSED_BOOK')) {
           failureCode = 'CROSSED_BOOK';
           failureRule = 'crossedBookCheck';
+        } else if (errMsg.includes('EMPTY_BOOK')) {
+          failureCode = 'EMPTY_BOOK';
+          failureRule = 'emptyBookCheck';
+        } else if (errMsg.includes('ONE_SIDED_BOOK')) {
+          failureCode = 'ONE_SIDED_BOOK';
+          failureRule = 'oneSidedBookCheck';
+        } else if (errMsg.includes('ZERO_TOUCH_SIZE')) {
+          failureCode = 'ZERO_TOUCH_SIZE';
+          failureRule = 'zeroTouchCheck';
+        } else if (errMsg.includes('SPREAD_WIDER_THAN_EDGE')) {
+          failureCode = 'SPREAD_WIDER_THAN_EDGE';
+          failureRule = 'spreadEdgeCheck';
+        } else if (errMsg.includes('CLOB_CIRCUIT_BREAKER_OPEN')) {
+          failureCode = 'CLOB_CIRCUIT_BREAKER_OPEN';
+          failureRule = 'circuitBreaker';
         }
 
         await this.prisma.tradeProposal.update({
@@ -922,7 +980,9 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           action,
           sizeMinor: allocatedSizeMinor,
           filledNotionalMinor: fillResult.filledNotionalMinor,
+          unfilledNotionalMinor: fillResult.unfilledNotionalMinor,
           filledQtyMilli: fillResult.filledQtyMilli,
+          unfilledQtyMilli: fillResult.unfilledQtyMilli,
           priceMillis: fillResult.fillVwapMillis,
           feeMinor: fillResult.feeMinor,
           slippageMinor: fillResult.slippageMinor,
@@ -1006,7 +1066,9 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     action: 'BUY_YES' | 'BUY_NO' | 'SELL_YES' | 'SELL_NO';
     sizeMinor: number;
     filledNotionalMinor: number;
+    unfilledNotionalMinor?: number;
     filledQtyMilli: number;
+    unfilledQtyMilli?: number;
     priceMillis: number;
     feeMinor?: number;
     slippageMinor?: number;
@@ -1164,11 +1226,13 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
               size: fromMinor(params.sizeMinor),
               sizeMinor: params.sizeMinor,
               filledNotionalMinor: params.filledNotionalMinor,
+              unfilledNotionalMinor: params.unfilledNotionalMinor ?? Math.max(0, params.sizeMinor - params.filledNotionalMinor),
               price: fromMillis(params.priceMillis),
               priceMillis: params.priceMillis,
               pnl: 0,
               pnlMinor: 0,
               filledQtyMilli: params.filledQtyMilli,
+              unfilledQtyMilli: params.unfilledQtyMilli ?? 0,
               fillVwapMillis: params.priceMillis,
               feeMinor,
               slippageMinor: params.slippageMinor ?? 0,
@@ -1324,11 +1388,13 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
             size: fromMinor(params.sizeMinor),
             sizeMinor: params.sizeMinor,
             filledNotionalMinor: proceedsMinor,
+            unfilledNotionalMinor: params.unfilledNotionalMinor ?? Math.max(0, params.sizeMinor - proceedsMinor),
             price: fromMillis(params.priceMillis),
             priceMillis: params.priceMillis,
             pnl: fromMinor(realizedPnLMinor),
             pnlMinor: realizedPnLMinor,
             filledQtyMilli: params.filledQtyMilli,
+            unfilledQtyMilli: params.unfilledQtyMilli ?? 0,
             fillVwapMillis: params.priceMillis,
             feeMinor,
             slippageMinor: params.slippageMinor ?? 0,

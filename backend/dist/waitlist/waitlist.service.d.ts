@@ -17,8 +17,8 @@ export declare class WaitlistService {
     getAll(): Promise<{
         total: number;
         entries: {
-            name: string;
             id: string;
+            name: string;
             createdAt: Date;
             email: string;
             referralCode: string;

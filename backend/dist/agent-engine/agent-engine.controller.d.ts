@@ -120,10 +120,12 @@ export declare class AgentEngineController {
         fillId: string | null;
         action: string;
         filledNotionalMinor: number;
+        unfilledNotionalMinor: number | null;
         price: number;
         pnl: number | null;
         pnlMinor: number | null;
         filledQtyMilli: number | null;
+        unfilledQtyMilli: number | null;
         fillVwapMillis: number | null;
         feeMinor: number | null;
         slippageMinor: number | null;

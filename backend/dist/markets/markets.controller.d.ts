@@ -4,12 +4,10 @@ export declare class MarketsController {
     constructor(marketsService: MarketsService);
     findAll(): Promise<{
         id: string;
-        status: string;
-        createdAt: Date;
-        description: string | null;
-        updatedAt: Date;
         title: string;
+        description: string | null;
         category: string;
+        status: string;
         yesPrice: number;
         yesPriceMillis: number;
         noPrice: number;
@@ -22,6 +20,8 @@ export declare class MarketsController {
         source: string;
         yesTokenId: string | null;
         noTokenId: string | null;
+        createdAt: Date;
+        updatedAt: Date;
     }[]>;
     seed(): Promise<{
         count: number;
@@ -48,12 +48,10 @@ export declare class MarketsController {
         }[];
     } & {
         id: string;
-        status: string;
-        createdAt: Date;
-        description: string | null;
-        updatedAt: Date;
         title: string;
+        description: string | null;
         category: string;
+        status: string;
         yesPrice: number;
         yesPriceMillis: number;
         noPrice: number;
@@ -66,5 +64,7 @@ export declare class MarketsController {
         source: string;
         yesTokenId: string | null;
         noTokenId: string | null;
+        createdAt: Date;
+        updatedAt: Date;
     }>;
 }

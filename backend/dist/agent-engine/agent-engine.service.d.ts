@@ -1,5 +1,6 @@
 import { OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { RedisService } from '../redis/redis.service';
 import { RiskService } from '../risk/risk.service';
 import { AgentsService } from '../agents/agents.service';
 import { MarketsService } from '../markets/markets.service';
@@ -25,16 +26,21 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
     structuredOutputService?: StructuredOutputService | undefined;
     intentGateService?: IntentGateService | undefined;
     costControlService?: CostControlService | undefined;
+    redisService?: RedisService | undefined;
     private readonly logger;
     readonly circuitBreaker: CircuitBreaker;
     private backgroundTimeout;
     private reasoningCache;
-    constructor(prisma: PrismaService, riskService: RiskService, agentsService: AgentsService, marketsService: MarketsService, quantService?: QuantService | undefined, ledgerService?: LedgerService | undefined, bookFeedService?: BookFeedService | undefined, reasoningContextService?: ReasoningContextService | undefined, structuredOutputService?: StructuredOutputService | undefined, intentGateService?: IntentGateService | undefined, costControlService?: CostControlService | undefined);
+    constructor(prisma: PrismaService, riskService: RiskService, agentsService: AgentsService, marketsService: MarketsService, quantService?: QuantService | undefined, ledgerService?: LedgerService | undefined, bookFeedService?: BookFeedService | undefined, reasoningContextService?: ReasoningContextService | undefined, structuredOutputService?: StructuredOutputService | undefined, intentGateService?: IntentGateService | undefined, costControlService?: CostControlService | undefined, redisService?: RedisService | undefined);
     onModuleInit(): Promise<void>;
     onModuleDestroy(): void;
     private startBackgroundTradingLoop;
     private scheduleNextCycle;
-    withRetry<T>(operation: () => Promise<T>, maxRetries?: number, baseDelayMs?: number): Promise<T>;
+    withRetry<T>(operation: () => Promise<T>, options?: {
+        maxWallMs?: number;
+        baseDelayMs?: number;
+        capDelayMs?: number;
+    }): Promise<T>;
     seedMarketsAndAgentsIfEmpty(): Promise<void>;
     runAllActiveCycles(): Promise<void>;
     captureAndPersistBookSnapshot(marketId: string, options?: {
@@ -86,9 +92,11 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
             confidence?: number;
             suggestedSizeMinor?: number;
             snapshotInput?: BookSnapshotInput;
+            snapshot?: BookSnapshotInput;
             edge?: number;
         };
         snapshotInput?: BookSnapshotInput;
+        snapshot?: BookSnapshotInput;
         now?: Date | number;
         feeBps?: number;
         fillId?: string;
@@ -141,12 +149,19 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         action: 'BUY_YES' | 'BUY_NO' | 'SELL_YES' | 'SELL_NO';
         sizeMinor: number;
         filledNotionalMinor: number;
+        unfilledNotionalMinor?: number;
         filledQtyMilli: number;
+        unfilledQtyMilli?: number;
         priceMillis: number;
         feeMinor?: number;
         slippageMinor?: number;
         partial?: boolean;
         executionMode?: ExecutionMode;
+        resolvedAccounts?: {
+            fee: any;
+            userCash: any;
+            agentCash: any;
+        };
     }): Promise<{
         idempotentReplay: boolean;
         trade: Trade;
@@ -266,10 +281,12 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         fillId: string | null;
         action: string;
         filledNotionalMinor: number;
+        unfilledNotionalMinor: number | null;
         price: number;
         pnl: number | null;
         pnlMinor: number | null;
         filledQtyMilli: number | null;
+        unfilledQtyMilli: number | null;
         fillVwapMillis: number | null;
         feeMinor: number | null;
         slippageMinor: number | null;
@@ -336,7 +353,17 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         } | undefined;
     }>;
     executeLlmTier(model: string, prompt: string, timeoutMs?: number): Promise<string | null>;
-    generateAgentReasoningWithLLM(agentName: string, specialty: string, marketTitle: string, yesPrice: number, action: string, edge: number, marketId?: string, volumeUsd?: number, priceMillis?: number): Promise<string>;
+    generateAgentReasoningWithLLM(agentName: string, specialty: string, marketTitle: string, yesPrice: number, action: string, edge: number, marketId?: string, volumeUsd?: number, priceMillis?: number, spendTracker?: Array<{
+        model: string;
+        tokens: number;
+    }>): Promise<string>;
+    private static readonly ENQUEUE_AND_ACQUIRE_TICKET_LUA;
+    private static readonly TRY_ACQUIRE_TICKET_LUA;
+    private static readonly RELEASE_TICKET_LUA;
+    private static readonly TIMEOUT_TICKET_LUA;
+    private static readonly RENEW_CYCLE_LOCK_LUA;
+    private acquireAgentCycleLock;
+    private releaseAgentCycleLock;
     runGlobalCycle(agentIds: string[], userId?: string): Promise<({
         success: boolean;
         role: string;

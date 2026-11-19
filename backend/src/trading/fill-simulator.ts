@@ -21,6 +21,8 @@ export type OrderSide = 'BUY' | 'SELL';
 export interface SimulateFillOptions {
   feeBps?: number;               // Basis points fee (1 bps = 0.01% = 0.0001). Default: 0.
   now?: Date | string | number;  // Evaluation timestamp for pure staleness checks.
+  capAtTouch?: boolean;          // B4: Cap fill size at size resting at the touch level
+  agentEdgeMills?: number;       // B3: For spread wider than edge check
 }
 
 export interface ConsumedLevel {
@@ -31,7 +33,9 @@ export interface ConsumedLevel {
 
 export interface FillResult {
   filledNotionalMinor: number;
+  unfilledNotionalMinor: number;
   filledQtyMilli: number;
+  unfilledQtyMilli: number;
   fillVwapMillis: number;
   slippageMinor: number;
   feeMinor: number;
@@ -48,7 +52,7 @@ export class FillSimulator {
    * @param snapshot BookSnapshot containing bids, asks, or levels
    * @param side 'BUY' (matches against asks) or 'SELL' (matches against bids)
    * @param requestedNotionalMinor Requested notional to fill in minor units (cents)
-   * @param options Fee in bps and pure execution timestamp
+   * @param options Fee in bps, pure execution timestamp, capAtTouch flag, and agentEdgeMills
    */
   static simulate(
     snapshot: BookSnapshotInput,
@@ -62,15 +66,17 @@ export class FillSimulator {
         ? new Date(options.now).getTime()
         : new Date().getTime();
     const capturedAtMs = new Date(snapshot.capturedAt).getTime();
-    const staleAfterMs = snapshot.staleAfterMs ?? 60000;
+    const envMaxAgeSec = Number(process.env.CLOB_MAX_BOOK_AGE_SEC || 5);
+    const defaultMaxAgeMs = envMaxAgeSec * 1000;
+    const staleAfterMs = snapshot.staleAfterMs !== undefined ? snapshot.staleAfterMs : defaultMaxAgeMs;
 
     if (nowMs - capturedAtMs > staleAfterMs) {
       throw new Error(
-        `Snapshot is stale: age ${nowMs - capturedAtMs}ms exceeds staleAfterMs=${staleAfterMs}ms.`,
+        `Snapshot is stale: age ${nowMs - capturedAtMs}ms exceeds staleAfterMs=${staleAfterMs}ms. (STALE_BOOK)`,
       );
     }
 
-    // 2. Validate book integrity (crossed book check)
+    // 2. Validate book integrity (bids and asks)
     const bids = snapshot.bids ?? [];
     const asks = snapshot.asks ?? [];
     if (bids.length > 0 && asks.length > 0) {
@@ -78,7 +84,7 @@ export class FillSimulator {
       const bestAsk = Math.min(...asks.map((a) => a.priceMillis));
       if (bestBid > bestAsk) {
         throw new Error(
-          `Book is crossed: best bid (${bestBid} mills) exceeds best ask (${bestAsk} mills).`,
+          `CROSSED_BOOK: Book is crossed: best bid (${bestBid} mills) exceeds best ask (${bestAsk} mills).`,
         );
       }
     }
@@ -103,7 +109,9 @@ export class FillSimulator {
     if (levelsToWalk.length === 0 || requestedNotionalMinor <= 0) {
       return {
         filledNotionalMinor: 0,
+        unfilledNotionalMinor: requestedNotionalMinor,
         filledQtyMilli: 0,
+        unfilledQtyMilli: 0,
         fillVwapMillis: 0,
         slippageMinor: 0,
         feeMinor: 0,
@@ -112,8 +120,16 @@ export class FillSimulator {
       };
     }
 
-    const topOfBookPrice = levelsToWalk[0].priceMillis;
-    let remainingNotional = requestedNotionalMinor;
+    const topOfBook = levelsToWalk[0];
+    const topOfBookPrice = topOfBook.priceMillis;
+    const capAtTouch = options?.capAtTouch === true || process.env.CAP_FILL_AT_TOUCH === '1';
+
+    // B4: If capAtTouch is enabled, only fill up to size resting at the touch level
+    const effectiveTargetNotional = capAtTouch
+      ? Math.min(requestedNotionalMinor, topOfBook.sizeMinor)
+      : requestedNotionalMinor;
+
+    let remainingNotional = effectiveTargetNotional;
     let filledNotionalMinor = 0;
     let filledQtyMilli = 0;
     let weightedPriceSum = 0;
@@ -143,6 +159,11 @@ export class FillSimulator {
         consumedNotionalMinor: consumed,
         qtyMilli: levelQtyMilli,
       });
+
+      if (capAtTouch) {
+        // Only consume the touch level
+        break;
+      }
     }
 
     // 6. Compute VWAP (notional-weighted, in mills)
@@ -165,12 +186,17 @@ export class FillSimulator {
         ? Math.ceil((filledNotionalMinor * feeBps) / 10000)
         : 0;
 
-    // 9. Partial execution flag: true if available depth was exhausted before filling requested
-    const partial = filledNotionalMinor < requestedNotionalMinor;
+    // 9. Partial execution: remainder is explicitly recorded as unfilled rather than silently dropped
+    const unfilledNotionalMinor = Math.max(0, requestedNotionalMinor - filledNotionalMinor);
+    const totalRequestedQtyMilli = topOfBookPrice > 0 ? Math.round((requestedNotionalMinor * 10000) / topOfBookPrice) : 0;
+    const unfilledQtyMilli = Math.max(0, totalRequestedQtyMilli - filledQtyMilli);
+    const partial = unfilledNotionalMinor > 0;
 
     return {
       filledNotionalMinor,
+      unfilledNotionalMinor,
       filledQtyMilli,
+      unfilledQtyMilli,
       fillVwapMillis,
       slippageMinor,
       feeMinor,

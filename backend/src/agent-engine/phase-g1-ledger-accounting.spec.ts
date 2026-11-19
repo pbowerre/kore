@@ -77,12 +77,12 @@ describe('Phase G1 — Ledger Correctness & Position Accounting', () => {
       },
     });
 
-    // Fixed book at 0.40 (400 mills)
+    // Fixed book at 0.40 (400 mills) ask, 0.39 bid
     const entrySnapshot = {
       marketId: market.id,
       capturedAt: new Date(),
       staleAfterMs: 60000,
-      bids: [{ priceMillis: 400, sizeMinor: 50000 }],
+      bids: [{ priceMillis: 390, sizeMinor: 50000 }],
       asks: [{ priceMillis: 400, sizeMinor: 50000 }],
     };
 

@@ -8,11 +8,16 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 var AgentEngineService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AgentEngineService = void 0;
 const common_1 = require("@nestjs/common");
+const crypto_1 = require("crypto");
 const prisma_service_1 = require("../prisma/prisma.service");
+const redis_service_1 = require("../redis/redis.service");
 const risk_service_1 = require("../risk/risk.service");
 const tiers_1 = require("../config/tiers");
 const agents_service_1 = require("../agents/agents.service");
@@ -29,7 +34,7 @@ const structured_output_service_1 = require("./structured-output.service");
 const intent_gate_service_1 = require("./intent-gate.service");
 const cost_control_service_1 = require("./cost-control.service");
 let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
-    constructor(prisma, riskService, agentsService, marketsService, quantService, ledgerService, bookFeedService, reasoningContextService, structuredOutputService, intentGateService, costControlService) {
+    constructor(prisma, riskService, agentsService, marketsService, quantService, ledgerService, bookFeedService, reasoningContextService, structuredOutputService, intentGateService, costControlService, redisService) {
         this.prisma = prisma;
         this.riskService = riskService;
         this.agentsService = agentsService;
@@ -41,6 +46,7 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
         this.structuredOutputService = structuredOutputService;
         this.intentGateService = intentGateService;
         this.costControlService = costControlService;
+        this.redisService = redisService;
         this.logger = new common_1.Logger(AgentEngineService_1.name);
         this.circuitBreaker = new circuit_breaker_1.CircuitBreaker();
         this.backgroundTimeout = null;
@@ -103,27 +109,35 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
             }
         }, 60000);
     }
-    async withRetry(operation, maxRetries = 3, baseDelayMs = 150) {
+    async withRetry(operation, options = {}) {
+        const maxWallMs = options.maxWallMs ?? 10_000;
+        const baseDelayMs = options.baseDelayMs ?? 50;
+        const capDelayMs = options.capDelayMs ?? 1_000;
+        const deadline = Date.now() + maxWallMs;
         let attempt = 0;
         while (true) {
             try {
                 return await operation();
             }
             catch (error) {
-                attempt++;
-                const errMsg = error?.message || '';
-                const isConflict = errMsg.includes('write conflict') ||
-                    errMsg.includes('deadlock') ||
-                    errMsg.includes('WriteConflict') ||
-                    error?.code === 'P2034' ||
-                    error?.code === 112;
-                if (isConflict && attempt <= maxRetries) {
-                    const delay = baseDelayMs * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 50);
-                    this.logger.warn(`Database write conflict on attempt ${attempt}. Retrying in ${delay}ms...`);
-                    await new Promise((resolve) => setTimeout(resolve, delay));
-                    continue;
+                if (error?.code !== 'P2034') {
+                    throw error;
                 }
-                throw error;
+                const remainingMs = deadline - Date.now();
+                if (remainingMs <= 0) {
+                    throw new common_1.HttpException({
+                        statusCode: common_1.HttpStatus.CONFLICT,
+                        code: 'CYCLE_CONFLICT_RETRY_EXHAUSTED',
+                        message: `Write conflict retry deadline (${maxWallMs}ms) exhausted after ${attempt + 1} attempt(s).`,
+                    }, common_1.HttpStatus.CONFLICT);
+                }
+                attempt++;
+                const expDelay = Math.min(capDelayMs, baseDelayMs * Math.pow(2, attempt - 1));
+                const jitteredDelay = Math.min(remainingMs, Math.floor(Math.random() * (expDelay + 1)));
+                this.logger.warn(`Database write conflict (P2034) on attempt ${attempt}. Retrying in ${jitteredDelay}ms (remaining wall: ${remainingMs}ms)...`);
+                if (jitteredDelay > 0) {
+                    await new Promise((resolve) => setTimeout(resolve, jitteredDelay));
+                }
             }
         }
     }
@@ -408,11 +422,11 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
             const marketYesPrice = (0, money_1.fromMillis)(market.yesPriceMillis);
             const action = options?.proposalOverride?.action ?? 'BUY_YES';
             let snapshot;
-            if (options?.proposalOverride?.snapshotInput) {
-                snapshot = options.proposalOverride.snapshotInput;
+            if (options?.proposalOverride?.snapshotInput || options?.proposalOverride?.snapshot) {
+                snapshot = (options?.proposalOverride?.snapshotInput || options?.proposalOverride?.snapshot);
             }
-            else if (options?.snapshotInput) {
-                snapshot = options.snapshotInput;
+            else if (options?.snapshotInput || options?.snapshot) {
+                snapshot = (options?.snapshot || options?.snapshotInput);
             }
             else {
                 try {
@@ -457,6 +471,38 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                     });
                     continue;
                 }
+            }
+            const agentEdgeMills = agent.strategy?.minProbabilityEdge
+                ? Math.round(agent.strategy.minProbabilityEdge * 10)
+                : undefined;
+            const validation = (0, book_feed_service_1.validateOrderbook)(snapshot, agentEdgeMills);
+            if (!validation.valid) {
+                await this.prisma.tradeProposal.create({
+                    data: {
+                        agentId,
+                        marketId: market.id,
+                        action,
+                        estimatedProbability: 0.5,
+                        marketProbability: marketYesPrice,
+                        edge: 0,
+                        confidence: 0,
+                        suggestedSizeMinor: 0,
+                        status: 'REJECTED',
+                        failureCode: validation.code,
+                        failureRule: 'degenerateBookValidation',
+                        reasoning: `Orderbook skipped with ${validation.code}: ${validation.message}`,
+                    },
+                });
+                await this.prisma.reasoningEvent.create({
+                    data: {
+                        agentId,
+                        marketId: market.id,
+                        type: 'REJECTED',
+                        message: `Orderbook skipped with ${validation.code}: ${validation.message}`,
+                        metadata: { failureCode: validation.code, message: validation.message },
+                    },
+                });
+                continue;
             }
             const modelProbability = options?.proposalOverride?.estimatedProbability !== undefined
                 ? options.proposalOverride.estimatedProbability
@@ -531,11 +577,12 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
             const minEdgeRequired = agent.strategy?.minProbabilityEdge ?? 10.0;
             const isOutsideBand = this.costControlService.isEdgeOutsideBand(edge, minEdgeRequired, 15.0);
             let reasoningText;
+            const spentTokens = [];
             if (isOutsideBand) {
                 reasoningText = `Deterministic evaluation: edge ${edge}% is more than 15 points outside agent target band (${minEdgeRequired}%). Model call skipped.`;
             }
             else {
-                reasoningText = await this.generateAgentReasoningWithLLM(agent.name, agent.specialty, market.title, marketYesPrice, action, edge, market.id, market.volumeUsd, market.yesPriceMillis);
+                reasoningText = await this.generateAgentReasoningWithLLM(agent.name, agent.specialty, market.title, marketYesPrice, action, edge, market.id, market.volumeUsd, market.yesPriceMillis, spentTokens);
             }
             const proposal = await this.prisma.tradeProposal.create({
                 data: {
@@ -602,11 +649,14 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 continue;
             }
             if (userId) {
-                const user = await this.prisma.user.findUnique({
-                    where: { id: userId },
-                    select: { plan: true },
-                });
-                const userPlan = user?.plan || 'FREE';
+                let userPlan = userId === agent.ownerId ? ownerPlan : undefined;
+                if (!userPlan) {
+                    const user = await this.prisma.user.findUnique({
+                        where: { id: userId },
+                        select: { plan: true },
+                    });
+                    userPlan = user?.plan || 'FREE';
+                }
                 const tier = (0, tiers_1.getTierLimits)(userPlan);
                 if (tier.tradesPerDay !== null) {
                     const utcDateKey = (0, tiers_1.getUtcDateKey)();
@@ -671,9 +721,10 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 continue;
             }
             const orderSide = action === 'BUY_YES' || action === 'BUY_NO' ? 'BUY' : 'SELL';
+            let cachedUserCashAccount = undefined;
             if (userId && orderSide === 'BUY') {
-                const userCashAccount = await this.ledgerService.getOrCreateUserCashAccount(userId);
-                const userBal = await this.ledgerService.balanceOf(userCashAccount.id);
+                cachedUserCashAccount = await this.ledgerService.getOrCreateUserCashAccount(userId);
+                const userBal = await this.ledgerService.balanceOf(cachedUserCashAccount.id, undefined, cachedUserCashAccount.kind);
                 if (userBal < allocatedSizeMinor) {
                     await this.prisma.tradeProposal.update({
                         where: { id: proposal.id },
@@ -700,19 +751,41 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 fillResult = fill_simulator_1.FillSimulator.simulate(snapshot, orderSide, allocatedSizeMinor, {
                     now: options?.now,
                     feeBps: options?.feeBps ?? 0,
+                    capAtTouch: true,
+                    agentEdgeMills,
                 });
             }
             catch (err) {
                 const errMsg = err?.message || '';
                 let failureCode = 'SIMULATION_ERROR';
                 let failureRule = 'fillSimulator';
-                if (errMsg.toLowerCase().includes('stale')) {
+                if (errMsg.includes('STALE_BOOK')) {
                     failureCode = 'STALE_BOOK';
-                    failureRule = 'staleAfterMs';
+                    failureRule = 'bookStaleness';
                 }
-                else if (errMsg.toLowerCase().includes('crossed')) {
+                else if (errMsg.includes('CROSSED_BOOK')) {
                     failureCode = 'CROSSED_BOOK';
                     failureRule = 'crossedBookCheck';
+                }
+                else if (errMsg.includes('EMPTY_BOOK')) {
+                    failureCode = 'EMPTY_BOOK';
+                    failureRule = 'emptyBookCheck';
+                }
+                else if (errMsg.includes('ONE_SIDED_BOOK')) {
+                    failureCode = 'ONE_SIDED_BOOK';
+                    failureRule = 'oneSidedBookCheck';
+                }
+                else if (errMsg.includes('ZERO_TOUCH_SIZE')) {
+                    failureCode = 'ZERO_TOUCH_SIZE';
+                    failureRule = 'zeroTouchCheck';
+                }
+                else if (errMsg.includes('SPREAD_WIDER_THAN_EDGE')) {
+                    failureCode = 'SPREAD_WIDER_THAN_EDGE';
+                    failureRule = 'spreadEdgeCheck';
+                }
+                else if (errMsg.includes('CLOB_CIRCUIT_BREAKER_OPEN')) {
+                    failureCode = 'CLOB_CIRCUIT_BREAKER_OPEN';
+                    failureRule = 'circuitBreaker';
                 }
                 await this.prisma.tradeProposal.update({
                     where: { id: proposal.id },
@@ -737,21 +810,73 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 where: { id: proposal.id },
                 data: { status: 'APPROVED' },
             });
-            const { trade } = await this.applyFill({
-                fillId: options?.fillId ?? proposal.id,
-                agentId,
-                marketId: market.id,
-                userId,
-                action,
-                sizeMinor: allocatedSizeMinor,
-                filledNotionalMinor: fillResult.filledNotionalMinor,
-                filledQtyMilli: fillResult.filledQtyMilli,
-                priceMillis: fillResult.fillVwapMillis,
-                feeMinor: fillResult.feeMinor,
-                slippageMinor: fillResult.slippageMinor,
-                partial: fillResult.partial,
-                executionMode: agent.executionMode,
-            });
+            let preResolvedAccounts;
+            if (userId && this.ledgerService) {
+                const [{ fee }, userCash, agentCash] = await Promise.all([
+                    this.ledgerService.ensurePlatformAccounts('USD'),
+                    cachedUserCashAccount
+                        ? Promise.resolve(cachedUserCashAccount)
+                        : this.ledgerService.getOrCreateUserCashAccount(userId, 'USD'),
+                    this.ledgerService.getOrCreateAgentCashAccount(agentId, 'USD'),
+                ]);
+                preResolvedAccounts = { fee, userCash, agentCash };
+            }
+            let trade;
+            let cycleLockInfo = null;
+            try {
+                cycleLockInfo = await this.acquireAgentCycleLock(agentId);
+                const applied = await this.applyFill({
+                    fillId: options?.fillId ?? proposal.id,
+                    agentId,
+                    marketId: market.id,
+                    userId,
+                    action,
+                    sizeMinor: allocatedSizeMinor,
+                    filledNotionalMinor: fillResult.filledNotionalMinor,
+                    unfilledNotionalMinor: fillResult.unfilledNotionalMinor,
+                    filledQtyMilli: fillResult.filledQtyMilli,
+                    unfilledQtyMilli: fillResult.unfilledQtyMilli,
+                    priceMillis: fillResult.fillVwapMillis,
+                    feeMinor: fillResult.feeMinor,
+                    slippageMinor: fillResult.slippageMinor,
+                    partial: fillResult.partial,
+                    executionMode: agent.executionMode,
+                    resolvedAccounts: preResolvedAccounts,
+                });
+                trade = applied.trade;
+            }
+            catch (err) {
+                const errResp = typeof err?.getResponse === 'function' ? err.getResponse() : null;
+                const failureCode = (typeof errResp === 'object' && errResp?.code) ||
+                    (err?.message?.includes('Insufficient ledger balance')
+                        ? 'INSUFFICIENT_BALANCE'
+                        : 'EXECUTION_FAILED');
+                const failureReason = (typeof errResp === 'object' && errResp?.message) ||
+                    err?.message ||
+                    'Fill execution failed';
+                await this.prisma.tradeProposal
+                    .update({
+                    where: { id: proposal.id },
+                    data: {
+                        status: 'FAILED',
+                        failureCode,
+                        failureRule: failureCode === 'CYCLE_AGENT_BUSY' ? 'cycleLock' : 'applyFill',
+                        reasoning: `${proposal.reasoning || ''} [FAILED: ${failureCode} — ${failureReason}]`.trim(),
+                    },
+                })
+                    .catch(() => { });
+                if (this.costControlService && spentTokens.length > 0) {
+                    for (const spend of spentTokens) {
+                        await this.costControlService.refundTokens(spend.model, spend.tokens);
+                    }
+                }
+                throw err;
+            }
+            finally {
+                if (cycleLockInfo) {
+                    await this.releaseAgentCycleLock(agentId, cycleLockInfo);
+                }
+            }
             await this.prisma.reasoningEvent.create({
                 data: {
                     agentId,
@@ -775,11 +900,18 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
         const isBuy = params.action === 'BUY_YES' || params.action === 'BUY_NO';
         const outcome = params.action === 'BUY_YES' || params.action === 'SELL_YES' ? 'YES' : 'NO';
         const executionMode = params.executionMode ?? client_1.ExecutionMode.PAPER;
-        if (params.userId && this.ledgerService) {
-            await this.ledgerService.ensurePlatformAccounts('USD');
-            await this.ledgerService.getOrCreateUserCashAccount(params.userId, 'USD');
-            await this.ledgerService.getOrCreateAgentCashAccount(params.agentId, 'USD');
+        let resolvedAccounts = params.resolvedAccounts;
+        if (params.userId && this.ledgerService && !resolvedAccounts) {
+            const [{ fee }, userCash, agentCash] = await Promise.all([
+                this.ledgerService.ensurePlatformAccounts('USD'),
+                this.ledgerService.getOrCreateUserCashAccount(params.userId, 'USD'),
+                this.ledgerService.getOrCreateAgentCashAccount(params.agentId, 'USD'),
+            ]);
+            resolvedAccounts = { fee, userCash, agentCash };
         }
+        const maxWallMs = process.env.APPLY_FILL_RETRY_DEADLINE_MS !== undefined
+            ? Number(process.env.APPLY_FILL_RETRY_DEADLINE_MS)
+            : 100_000;
         return await this.withRetry(() => this.prisma.$transaction(async (tx) => {
             const existingTrade = await tx.trade.findFirst({
                 where: { fillId: params.fillId },
@@ -818,6 +950,10 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                             ...(params.userId ? { userId: params.userId } : { userId: null }),
                         },
                     });
+                const conflictDelayMs = Number(process.env.APPLY_FILL_CONFLICT_DELAY_MS || 0);
+                if (conflictDelayMs > 0) {
+                    await new Promise((resolve) => setTimeout(resolve, conflictDelayMs));
+                }
                 let position;
                 if (existingPos) {
                     const newQtyMilli = existingPos.qtyMilli + params.filledQtyMilli;
@@ -880,11 +1016,13 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                         size: (0, money_1.fromMinor)(params.sizeMinor),
                         sizeMinor: params.sizeMinor,
                         filledNotionalMinor: params.filledNotionalMinor,
+                        unfilledNotionalMinor: params.unfilledNotionalMinor ?? Math.max(0, params.sizeMinor - params.filledNotionalMinor),
                         price: (0, money_1.fromMillis)(params.priceMillis),
                         priceMillis: params.priceMillis,
                         pnl: 0,
                         pnlMinor: 0,
                         filledQtyMilli: params.filledQtyMilli,
+                        unfilledQtyMilli: params.unfilledQtyMilli ?? 0,
                         fillVwapMillis: params.priceMillis,
                         feeMinor,
                         slippageMinor: params.slippageMinor ?? 0,
@@ -903,9 +1041,11 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                         filledNotionalMinor: params.filledNotionalMinor,
                         feeMinor,
                         tx,
+                        incrementTradesToday: true,
+                        resolvedAccounts,
                     });
                 }
-                if (params.userId) {
+                else if (params.userId) {
                     await tx.user.update({
                         where: { id: params.userId },
                         data: { tradesToday: { increment: 1 } },
@@ -936,8 +1076,15 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                         ...(params.userId ? { userId: params.userId } : { userId: null }),
                     },
                 });
-            if (!existingPos || existingPos.status !== 'OPEN') {
+            if (!existingPos) {
                 throw new common_1.BadRequestException(`No OPEN ${outcome} position found for agent ${params.agentId} on market ${params.marketId}.`);
+            }
+            if (existingPos.status !== 'OPEN') {
+                throw new common_1.HttpException({
+                    statusCode: common_1.HttpStatus.CONFLICT,
+                    code: 'POSITION_ALREADY_CLOSED',
+                    message: `Position is already closed: ${existingPos.id}`,
+                }, common_1.HttpStatus.CONFLICT);
             }
             if (params.filledQtyMilli <= 0 || params.filledQtyMilli > existingPos.qtyMilli) {
                 throw new common_1.BadRequestException(`OVERSELL_REJECTED: Cannot sell ${params.filledQtyMilli} milli-shares against open position quantity ${existingPos.qtyMilli}.`);
@@ -952,6 +1099,10 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
             const remainingQtyMilli = existingPos.qtyMilli - params.filledQtyMilli;
             const remainingCostMinor = existingPos.costMinor - costBasisReleasedMinor;
             const newRealizedPnLMinor = existingPos.realizedPnLMinor + realizedPnLMinor;
+            const sellConflictDelayMs = Number(process.env.APPLY_FILL_CONFLICT_DELAY_MS || 0);
+            if (sellConflictDelayMs > 0) {
+                await new Promise((resolve) => setTimeout(resolve, sellConflictDelayMs));
+            }
             let position;
             if (remainingQtyMilli === 0) {
                 position = await tx.position.update({
@@ -1005,11 +1156,13 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                     size: (0, money_1.fromMinor)(params.sizeMinor),
                     sizeMinor: params.sizeMinor,
                     filledNotionalMinor: proceedsMinor,
+                    unfilledNotionalMinor: params.unfilledNotionalMinor ?? Math.max(0, params.sizeMinor - proceedsMinor),
                     price: (0, money_1.fromMillis)(params.priceMillis),
                     priceMillis: params.priceMillis,
                     pnl: (0, money_1.fromMinor)(realizedPnLMinor),
                     pnlMinor: realizedPnLMinor,
                     filledQtyMilli: params.filledQtyMilli,
+                    unfilledQtyMilli: params.unfilledQtyMilli ?? 0,
                     fillVwapMillis: params.priceMillis,
                     feeMinor,
                     slippageMinor: params.slippageMinor ?? 0,
@@ -1053,7 +1206,7 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 proceedsMinor,
                 feeMinor,
             };
-        }, ledger_service_1.TRANSACTION_OPTIONS));
+        }, ledger_service_1.TRANSACTION_OPTIONS), { maxWallMs });
     }
     async closePosition(positionId, options) {
         const position = await this.prisma.position.findUnique({
@@ -1064,7 +1217,11 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
             throw new common_1.NotFoundException(`Position not found: ${positionId}`);
         }
         if (position.status !== 'OPEN') {
-            throw new common_1.BadRequestException(`Position is already closed: ${positionId}`);
+            throw new common_1.HttpException({
+                statusCode: common_1.HttpStatus.CONFLICT,
+                code: 'POSITION_ALREADY_CLOSED',
+                message: `Position is already closed: ${positionId}`,
+            }, common_1.HttpStatus.CONFLICT);
         }
         let snapshot;
         if (options?.snapshot) {
@@ -1123,6 +1280,13 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
             partial: fillResult.partial,
             executionMode: position.agent.executionMode,
         });
+        if (applied.idempotentReplay) {
+            throw new common_1.HttpException({
+                statusCode: common_1.HttpStatus.CONFLICT,
+                code: 'POSITION_ALREADY_CLOSED',
+                message: `Position was already closed concurrently: ${positionId}`,
+            }, common_1.HttpStatus.CONFLICT);
+        }
         return {
             success: true,
             closedPosition: applied.position,
@@ -1270,6 +1434,9 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
         };
     }
     async executeLlmTier(model, prompt, timeoutMs = 6000) {
+        if (process.env.G3_STUB_LLM === 'true') {
+            return 'Stubbed deterministic proposal rationale.';
+        }
         const isGoogle = model.toLowerCase().includes('gemini');
         const provider = isGoogle ? 'google' : 'groq';
         if (!this.circuitBreaker.canExecute(provider, model)) {
@@ -1348,7 +1515,7 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
         }
         return null;
     }
-    async generateAgentReasoningWithLLM(agentName, specialty, marketTitle, yesPrice, action, edge, marketId, volumeUsd, priceMillis) {
+    async generateAgentReasoningWithLLM(agentName, specialty, marketTitle, yesPrice, action, edge, marketId, volumeUsd, priceMillis, spendTracker) {
         const effectiveMarketId = marketId || agentName;
         const effectivePriceMillis = priceMillis ?? Math.round(yesPrice * 1000);
         const effectiveVolumeUsd = volumeUsd ?? 0;
@@ -1372,6 +1539,7 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
                 if (!bucketCheck.allowed) {
                     continue;
                 }
+                spendTracker?.push({ model, tokens: 50 });
             }
             const rationale = await this.executeLlmTier(model, prompt);
             if (rationale) {
@@ -1387,6 +1555,99 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
         }
         return fallbackRationale;
     }
+    async acquireAgentCycleLock(agentId) {
+        const client = this.redisService?.getClient?.();
+        if (!client || client.status !== 'ready') {
+            return null;
+        }
+        const ticketKey = `cycle:ticket:${agentId}`;
+        const servingKey = `cycle:serving:${agentId}`;
+        const lockKey = `cycle:lock:${agentId}`;
+        const lockToken = (0, crypto_1.randomUUID)();
+        const lockTtlSec = 120;
+        const maxWaitMs = process.env.CYCLE_LOCK_WAIT_MS !== undefined
+            ? Number(process.env.CYCLE_LOCK_WAIT_MS)
+            : 15_000;
+        const deadlineMs = Date.now() + Math.max(0, maxWaitMs);
+        let consecutiveRedisErrors = 0;
+        let myTicket;
+        try {
+            const res = (await client.eval(AgentEngineService_1.ENQUEUE_AND_ACQUIRE_TICKET_LUA, 3, ticketKey, servingKey, lockKey, lockToken, lockTtlSec));
+            myTicket = Number(res[0]);
+            if (res[1] === 1) {
+                const heartbeat = setInterval(async () => {
+                    try {
+                        await client.eval(AgentEngineService_1.RENEW_CYCLE_LOCK_LUA, 1, lockKey, lockToken, lockTtlSec);
+                    }
+                    catch { }
+                }, 10_000);
+                heartbeat.unref();
+                return { token: lockToken, ticket: myTicket, heartbeat };
+            }
+        }
+        catch (err) {
+            this.logger.warn(`Redis cycle ticket error for agent ${agentId}: ${err?.message}`);
+            return null;
+        }
+        while (true) {
+            let currentServing = 1;
+            try {
+                const evalRes = (await client.eval(AgentEngineService_1.TRY_ACQUIRE_TICKET_LUA, 2, servingKey, lockKey, myTicket, lockToken, lockTtlSec));
+                const acquired = Number(evalRes[0]);
+                currentServing = Number(evalRes[1] || 1);
+                if (acquired === 1) {
+                    const heartbeat = setInterval(async () => {
+                        try {
+                            await client.eval(AgentEngineService_1.RENEW_CYCLE_LOCK_LUA, 1, lockKey, lockToken, lockTtlSec);
+                        }
+                        catch { }
+                    }, 10_000);
+                    heartbeat.unref();
+                    return { token: lockToken, ticket: myTicket, heartbeat };
+                }
+                consecutiveRedisErrors = 0;
+            }
+            catch (err) {
+                consecutiveRedisErrors++;
+                if (consecutiveRedisErrors >= 3) {
+                    this.logger.warn(`Redis cycle lock unavailable for agent ${agentId} (${err?.message}); falling back to P2034 retry backstop.`);
+                    await client.eval(AgentEngineService_1.TIMEOUT_TICKET_LUA, 1, servingKey, myTicket).catch(() => { });
+                    return null;
+                }
+            }
+            const remainingMs = deadlineMs - Date.now();
+            if (remainingMs <= 0) {
+                await client.eval(AgentEngineService_1.TIMEOUT_TICKET_LUA, 1, servingKey, myTicket).catch(() => { });
+                throw new common_1.HttpException({
+                    statusCode: common_1.HttpStatus.CONFLICT,
+                    code: 'CYCLE_AGENT_BUSY',
+                    message: `Agent ${agentId} cycle lock remained held after ${maxWaitMs}ms wait`,
+                }, common_1.HttpStatus.CONFLICT);
+            }
+            const distance = Math.max(0, myTicket - currentServing);
+            const sleepMs = distance === 0
+                ? Math.min(remainingMs, 5 + Math.floor(Math.random() * 5))
+                : Math.min(remainingMs, Math.min(50, 10 + distance * 3));
+            await new Promise((r) => setTimeout(r, sleepMs));
+        }
+    }
+    async releaseAgentCycleLock(agentId, lockInfo) {
+        if (lockInfo.heartbeat) {
+            clearInterval(lockInfo.heartbeat);
+        }
+        const client = this.redisService?.getClient?.();
+        if (!client || client.status !== 'ready') {
+            return;
+        }
+        const servingKey = `cycle:serving:${agentId}`;
+        const lockKey = `cycle:lock:${agentId}`;
+        try {
+            await client.eval(AgentEngineService_1.RELEASE_TICKET_LUA, 2, servingKey, lockKey, lockInfo.token, lockInfo.ticket);
+        }
+        catch (err) {
+            this.logger.warn(`Failed to release cycle lock ${lockKey}: ${err?.message}`);
+        }
+    }
     async runGlobalCycle(agentIds, userId) {
         const results = [];
         for (const agentId of agentIds) {
@@ -1397,8 +1658,80 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
     }
 };
 exports.AgentEngineService = AgentEngineService;
+AgentEngineService.ENQUEUE_AND_ACQUIRE_TICKET_LUA = `
+    local ticketKey = KEYS[1]
+    local servingKey = KEYS[2]
+    local lockKey = KEYS[3]
+    local lockToken = ARGV[1]
+    local ttl = tonumber(ARGV[2])
+
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if not redis.call("EXISTS", servingKey) then
+      redis.call("SET", servingKey, "1", "EX", ttl)
+      serving = 1
+    end
+
+    local ticket = redis.call("INCR", ticketKey)
+    redis.call("EXPIRE", ticketKey, ttl)
+
+    if ticket == serving and redis.call("GET", lockKey) == false then
+      redis.call("SET", lockKey, lockToken, "EX", ttl)
+      return {ticket, 1}
+    end
+
+    return {ticket, 0}
+  `;
+AgentEngineService.TRY_ACQUIRE_TICKET_LUA = `
+    local servingKey = KEYS[1]
+    local lockKey = KEYS[2]
+    local myTicket = tonumber(ARGV[1])
+    local lockToken = ARGV[2]
+    local ttl = tonumber(ARGV[3])
+
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if serving >= myTicket then
+      if redis.call("GET", lockKey) == false then
+        redis.call("SET", lockKey, lockToken, "EX", ttl)
+        return {1, serving}
+      end
+    end
+    return {0, serving}
+  `;
+AgentEngineService.RELEASE_TICKET_LUA = `
+    local servingKey = KEYS[1]
+    local lockKey = KEYS[2]
+    local lockToken = ARGV[1]
+    local myTicket = tonumber(ARGV[2])
+
+    if redis.call("GET", lockKey) == lockToken then
+      redis.call("DEL", lockKey)
+    end
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if serving <= myTicket then
+      redis.call("SET", servingKey, tostring(myTicket + 1), "EX", 120)
+    end
+    return 1
+  `;
+AgentEngineService.TIMEOUT_TICKET_LUA = `
+    local servingKey = KEYS[1]
+    local myTicket = tonumber(ARGV[1])
+
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if serving == myTicket then
+      redis.call("SET", servingKey, tostring(myTicket + 1), "EX", 120)
+    end
+    return 1
+  `;
+AgentEngineService.RENEW_CYCLE_LOCK_LUA = `
+    if redis.call("GET", KEYS[1]) == ARGV[1] then
+      return redis.call("EXPIRE", KEYS[1], ARGV[2])
+    else
+      return 0
+    end
+  `;
 exports.AgentEngineService = AgentEngineService = AgentEngineService_1 = __decorate([
     (0, common_1.Injectable)(),
+    __param(11, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         risk_service_1.RiskService,
         agents_service_1.AgentsService,
@@ -1409,6 +1742,7 @@ exports.AgentEngineService = AgentEngineService = AgentEngineService_1 = __decor
         reasoning_context_service_1.ReasoningContextService,
         structured_output_service_1.StructuredOutputService,
         intent_gate_service_1.IntentGateService,
-        cost_control_service_1.CostControlService])
+        cost_control_service_1.CostControlService,
+        redis_service_1.RedisService])
 ], AgentEngineService);
 //# sourceMappingURL=agent-engine.service.js.map

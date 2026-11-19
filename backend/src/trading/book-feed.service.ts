@@ -38,6 +38,96 @@ export interface BookFeedConfig {
   maxRetries?: number;
   breakerFailureThreshold?: number;
   breakerCooldownMs?: number;
+  maxBookAgeSec?: number;
+  clobApiUrl?: string;
+}
+
+export type DegenerateBookCode =
+  | 'EMPTY_BOOK'
+  | 'ONE_SIDED_BOOK'
+  | 'ZERO_TOUCH_SIZE'
+  | 'CROSSED_BOOK'
+  | 'SPREAD_WIDER_THAN_EDGE';
+
+export interface BookValidationResult {
+  valid: boolean;
+  code?: DegenerateBookCode;
+  message?: string;
+}
+
+/**
+ * B3: Validates Level 2 Orderbook for degenerate scenarios.
+ * Returns machine-readable error codes:
+ * - EMPTY_BOOK: 0 bids and 0 asks
+ * - ONE_SIDED_BOOK: missing liquidity on either bids or asks
+ * - ZERO_TOUCH_SIZE: touch level resting size or quantity <= 0
+ * - CROSSED_BOOK: best bid >= best ask
+ * - SPREAD_WIDER_THAN_EDGE: spread exceeds agent edge
+ */
+export function validateOrderbook(
+  book: {
+    bids?: Array<{ priceMillis: number; sizeMinor?: number; qty?: number | null }>;
+    asks?: Array<{ priceMillis: number; sizeMinor?: number; qty?: number | null }>;
+  },
+  agentEdgeMills?: number,
+): BookValidationResult {
+  const bids = book.bids || [];
+  const asks = book.asks || [];
+
+  if (bids.length === 0 && asks.length === 0) {
+    return { valid: false, code: 'EMPTY_BOOK', message: 'Orderbook is empty (0 bids and 0 asks).' };
+  }
+
+  if (bids.length === 0 || asks.length === 0) {
+    return {
+      valid: false,
+      code: 'ONE_SIDED_BOOK',
+      message: `Orderbook is one-sided (bids=${bids.length}, asks=${asks.length}).`,
+    };
+  }
+
+  // Find best bid (highest) and best ask (lowest)
+  const bestBidMills = Math.max(...bids.map((b) => b.priceMillis));
+  const bestAskMills = Math.min(...asks.map((a) => a.priceMillis));
+
+  const touchBid = bids.find((b) => b.priceMillis === bestBidMills);
+  const touchAsk = asks.find((a) => a.priceMillis === bestAskMills);
+
+  if (
+    !touchBid ||
+    !touchAsk ||
+    (touchBid.sizeMinor !== undefined && touchBid.sizeMinor <= 0) ||
+    (touchAsk.sizeMinor !== undefined && touchAsk.sizeMinor <= 0) ||
+    (touchBid.qty !== undefined && touchBid.qty !== null && touchBid.qty <= 0) ||
+    (touchAsk.qty !== undefined && touchAsk.qty !== null && touchAsk.qty <= 0)
+  ) {
+    return {
+      valid: false,
+      code: 'ZERO_TOUCH_SIZE',
+      message: 'Best price level at the touch has zero size or quantity.',
+    };
+  }
+
+  if (bestBidMills >= bestAskMills) {
+    return {
+      valid: false,
+      code: 'CROSSED_BOOK',
+      message: `Book is crossed: best bid (${bestBidMills} mills) >= best ask (${bestAskMills} mills).`,
+    };
+  }
+
+  if (agentEdgeMills !== undefined && agentEdgeMills > 0) {
+    const spreadMills = bestAskMills - bestBidMills;
+    if (spreadMills > agentEdgeMills) {
+      return {
+        valid: false,
+        code: 'SPREAD_WIDER_THAN_EDGE',
+        message: `Book spread (${spreadMills} mills) exceeds agent edge (${agentEdgeMills} mills).`,
+      };
+    }
+  }
+
+  return { valid: true };
 }
 
 @Injectable()
@@ -52,6 +142,8 @@ export class BookFeedService {
   private readonly perAttemptTimeoutMs: number;
   private readonly maxCapMs: number;
   private readonly maxRetries: number;
+  private readonly maxBookAgeSec: number;
+  private readonly clobApiUrl: string;
 
   // Host-level circuit breaker: shared across all tokens for clob.polymarket.com
   private failureCount = 0;
@@ -64,12 +156,14 @@ export class BookFeedService {
     @Optional() config: BookFeedConfig = {},
     @Optional() private readonly redisService?: RedisService,
   ) {
-    this.cacheTtlMs = config.cacheTtlMs ?? 10_000;
-    this.perAttemptTimeoutMs = config.perAttemptTimeoutMs ?? 2_000;
-    this.maxCapMs = config.maxCapMs ?? 4_000;
-    this.maxRetries = config.maxRetries ?? 3;
-    this.breakerFailureThreshold = config.breakerFailureThreshold ?? 5;
-    this.breakerCooldownMs = config.breakerCooldownMs ?? 60_000;
+    this.cacheTtlMs = config.cacheTtlMs ?? Number(process.env.CLOB_CACHE_TTL_MS || 10_000);
+    this.perAttemptTimeoutMs = config.perAttemptTimeoutMs ?? Number(process.env.CLOB_TIMEOUT_MS || 2_000);
+    this.maxCapMs = config.maxCapMs ?? Number(process.env.CLOB_MAX_CAP_MS || 4_000);
+    this.maxRetries = config.maxRetries ?? Number(process.env.CLOB_MAX_RETRIES || 3);
+    this.breakerFailureThreshold = config.breakerFailureThreshold ?? Number(process.env.CLOB_BREAKER_FAILURE_THRESHOLD || 5);
+    this.breakerCooldownMs = config.breakerCooldownMs ?? Number(process.env.CLOB_BREAKER_COOLDOWN_MS || 30_000);
+    this.maxBookAgeSec = config.maxBookAgeSec ?? Number(process.env.CLOB_MAX_BOOK_AGE_SEC || 5);
+    this.clobApiUrl = config.clobApiUrl || process.env.CLOB_API_URL || process.env.POLYMARKET_CLOB_API_URL || 'https://clob.polymarket.com';
   }
 
   isBreakerOpen(): boolean {
@@ -139,18 +233,18 @@ export class BookFeedService {
 
     // 2. Check host-level circuit breaker
     if (this.isBreakerOpen()) {
-      throw new Error(`STALE_BOOK: Polymarket host circuit breaker is OPEN (${this.failureCount} failures)`);
+      throw new Error(`CLOB_CIRCUIT_BREAKER_OPEN: Polymarket host circuit breaker is OPEN (${this.failureCount} failures)`);
     }
 
     const startTime = Date.now();
     let lastError: Error | null = null;
     let rawResponse: PolymarketBookResponse | null = null;
 
-    // 3. Retry loop with per-attempt timeout and total 4s cap
+    // 3. Retry loop with per-attempt timeout, full jitter exponential backoff on 429/5xx, and max cap
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       const elapsed = Date.now() - startTime;
       if (elapsed >= this.maxCapMs) {
-        lastError = new Error(`Total 4s timeout cap exceeded (${elapsed}ms elapsed)`);
+        lastError = new Error(`Total ${this.maxCapMs}ms timeout cap exceeded (${elapsed}ms elapsed)`);
         break;
       }
 
@@ -158,9 +252,17 @@ export class BookFeedService {
         const remainingCap = this.maxCapMs - elapsed;
         const timeout = Math.min(this.perAttemptTimeoutMs, remainingCap);
 
-        const url = `https://clob.polymarket.com/book?token_id=${encodeURIComponent(tokenId)}`;
+        const url = `${this.clobApiUrl}/book?token_id=${encodeURIComponent(tokenId)}`;
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (process.env.POLYMARKET_API_KEY) {
+          headers['POLY_API_KEY'] = process.env.POLYMARKET_API_KEY;
+        }
+        if (process.env.POLYMARKET_PASSPHRASE) {
+          headers['POLY_PASSPHRASE'] = process.env.POLYMARKET_PASSPHRASE;
+        }
+
         const res = await fetch(url, {
-          headers: { 'Accept': 'application/json' },
+          headers,
           signal: AbortSignal.timeout(timeout),
         });
 
@@ -173,7 +275,11 @@ export class BookFeedService {
       } catch (err: any) {
         lastError = err;
         if (attempt < this.maxRetries) {
-          const jitterMs = 20 + Math.floor(Math.random() * 30);
+          // B1: Exponential backoff with full jitter on 429/5xx
+          const baseDelay = 50;
+          const maxBackoff = 1000;
+          const expDelay = Math.min(maxBackoff, baseDelay * Math.pow(2, attempt));
+          const jitterMs = Math.floor(Math.random() * expDelay) + 10;
           if (Date.now() - startTime + jitterMs < this.maxCapMs) {
             await new Promise((resolve) => setTimeout(resolve, jitterMs));
           } else {
@@ -188,12 +294,15 @@ export class BookFeedService {
       throw new Error(`STALE_BOOK: Failed to fetch orderbook for token ${tokenId} (${lastError?.message || 'unknown error'})`);
     }
 
+    // Host call succeeded
+    this.recordHostSuccess();
+
     // 4. Map the response to BookLevel
-    // price -> priceMillis integer mills (e.g. "0.61" -> 610, "0.001" -> 1)
-    // size -> qty (whole shares, e.g. "9794.84" -> 9795)
-    // sizeMinor = Math.round(qty * priceMillis / 10)
-    // side -> 'BID' for bids, 'ASK' for asks
-    // Mapper sorts: asks ascending by priceMillis, bids descending by priceMillis
+    const payloadTimestampMs = rawResponse.timestamp
+      ? parseInt(rawResponse.timestamp, 10)
+      : Date.now();
+    const maxBookAgeMs = (Number(process.env.CLOB_MAX_BOOK_AGE_SEC || this.maxBookAgeSec)) * 1000;
+
     const mappedBids: MappedBookLevel[] = (rawResponse.bids || [])
       .map((b) => {
         const priceMillis = Math.round(parseFloat(b.price) * 1000);
@@ -214,27 +323,15 @@ export class BookFeedService {
       .filter((a) => a.priceMillis > 0 && a.qty > 0)
       .sort((a, b) => a.priceMillis - b.priceMillis); // Asks ascending
 
-    // 5. Open breaker or empty book -> throw
-    if (mappedBids.length === 0 && mappedAsks.length === 0) {
-      this.recordHostFailure();
-      throw new Error(`STALE_BOOK: Orderbook for token ${tokenId} is empty (0 bids and 0 asks)`);
-    }
-
-    // Host call succeeded
-    this.recordHostSuccess();
-
-    // 6. Staleness validates against the payload timestamp, not local capture time
-    const payloadTimestampMs = rawResponse.timestamp
-      ? parseInt(rawResponse.timestamp, 10)
-      : Date.now();
     const capturedAt = new Date(payloadTimestampMs);
-
     const book: MappedBook = {
       tokenId,
       bids: mappedBids,
       asks: mappedAsks,
       capturedAt,
-      staleAfterMs: 60_000,
+      staleAfterMs: process.env.CLOB_MAX_BOOK_AGE_SEC
+        ? Number(process.env.CLOB_MAX_BOOK_AGE_SEC) * 1000
+        : 60_000,
     };
 
     // Cache mapped book in Redis (SET key value EX 10) or in-memory map
