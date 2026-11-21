@@ -141,11 +141,28 @@ export class BillingService implements OnModuleInit {
 
   /**
    * POST /billing/webhook
-   * Validates HMAC-SHA512 with keys sorted alphabetically against x-nowpayments-sig.
+   * Validates HMAC-SHA512 over req.rawBody (Buffer) without JSON.stringify(JSON.parse(...)).
    * Replay is idempotent on paymentId and per transition.
    */
   async handleWebhook(rawBody: Buffer | string, signature: string | undefined) {
-    const ipnSecret = process.env.NOWPAYMENTS_IPN_SECRET || 'sandbox-test-ipn-secret';
+    const ipnSecret = process.env.NOWPAYMENTS_IPN_SECRET;
+    if (!ipnSecret || ipnSecret.trim() === '') {
+      this.logger.error(
+        'CRITICAL SECURITY ERROR: NOWPAYMENTS_IPN_SECRET is not configured or empty! Webhook verification failed closed.',
+      );
+      throw new HttpException(
+        { statusCode: 500, message: 'NOWPAYMENTS_IPN_SECRET is not configured', error: 'Internal Server Error' },
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+
+    if (!signature || signature.trim() === '') {
+      this.logger.warn('NOWPayments IPN rejected: missing x-nowpayments-sig header.');
+      throw new HttpException(
+        { statusCode: 403, message: 'Missing IPN signature', error: 'Forbidden' },
+        HttpStatus.FORBIDDEN,
+      );
+    }
 
     const isValid = verifyNowpaymentsSignature(rawBody, signature, ipnSecret);
     if (!isValid) {

@@ -1,18 +1,30 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, Wallet, Sparkles, Copy, 
-  Check, ShieldCheck, RefreshCw, AlertCircle, Zap 
+  Check, ShieldCheck, RefreshCw, AlertCircle, Zap
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { getUserDepositsApi } from '../api';
 
 export function FundWalletModal() {
-  const { user, fundModalOpen, setFundModalOpen, depositFunds, resetTestBalance, setMode } = useAuth();
+  const { user, fundModalOpen, setFundModalOpen, depositFunds, resetTestBalance, setMode, rotateWallet } = useAuth();
   const [activeTab, setActiveTab] = useState<'TEST' | 'LIVE'>(user.mode);
   const [customAmount, setCustomAmount] = useState<string>('1000');
   const [copied, setCopied] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [selectedChain, setSelectedChain] = useState<'Base' | 'Polygon' | 'Arbitrum'>('Base');
+  const [rotating, setRotating] = useState(false);
+  const [recentDeposits, setRecentDeposits] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (fundModalOpen && activeTab === 'LIVE') {
+      getUserDepositsApi()
+        .then((res) => {
+          if (res.deposits) setRecentDeposits(res.deposits);
+        })
+        .catch(() => {});
+    }
+  }, [fundModalOpen, activeTab]);
 
   if (!fundModalOpen) return null;
 
@@ -171,7 +183,7 @@ export function FundWalletModal() {
             }}
           >
             <ShieldCheck size={14} />
-            <span>Live Non-Custodial USDC</span>
+            <span>Live Polygon USDC (Platform Custody)</span>
           </button>
         </div>
 
@@ -296,55 +308,106 @@ export function FundWalletModal() {
             </div>
           ) : (
             /* ======================================================= */
-            /* LIVE NON-CUSTODIAL DEPOSIT CONTENT                      */
+            /* LIVE POLYGON CUSTODIAL DEPOSIT CONTENT                  */
             /* ======================================================= */
             <div>
+              {/* Unrecoverable Legacy Address Warning */}
+              {(user.isWalletUnrecoverable || user.walletStatus === 'DEPOSIT_ADDRESS_UNRECOVERABLE') && (
+                <div style={{
+                  padding: '12px 16px',
+                  borderRadius: 'var(--radius)',
+                  marginBottom: 16,
+                  fontSize: 12,
+                  background: 'rgba(239,68,68,0.12)',
+                  border: '1px solid rgba(239,68,68,0.4)',
+                  color: '#f87171',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                }}>
+                  <div>
+                    <strong>⚠️ DEPOSIT_ADDRESS_UNRECOVERABLE:</strong> Your current address is a legacy random key and cannot receive on-chain Polygon deposits. Please rotate to a new derived address.
+                  </div>
+                  <button
+                    type="button"
+                    disabled={rotating}
+                    onClick={async () => {
+                      setRotating(true);
+                      const res = await rotateWallet();
+                      setRotating(false);
+                      if (res.success) {
+                        setStatusMessage({ type: 'success', text: `Rotated to new Polygon deposit address: ${res.walletAddress}` });
+                      } else {
+                        setStatusMessage({ type: 'error', text: res.error || 'Failed to rotate address.' });
+                      }
+                    }}
+                    className="button button-sm"
+                    style={{ background: '#ef4444', color: '#fff', flexShrink: 0, fontSize: 11 }}
+                  >
+                    {rotating ? 'Rotating...' : 'Rotate Address'}
+                  </button>
+                </div>
+              )}
+
               <div style={{
                 background: 'rgba(34,197,94,0.06)',
                 border: '1px solid rgba(34,197,94,0.2)',
                 borderRadius: 'var(--radius)',
                 padding: '14px 18px',
-                marginBottom: 18,
+                marginBottom: 16,
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
               }}>
                 <div>
                   <span style={{ fontSize: 11, color: 'var(--muted-foreground)', textTransform: 'uppercase' }} className="mono">
-                    Live Non-Custodial Balance
+                    Live Custodial Balance
                   </span>
                   <div style={{ fontSize: 24, fontWeight: 800, color: '#4ade80', marginTop: 2 }}>
                     ${user.liveBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })} <span style={{ fontSize: 14 }}>USDC</span>
                   </div>
                 </div>
-                <span className="badge badge-green" style={{ fontSize: 10 }}>SMART CONTRACT BOUND</span>
+                <span className="badge badge-green" style={{ fontSize: 10 }}>POLYGON MAINNET</span>
               </div>
 
-              {/* Network Selector */}
-              <div style={{ marginBottom: 14 }}>
-                <label style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)', display: 'block', marginBottom: 6 }}>
-                  SELECT DEPOSIT NETWORK
-                </label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
-                  {(['Base', 'Polygon', 'Arbitrum'] as const).map(chain => (
-                    <button
-                      key={chain}
-                      type="button"
-                      onClick={() => setSelectedChain(chain)}
-                      className={`button button-sm ${selectedChain === chain ? 'button-solid' : 'button-outline'}`}
-                      style={{ justifyContent: 'center', fontSize: 12 }}
-                    >
-                      {chain} (USDC)
-                    </button>
-                  ))}
-                </div>
+              {/* Custody Model Disclosure Banner */}
+              <div style={{
+                background: 'rgba(230,170,87,0.06)',
+                border: '1px solid rgba(230,170,87,0.3)',
+                borderRadius: 'var(--radius)',
+                padding: '10px 14px',
+                marginBottom: 16,
+                fontSize: 11,
+                color: 'var(--foreground)',
+                lineHeight: 1.5,
+              }}>
+                <strong style={{ color: 'var(--accent)' }}>🏛️ Custody Model Notice:</strong> KoreMarkets holds deposit wallet private keys in an AES-256-GCM encrypted institutional vault to execute autonomous agent orders on your behalf. Only deposit capital you intend to allocate to autonomous agents.
               </div>
 
               {/* Deposit Address Box */}
               <div style={{ marginBottom: 16 }}>
-                <label style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)', display: 'block', marginBottom: 6 }}>
-                  YOUR NON-CUSTODIAL WALLET ADDRESS
-                </label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <label style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)' }}>
+                    YOUR DEDICATED POLYGON DEPOSIT ADDRESS (USDC)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={rotating}
+                    onClick={async () => {
+                      setRotating(true);
+                      const res = await rotateWallet();
+                      setRotating(false);
+                      if (res.success) {
+                        setStatusMessage({ type: 'success', text: `Rotated to new address: ${res.walletAddress}` });
+                      }
+                    }}
+                    className="button button-ghost button-sm"
+                    style={{ fontSize: 10, padding: '2px 6px', height: 'auto', color: 'var(--muted-foreground)' }}
+                  >
+                    Rotate Address
+                  </button>
+                </div>
                 <div style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -367,16 +430,84 @@ export function FundWalletModal() {
                     {copied ? 'Copied' : 'Copy'}
                   </button>
                 </div>
+                <div style={{ fontSize: 11, color: 'var(--muted-foreground)', marginTop: 6 }}>
+                  Token Contract: <span className="mono">0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359</span> (Native USDC on Polygon)
+                </div>
               </div>
 
-              {/* Simulated Test Deposit for Live verification */}
+              {/* Confirmation Countdown Notice */}
+              <div style={{
+                background: 'rgba(255,255,255,0.02)',
+                border: '1px solid var(--border)',
+                borderRadius: 'var(--radius)',
+                padding: '10px 14px',
+                marginBottom: 16,
+                fontSize: 11,
+                color: 'var(--muted-foreground)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+              }}>
+                <Zap size={14} style={{ color: '#4ade80', flexShrink: 0 }} />
+                <span>
+                  <strong>Automatic Detection:</strong> Deposits are polled via Polygon RPC every 30s and credited after <strong>5 confirmations</strong> (~15-30s countdown).
+                </span>
+              </div>
+
+              {/* Recent On-Chain Inbound Deposits */}
+              {recentDeposits.length > 0 && (
+                <div style={{ marginBottom: 16 }}>
+                  <label style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)', display: 'block', marginBottom: 6 }}>
+                    RECENT INBOUND POLYGON DEPOSITS
+                  </label>
+                  <div style={{
+                    maxHeight: 120,
+                    overflowY: 'auto',
+                    border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius)',
+                    background: 'rgba(0,0,0,0.2)',
+                  }}>
+                    {recentDeposits.map((dep: any) => (
+                      <div
+                        key={dep.id}
+                        style={{
+                          padding: '6px 10px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          borderBottom: '1px solid rgba(255,255,255,0.05)',
+                          fontSize: 11,
+                        }}
+                      >
+                        <div>
+                          <span style={{ fontWeight: 700, color: '#4ade80' }}>
+                            +${(dep.amountMinor / 100).toFixed(2)} USDC
+                          </span>
+                          {dep.txHash && (
+                            <a
+                              href={`https://polygonscan.com/tx/${dep.txHash}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ marginLeft: 8, color: 'var(--accent)', textDecoration: 'none' }}
+                            >
+                              {dep.txHash.slice(0, 8)}…{dep.txHash.slice(-6)} ↗
+                            </a>
+                          )}
+                        </div>
+                        <span className="badge badge-green" style={{ fontSize: 9 }}>5/5 CONFIRMED</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick deposit test button for local sandbox testing */}
               <div style={{
                 borderTop: '1px solid var(--border)',
-                paddingTop: 14,
-                marginBottom: 10,
+                paddingTop: 12,
               }}>
-                <span style={{ fontSize: 11, color: 'var(--muted-foreground)', display: 'block', marginBottom: 8 }}>
-                  ⚡ TEST A LIVE DEPOSIT CONFIRMATION:
+                <span style={{ fontSize: 10, color: 'var(--muted-foreground)', display: 'block', marginBottom: 6 }}>
+                  TESTNET RPC SIMULATION FAUCET:
                 </span>
                 <div style={{ display: 'flex', gap: 8 }}>
                   {[100, 500, 1000].map(amt => (
@@ -386,16 +517,12 @@ export function FundWalletModal() {
                       disabled={isSubmitting}
                       onClick={() => handleQuickDeposit(amt)}
                       className="button button-outline button-sm"
-                      style={{ flex: 1, justifyContent: 'center', fontSize: 12, borderColor: 'rgba(34,197,94,0.3)' }}
+                      style={{ flex: 1, justifyContent: 'center', fontSize: 11, borderColor: 'rgba(34,197,94,0.3)' }}
                     >
                       +${amt} USDC
                     </button>
                   ))}
                 </div>
-              </div>
-
-              <div style={{ fontSize: 11, color: 'var(--muted-foreground)', lineHeight: 1.5 }}>
-                🔒 <strong>Non-Custodial Security:</strong> KoreAI does not hold your private keys. Capital is locked into permissionless smart vaults governed by your authorized risk configuration.
               </div>
             </div>
           )}

@@ -1,0 +1,12 @@
+import { Module } from '@nestjs/common';
+import { PrismaModule } from '../prisma/prisma.module';
+import { LedgerModule } from '../ledger/ledger.module';
+import { WalletDerivationService } from './wallet-derivation.service';
+import { PolygonChainService } from '../chain/polygon-chain.service';
+
+@Module({
+  imports: [PrismaModule, LedgerModule],
+  providers: [WalletDerivationService, PolygonChainService],
+  exports: [WalletDerivationService, PolygonChainService],
+})
+export class WalletModule {}

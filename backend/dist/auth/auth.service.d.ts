@@ -1,11 +1,13 @@
 import { PrismaService } from '../prisma/prisma.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { TokenService } from './token.service';
+import { WalletDerivationService } from '../wallet/wallet-derivation.service';
 export declare class AuthService {
     private prisma;
     private ledger;
     private tokenService;
-    constructor(prisma: PrismaService, tokenService?: TokenService, ledgerService?: LedgerService);
+    private walletDerivation;
+    constructor(prisma: PrismaService, tokenService?: TokenService, ledgerService?: LedgerService, walletDerivation?: WalletDerivationService);
     sanitizeUser(user: any): any;
     signup(name: string, email: string, password?: string, _requestedPlan?: string): Promise<{
         success: boolean;
@@ -46,6 +48,13 @@ export declare class AuthService {
     updateWallet(userId: string, address: string): Promise<{
         success: boolean;
         walletAddress: string;
+        user: any;
+    }>;
+    rotateWallet(userId: string): Promise<{
+        success: boolean;
+        walletAddress: string;
+        walletStatus: string;
+        isUnrecoverable: boolean;
         user: any;
     }>;
     deposit(userId: string, amount: number, mode?: 'TEST' | 'LIVE', txHash?: string): Promise<{

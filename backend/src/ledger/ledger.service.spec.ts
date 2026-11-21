@@ -2,6 +2,7 @@ import { LedgerService, PLATFORM_TREASURY_ID } from './ledger.service';
 import { createTestDb, TestDbContext } from '../../test/test-db';
 import { toMinor } from '../common/money';
 import { LedgerOwnerType, LedgerAccountKind } from '@prisma/client';
+import { checkLedgerInvariants } from '../../scripts/assert-ledger-invariants';
 
 describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', () => {
   let testCtx: TestDbContext;
@@ -572,5 +573,195 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
     const report = await ledger.reconcile();
     const userMismatch = report.mismatches.find((m) => m.userId === noWalletUser.id);
     expect(userMismatch).toBeUndefined();
+  });
+
+  describe('Withdrawal State Machine & Suspense Account', () => {
+    it('creates PENDING withdrawal: debits user cash gross, credits suspense gross, reserves funds', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `withdraw-state-create-${Date.now()}@kore.test`,
+          name: 'Withdraw State User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+
+      const userAccount = await ledger.getOrCreateUserCashAccount(user.id);
+      const { suspense } = await ledger.ensurePlatformAccounts('USD');
+
+      const initialUserBal = await ledger.balanceOf(userAccount.id);
+      const initialSuspenseBal = await ledger.balanceOf(suspense.id);
+
+      const idempotencyKey = `w-key-${Date.now()}`;
+      const { withdrawal, transaction } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x1234567890123456789012345678901234567890',
+        idempotencyKey,
+      });
+
+      expect(withdrawal.status).toBe('PENDING');
+      expect(withdrawal.amountMinor).toBe(10000);
+      expect(withdrawal.feeMinor).toBe(200);
+      expect(withdrawal.netMinor).toBe(9800);
+
+      // User balance decreased by gross (10000)
+      const afterUserBal = await ledger.balanceOf(userAccount.id);
+      expect(afterUserBal).toBe(initialUserBal - 10000);
+
+      // Suspense balance increased by gross (10000)
+      const afterSuspenseBal = await ledger.balanceOf(suspense.id);
+      expect(afterSuspenseBal).toBe(initialSuspenseBal + 10000);
+
+      // User cached balance decremented
+      const reloadedUser = await prisma.user.findUnique({ where: { id: user.id } });
+      expect(reloadedUser!.testBalanceMinor).toBe(50000 + 50000 - 10000);
+
+      // Duplicate idempotency returns same withdrawal without double-debiting
+      const dup = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x1234567890123456789012345678901234567890',
+        idempotencyKey,
+      });
+      expect(dup.withdrawal.id).toBe(withdrawal.id);
+      expect(await ledger.balanceOf(userAccount.id)).toBe(afterUserBal);
+    });
+
+    it('settles withdrawal: debits suspense gross, credits treasury net, credits fee fee', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `withdraw-state-settle-${Date.now()}@kore.test`,
+          name: 'Withdraw Settle User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+
+      const { treasury, fee, suspense } = await ledger.ensurePlatformAccounts('USD');
+
+      const { withdrawal } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 20000,
+        feeMinor: 500,
+        netMinor: 19500,
+        destinationAddress: '0x1234567890123456789012345678901234567890',
+        idempotencyKey: `w-settle-${Date.now()}`,
+      });
+
+      const preTreasury = await ledger.balanceOf(treasury.id);
+      const preFee = await ledger.balanceOf(fee.id);
+      const preSuspense = await ledger.balanceOf(suspense.id);
+
+      const { withdrawal: settled } = await ledger.settleWithdrawal(withdrawal.id);
+      expect(settled.status).toBe('SETTLED');
+      expect(settled.settledAt).toBeDefined();
+
+      const postSuspense = await ledger.balanceOf(suspense.id);
+      const postTreasury = await ledger.balanceOf(treasury.id);
+      const postFee = await ledger.balanceOf(fee.id);
+
+      // Suspense debited gross
+      expect(postSuspense).toBe(preSuspense - 20000);
+      // Treasury credited net (balance reduced by net payout)
+      expect(postTreasury).toBe(preTreasury - 19500);
+      // Fee credited fee (balance increased by fee)
+      expect(postFee).toBe(preFee + 500);
+
+      // Double settle is idempotent
+      const doubleSettle = await ledger.settleWithdrawal(withdrawal.id);
+      expect(doubleSettle.withdrawal.status).toBe('SETTLED');
+
+      // Cannot fail a settled withdrawal
+      await expect(ledger.failWithdrawal(withdrawal.id)).rejects.toThrow(/Cannot fail withdrawal/);
+    });
+
+    it('fails withdrawal: debits suspense gross, credits user cash gross, restores balance with zero fee', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `withdraw-state-fail-${Date.now()}@kore.test`,
+          name: 'Withdraw Fail User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+
+      const userAccount = await ledger.getOrCreateUserCashAccount(user.id);
+      const { suspense, fee } = await ledger.ensurePlatformAccounts('USD');
+
+      const { withdrawal } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 15000,
+        feeMinor: 400,
+        netMinor: 14600,
+        destinationAddress: '0x1234567890123456789012345678901234567890',
+        idempotencyKey: `w-fail-${Date.now()}`,
+      });
+
+      const preUser = await ledger.balanceOf(userAccount.id);
+      const preSuspense = await ledger.balanceOf(suspense.id);
+      const preFee = await ledger.balanceOf(fee.id);
+
+      const { withdrawal: failed } = await ledger.failWithdrawal(withdrawal.id, 'Destination rejected');
+      expect(failed.status).toBe('FAILED');
+      expect(failed.failureReason).toBe('Destination rejected');
+
+      const postUser = await ledger.balanceOf(userAccount.id);
+      const postSuspense = await ledger.balanceOf(suspense.id);
+      const postFee = await ledger.balanceOf(fee.id);
+
+      // User re-credited gross (15000)
+      expect(postUser).toBe(preUser + 15000);
+      // Suspense debited gross (15000)
+      expect(postSuspense).toBe(preSuspense - 15000);
+      // Fee retains zero
+      expect(postFee).toBe(preFee);
+
+      // User cache restored
+      const reloaded = await prisma.user.findUnique({ where: { id: user.id } });
+      expect(reloaded!.testBalanceMinor).toBe(50000 + 50000);
+
+      // Double fail is idempotent
+      const doubleFail = await ledger.failWithdrawal(withdrawal.id);
+      expect(doubleFail.withdrawal.status).toBe('FAILED');
+
+      // Cannot settle a failed withdrawal
+      await expect(ledger.settleWithdrawal(withdrawal.id)).rejects.toThrow(/Cannot settle withdrawal/);
+    });
+
+    it('1.4 & 1.5: verifies single balance source and treasury exclusion from forbidden negative balances', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `single-source-${Date.now()}@kore.test`,
+          name: 'Single Source User',
+          plan: 'FREE',
+          testBalanceMinor: 0,
+          liveBalanceMinor: 0,
+        },
+      });
+
+      // Deposit $200 (20,000 cents): DEBIT treasury, CREDIT user cash
+      await ledger.deposit(user.id, 20000);
+
+      const reloaded = await prisma.user.findUnique({ where: { id: user.id } });
+      // Both caches synchronized from the single user cash account
+      expect(reloaded!.testBalanceMinor).toBe(20000);
+      expect(reloaded!.liveBalanceMinor).toBe(20000);
+
+      // Verify invariant check passes cleanly with treasury excluded from forbidden negative balances
+      const report = await checkLedgerInvariants(prisma);
+      expect(report.passed).toBe(true);
+      expect(report.checks.a_txSumZero).toBe(true);
+      expect(report.checks.b_accountBalancesMatchPostings).toBe(true);
+      expect(report.checks.c_noForbiddenNegativeBalances).toBe(true);
+      expect(report.violations.length).toBe(0);
+    });
   });
 });

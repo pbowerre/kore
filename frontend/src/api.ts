@@ -267,3 +267,51 @@ export async function connectWalletApi(
   }
   return response.json();
 }
+
+export async function rotateWalletApi() {
+  const response = await authFetch(`${API_URL}/auth/wallet/rotate`, {
+    method: 'POST',
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => null);
+    throw new Error(errorData?.message || 'Failed to rotate wallet address');
+  }
+  return response.json();
+}
+
+export async function getUserWithdrawalsApi() {
+  const response = await authFetch(`${API_URL}/auth/wallet/withdrawals`);
+  if (!response.ok) {
+    throw new Error('Failed to fetch withdrawals');
+  }
+  return response.json();
+}
+
+export async function getUserDepositsApi() {
+  const response = await authFetch(`${API_URL}/auth/wallet/deposits`);
+  if (!response.ok) {
+    throw new Error('Failed to fetch deposits');
+  }
+  return response.json();
+}
+
+export async function withdrawFundsApi(
+  userId: string,
+  data: { amount: number; mode: 'TEST' | 'LIVE'; destinationAddress?: string },
+  idempotencyKey?: string,
+) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (idempotencyKey) {
+    headers['Idempotency-Key'] = idempotencyKey;
+  }
+  const response = await authFetch(`${API_URL}/users/${userId}/withdraw`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(data),
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => null);
+    throw new Error(errorData?.message || 'Withdrawal failed');
+  }
+  return response.json();
+}

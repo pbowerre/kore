@@ -443,6 +443,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       now?: Date | number;
       feeBps?: number;
       fillId?: string;
+      onPreFill?: () => Promise<void> | void;
     },
   ) {
     const agent = await this.agentsService.findOne(agentId);
@@ -523,8 +524,15 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           };
         } catch (err: any) {
           const errMsg = err?.message || '';
-          const failureCode = 'STALE_BOOK';
-          const failureRule = 'staleAfterMs';
+          let failureCode = 'STALE_BOOK';
+          let failureRule = 'staleAfterMs';
+          if (errMsg.includes('TOKEN_NOT_FOUND') || errMsg.includes('DELISTED') || errMsg.includes('404')) {
+            failureCode = 'MARKET_DELISTED';
+            failureRule = 'marketDelistedCheck';
+          } else if (errMsg.includes('CLOB_CIRCUIT_BREAKER_OPEN')) {
+            failureCode = 'CLOB_CIRCUIT_BREAKER_OPEN';
+            failureRule = 'circuitBreaker';
+          }
 
           await this.prisma.tradeProposal.create({
             data: {
@@ -947,6 +955,61 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         where: { id: proposal.id },
         data: { status: 'APPROVED' },
       });
+
+      // B5: Hook for pre-fill simulation (e.g., token vanishing or mid-run network drops)
+      if (options?.onPreFill) {
+        try {
+          await options.onPreFill();
+        } catch (err: any) {
+          // In-flight error before fill: transition proposal to FAILED, refund tokens
+          await this.prisma.tradeProposal.update({
+            where: { id: proposal.id },
+            data: {
+              status: 'FAILED',
+              failureCode: 'EXECUTION_FAILED',
+              failureRule: 'inFlightDrop',
+              reasoning: `In-flight execution failure: ${err?.message || 'unknown error'}`,
+            },
+          });
+          if (this.costControlService && spentTokens.length > 0) {
+            for (const spend of spentTokens) {
+              await this.costControlService.refundTokens(spend.model, spend.tokens);
+            }
+          }
+          throw err;
+        }
+      }
+
+      // B5: Delist / Disappear check: check if token ID vanished or was delisted between fetch and fill
+      const currentMarketState = await this.prisma.market.findUnique({
+        where: { id: market.id },
+      });
+      if (
+        !currentMarketState ||
+        currentMarketState.status === 'DELISTED' ||
+        currentMarketState.status === 'RESOLVED' ||
+        !currentMarketState.yesTokenId
+      ) {
+        await this.prisma.tradeProposal.update({
+          where: { id: proposal.id },
+          data: {
+            status: 'REJECTED',
+            failureCode: 'MARKET_DELISTED',
+            failureRule: 'marketLivenessCheck',
+            reasoning: `Market or token ${market.id} was delisted or vanished prior to fill execution.`,
+          },
+        });
+        await this.prisma.reasoningEvent.create({
+          data: {
+            agentId,
+            marketId: market.id,
+            type: 'REJECTED',
+            message: `Market or token ${market.id} vanished/delisted between fetch and fill. Cycle skipped cleanly.`,
+            metadata: { failureCode: 'MARKET_DELISTED', marketId: market.id },
+          },
+        });
+        continue;
+      }
 
       // Pre-resolve ledger accounts outside the per-agent lock critical section
       let preResolvedAccounts:
@@ -1485,15 +1548,40 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     if (options?.snapshot) {
       snapshot = options.snapshot;
     } else {
-      const persisted = await this.captureAndPersistBookSnapshot(position.marketId);
-      snapshot = {
-        id: persisted.id,
-        marketId: persisted.marketId,
-        bids: persisted.bids,
-        asks: persisted.asks,
-        staleAfterMs: persisted.staleAfterMs,
-        capturedAt: persisted.capturedAt,
-      };
+      try {
+        const persisted = await this.captureAndPersistBookSnapshot(position.marketId);
+        snapshot = {
+          id: persisted.id,
+          marketId: persisted.marketId,
+          bids: persisted.bids,
+          asks: persisted.asks,
+          staleAfterMs: persisted.staleAfterMs,
+          capturedAt: persisted.capturedAt,
+        };
+      } catch (err: any) {
+        const errMsg = err?.message || '';
+        if (errMsg.includes('TOKEN_NOT_FOUND') || errMsg.includes('DELISTED') || errMsg.includes('404')) {
+          throw new HttpException(
+            {
+              statusCode: HttpStatus.BAD_REQUEST,
+              code: 'MARKET_DELISTED',
+              message: `Cannot close position: market token ${position.marketId} has been delisted or not found.`,
+            },
+            HttpStatus.BAD_REQUEST,
+          );
+        }
+        if (errMsg.includes('CLOB_CIRCUIT_BREAKER_OPEN')) {
+          throw new HttpException(
+            {
+              statusCode: HttpStatus.SERVICE_UNAVAILABLE,
+              code: 'CLOB_CIRCUIT_BREAKER_OPEN',
+              message: `Cannot close position: Polymarket CLOB circuit breaker is open.`,
+            },
+            HttpStatus.SERVICE_UNAVAILABLE,
+          );
+        }
+        throw err;
+      }
     }
 
     // Opposite book: for YES position, sell matches against bids

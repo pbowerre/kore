@@ -15,6 +15,7 @@ const prisma_service_1 = require("../prisma/prisma.service");
 const money_1 = require("../common/money");
 const tiers_1 = require("../config/tiers");
 let RiskService = class RiskService {
+    prisma;
     constructor(prisma) {
         this.prisma = prisma;
     }

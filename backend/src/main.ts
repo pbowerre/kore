@@ -10,7 +10,10 @@ import { validateEnv } from './config/env.schema';
 async function bootstrap() {
   const env = validateEnv();
 
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    rawBody: true,
+    bodyParser: false,
+  });
 
   // Close XFF spoof path: trust 1 hop from upstream reverse proxy (Nginx)
   app.set('trust proxy', 1);

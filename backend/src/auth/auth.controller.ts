@@ -10,11 +10,14 @@ import {
   HttpCode,
   HttpStatus,
   UseGuards,
+  Headers,
   UnauthorizedException,
   ForbiddenException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { AuthService } from './auth.service';
+import { PolygonChainService } from '../chain/polygon-chain.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
 import { OwnershipGuard } from './guards/ownership.guard';
@@ -52,7 +55,11 @@ import {
 
 @Controller()
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly polygonChainService: PolygonChainService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   @Post(['auth/signup', 'auth/register'])
@@ -220,8 +227,14 @@ export class AuthController {
   async withdraw(
     @Param('id', ParseObjectIdPipe) id: string,
     @Body(new ZodValidationPipe(WithdrawSchema)) body: WithdrawDto,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
   ) {
-    return this.authService.withdraw(id, body.amount, body.mode);
+    return this.authService.createWithdrawal(id, {
+      amount: body.amount,
+      destinationAddress: (body as any).destinationAddress,
+      mode: body.mode,
+      idempotencyKey: idempotencyKeyHeader || (body as any).idempotencyKey,
+    });
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -246,5 +259,52 @@ export class AuthController {
     @Body(new ZodValidationPipe(AdminUpdateUserSchema)) body: AdminUpdateUserDto,
   ) {
     return this.authService.updateUser(id, body);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('auth/wallet/rotate')
+  async rotateWallet(@Req() req: any) {
+    return this.authService.rotateWallet(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('auth/wallet/withdrawals')
+  async getUserWithdrawals(@Req() req: any) {
+    const withdrawals = await this.prisma.withdrawal.findMany({
+      where: { userId: req.user.id },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    return { withdrawals };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('auth/wallet/deposits')
+  async getUserDeposits(@Req() req: any) {
+    const deposits = await this.prisma.deposit.findMany({
+      where: { userId: req.user.id },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    return { deposits };
+  }
+
+  @Get('auth/wallet/treasury-gas')
+  async getTreasuryGas() {
+    return this.polygonChainService.getTreasuryGasBalance();
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @Post('admin/withdrawals/:id/broadcast')
+  async broadcastPayout(@Param('id', ParseObjectIdPipe) id: string) {
+    return this.polygonChainService.broadcastPayout(id);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @Get('admin/reconciliation/withdrawals')
+  async reconcileWithdrawals() {
+    return this.polygonChainService.reconcileSettledWithdrawals();
   }
 }

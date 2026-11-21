@@ -20,18 +20,31 @@ const money_1 = require("../common/money");
 const address_util_1 = require("../common/address.util");
 const ledger_service_1 = require("../ledger/ledger.service");
 const token_service_1 = require("./token.service");
+const wallet_derivation_service_1 = require("../wallet/wallet-derivation.service");
 const password_util_1 = require("./password.util");
 const client_1 = require("@prisma/client");
 let AuthService = class AuthService {
-    constructor(prisma, tokenService, ledgerService) {
+    prisma;
+    ledger;
+    tokenService;
+    walletDerivation;
+    constructor(prisma, tokenService, ledgerService, walletDerivation) {
         this.prisma = prisma;
         this.tokenService = tokenService || new token_service_1.TokenService(this.prisma);
         this.ledger = ledgerService || new ledger_service_1.LedgerService(this.prisma);
+        this.walletDerivation = walletDerivation || new wallet_derivation_service_1.WalletDerivationService(this.prisma);
     }
     sanitizeUser(user) {
         if (!user)
             return null;
         const { password, passwordAlgo, ...safe } = user;
+        const wallet = user.wallets?.[0];
+        if (wallet) {
+            safe.walletAddress = wallet.address;
+            safe.walletStatus = wallet.status;
+            safe.isWalletUnrecoverable = wallet.isUnrecoverable;
+            safe.derivationIndex = wallet.derivationIndex;
+        }
         return safe;
     }
     async signup(name, email, password, _requestedPlan = 'FREE') {
@@ -63,14 +76,7 @@ let AuthService = class AuthService {
                 creatorEarningsMinor: 0,
             },
         });
-        const walletAddress = '0x' + (0, crypto_1.randomBytes)(20).toString('hex');
-        const wallet = await this.prisma.wallet.create({
-            data: {
-                userId: user.id,
-                address: walletAddress,
-                balanceMinor: 0,
-            },
-        });
+        const wallet = await this.walletDerivation.createDerivedWallet(user.id);
         try {
             const waitlistExisting = await this.prisma.waitlistEntry.findUnique({ where: { email: cleanEmail } });
             if (!waitlistExisting) {
@@ -111,8 +117,7 @@ let AuthService = class AuthService {
                 throw new common_1.BadRequestException(validation.failedRule);
             }
             const hashedPassword = await (0, password_util_1.hashPassword)(password);
-            const walletAddress = '0x' + (0, crypto_1.randomBytes)(20).toString('hex');
-            user = await this.prisma.user.create({
+            const createdUser = await this.prisma.user.create({
                 data: {
                     name: cleanEmail.split('@')[0].replace(/[._-]/g, ' ') || 'Trader',
                     email: cleanEmail,
@@ -125,15 +130,11 @@ let AuthService = class AuthService {
                     liveBalanceMinor: 0,
                     tradesToday: 0,
                     creatorEarningsMinor: 0,
-                    wallets: {
-                        create: {
-                            address: walletAddress,
-                            balanceMinor: 0,
-                        },
-                    },
                 },
                 include: { wallets: true },
             });
+            const wallet = await this.walletDerivation.createDerivedWallet(createdUser.id);
+            user = { ...createdUser, wallets: [wallet] };
         }
         else {
             if (!password) {
@@ -161,23 +162,20 @@ let AuthService = class AuthService {
                 user.passwordAlgo = 'argon2id';
             }
         }
-        let walletAddress = user.wallets?.[0]?.address;
-        if (!walletAddress) {
-            walletAddress = '0x' + (0, crypto_1.randomBytes)(20).toString('hex');
-            await this.prisma.wallet.create({
-                data: {
-                    userId: user.id,
-                    address: walletAddress,
-                    balanceMinor: 0,
-                },
-            });
+        if (!user) {
+            throw new common_1.UnauthorizedException('User not found.');
+        }
+        let wallet = user.wallets?.[0];
+        if (!wallet) {
+            wallet = await this.walletDerivation.createDerivedWallet(user.id);
+            user.wallets = [wallet];
         }
         const tokens = await this.tokenService.createTokenPair(user.id, user.role);
         return {
             success: true,
             accessToken: tokens.accessToken,
             refreshToken: tokens.refreshToken,
-            user: this.sanitizeUser({ ...user, walletAddress }),
+            user: this.sanitizeUser({ ...user, wallets: [wallet] }),
         };
     }
     async me(userId) {
@@ -277,6 +275,20 @@ let AuthService = class AuthService {
             success: true,
             walletAddress: wallet.address,
             user: this.sanitizeUser({ ...user, walletAddress: wallet.address }),
+        };
+    }
+    async rotateWallet(userId) {
+        const wallet = await this.walletDerivation.rotateWallet(userId);
+        const user = await this.prisma.user.findUnique({
+            where: { id: userId },
+            include: { wallets: true },
+        });
+        return {
+            success: true,
+            walletAddress: wallet.address,
+            walletStatus: wallet.status,
+            isUnrecoverable: wallet.isUnrecoverable,
+            user: this.sanitizeUser(user),
         };
     }
     async deposit(userId, amount, mode = 'TEST', txHash) {
@@ -400,8 +412,10 @@ exports.AuthService = AuthService = __decorate([
     (0, common_1.Injectable)(),
     __param(1, (0, common_1.Optional)()),
     __param(2, (0, common_1.Optional)()),
+    __param(3, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         token_service_1.TokenService,
-        ledger_service_1.LedgerService])
+        ledger_service_1.LedgerService,
+        wallet_derivation_service_1.WalletDerivationService])
 ], AuthService);
 //# sourceMappingURL=auth.service.js.map

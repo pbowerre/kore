@@ -1,0 +1,533 @@
+import { PrismaService } from '../prisma/prisma.service';
+import { LedgerService } from '../ledger/ledger.service';
+import { WalletDerivationService } from '../wallet/wallet-derivation.service';
+import {
+  PolygonChainService,
+  USDC_POLYGON_MAINNET,
+  DEFAULT_CONFIRMATIONS,
+} from './polygon-chain.service';
+import { parseUnits, PublicClient, WalletClient } from 'viem';
+import { WithdrawalStatus } from '@prisma/client';
+import { createTestDb, TestDbContext } from '../../test/test-db';
+
+describe('PolygonChainService (Phase B On-Chain Integration)', () => {
+  let testCtx: TestDbContext;
+  let service: PolygonChainService;
+  let prisma: PrismaService;
+  let ledger: LedgerService;
+  let walletDerivation: WalletDerivationService;
+
+  beforeAll(async () => {
+    (BigInt.prototype as any).toJSON = function () {
+      return this.toString();
+    };
+    process.env.WALLET_MNEMONIC = 'test test test test test test test test test test test junk';
+    process.env.WALLET_DERIVATION_BASE = "m/44'/60'/0'/0";
+    process.env.CONFIRMATIONS = '5';
+    process.env.MIN_MATIC_GAS_RESERVE = '0.05';
+    process.env.NODE_ENV = 'test';
+
+    testCtx = await createTestDb();
+    prisma = testCtx.prisma;
+    ledger = new LedgerService(prisma);
+    walletDerivation = new WalletDerivationService(prisma);
+    service = new PolygonChainService(prisma, ledger, walletDerivation);
+    await ledger.onModuleInit();
+  });
+
+  afterAll(async () => {
+    await testCtx.cleanup();
+  });
+
+  describe('Deposit Detection & Cursor Tracking', () => {
+    it('detects on-chain USDC deposit, verifies confirmations, posts DEBIT treasury CREDIT user', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `deposit-chain-${Date.now()}@kore.test`,
+          name: 'Deposit Chain User',
+          plan: 'FREE',
+          liveBalanceMinor: 0,
+        },
+      });
+
+      const wallet = await walletDerivation.createDerivedWallet(user.id);
+
+      const mockTxHash = `0x${'a1'.repeat(32)}`;
+      const mockLogIndex = 1;
+      // 100 USDC = 100,000,000 units = 10,000 cents
+      const mockValue = 100_000_000n;
+      const blockNumber = 1000n;
+      const headBlock = 1010n; // 11 confirmations >= 5
+
+      const mockPublicClient = {
+        getBlockNumber: jest.fn().mockResolvedValue(headBlock),
+        getLogs: jest.fn().mockResolvedValue([
+          {
+            address: USDC_POLYGON_MAINNET,
+            blockNumber,
+            transactionHash: mockTxHash,
+            logIndex: mockLogIndex,
+            args: {
+              from: '0x0000000000000000000000000000000000000001',
+              to: wallet.address,
+              value: mockValue,
+            },
+          },
+        ]),
+        getBalance: jest.fn().mockResolvedValue(parseUnits('1.0', 18)),
+      } as unknown as PublicClient;
+
+      service.setClients(mockPublicClient);
+
+      const credited = await service.pollInboundDeposits();
+      expect(credited).toBe(1);
+
+      // Verify Deposit row created
+      const depositRow = await prisma.deposit.findUnique({
+        where: { txHash_logIndex: { txHash: mockTxHash, logIndex: mockLogIndex } },
+      });
+      expect(depositRow).toBeDefined();
+      expect(depositRow!.userId).toBe(user.id);
+      expect(depositRow!.amountMinor).toBe(10000); // $100.00
+      expect(depositRow!.mode).toBe('LIVE');
+
+      // Verify Ledger balance updated
+      const userCash = await ledger.getOrCreateUserCashAccount(user.id, 'USD');
+      expect(await ledger.balanceOf(userCash.id)).toBe(10000);
+
+      // Verify cached liveBalanceMinor incremented
+      const reloadedUser = await prisma.user.findUnique({ where: { id: user.id } });
+      expect(reloadedUser!.liveBalanceMinor).toBe(10000);
+
+      // Re-polling does not double-credit (reorg/replay idempotency)
+      const secondPoll = await service.pollInboundDeposits();
+      expect(secondPoll).toBe(0);
+      expect(await ledger.balanceOf(userCash.id)).toBe(10000);
+    });
+  });
+
+  describe('Payout Broadcast & Gas Reserve', () => {
+    it('refuses broadcast when treasury MATIC gas is below reserve', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `gas-low-${Date.now()}@kore.test`,
+          name: 'Gas Low User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+
+      const { withdrawal } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x5555555555555555555555555555555555555555',
+        idempotencyKey: `w-gas-${Date.now()}`,
+      });
+
+      // Mock low MATIC gas: 0.01 MATIC < 0.05 reserve
+      const mockPublicClient = {
+        getBalance: jest.fn().mockResolvedValue(parseUnits('0.01', 18)),
+      } as unknown as PublicClient;
+
+      service.setClients(mockPublicClient);
+
+      await expect(service.broadcastPayout(withdrawal.id)).rejects.toThrow(
+        /INSUFFICIENT_TREASURY_GAS/,
+      );
+
+      // Status must remain PENDING with no txHash
+      const wAfter = await prisma.withdrawal.findUnique({ where: { id: withdrawal.id } });
+      expect(wAfter!.status).toBe(WithdrawalStatus.PENDING);
+      expect(wAfter!.txHash).toBeNull();
+    });
+
+    it('broadcasts payout, stores txHash, and leaves status PENDING (never marks SETTLED on broadcast alone)', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `broadcast-ok-${Date.now()}@kore.test`,
+          name: 'Broadcast User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+
+      const { withdrawal } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x5555555555555555555555555555555555555555',
+        idempotencyKey: `w-bcast-${Date.now()}`,
+      });
+
+      const mockTxHash = `0x${'b2'.repeat(32)}`;
+      const mockPublicClient = {
+        getBalance: jest.fn().mockResolvedValue(parseUnits('1.0', 18)),
+        getTransactionCount: jest.fn().mockResolvedValue(0),
+        sendRawTransaction: jest.fn().mockResolvedValue(mockTxHash),
+      } as unknown as PublicClient;
+
+      const mockWalletClient = {
+        sendTransaction: jest.fn().mockResolvedValue(mockTxHash),
+      } as unknown as WalletClient;
+
+      service.setClients(mockPublicClient, mockWalletClient);
+
+      const res = await service.broadcastPayout(withdrawal.id);
+      expect(res.txHash).toBe(mockTxHash);
+
+      const reloaded = await prisma.withdrawal.findUnique({ where: { id: withdrawal.id } });
+      expect(reloaded!.txHash).toBe(mockTxHash);
+      // Invariant: status must remain PENDING until confirmed
+      expect(reloaded!.status).toBe(WithdrawalStatus.PENDING);
+    });
+  });
+
+  describe('Payout Confirmation Monitoring & Settlement', () => {
+    it('settles withdrawal after required on-chain confirmations', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `settle-monitor-${Date.now()}@kore.test`,
+          name: 'Settle Monitor User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+
+      const { withdrawal } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x5555555555555555555555555555555555555555',
+        idempotencyKey: `w-mon-${Date.now()}`,
+      });
+
+      const txHash = `0x${'c3'.repeat(32)}`;
+      await prisma.withdrawal.update({
+        where: { id: withdrawal.id },
+        data: { txHash, attempts: 1 },
+      });
+
+      const receiptBlock = 500n;
+      const headBlock = 510n; // 11 confirmations >= 5
+
+      const mockPublicClient = {
+        getBlockNumber: jest.fn().mockResolvedValue(headBlock),
+        getTransactionReceipt: jest.fn().mockResolvedValue({
+          status: 'success',
+          blockNumber: receiptBlock,
+        }),
+      } as unknown as PublicClient;
+
+      service.setClients(mockPublicClient);
+
+      const settledCount = await service.monitorPendingPayouts();
+      expect(settledCount).toBeGreaterThanOrEqual(1);
+
+      const settledWithdrawal = await prisma.withdrawal.findUnique({
+        where: { id: withdrawal.id },
+      });
+      expect(settledWithdrawal!.status).toBe(WithdrawalStatus.SETTLED);
+      expect(settledWithdrawal!.settledAt).toBeDefined();
+    });
+
+    it('fails withdrawal and restores user balance after repeated reverts', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `revert-monitor-${Date.now()}@kore.test`,
+          name: 'Revert Monitor User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+
+      const userAccount = await ledger.getOrCreateUserCashAccount(user.id);
+      const preBalance = await ledger.balanceOf(userAccount.id);
+
+      const { withdrawal } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x5555555555555555555555555555555555555555',
+        idempotencyKey: `w-rev-${Date.now()}`,
+      });
+
+      const txHash = `0x${'d4'.repeat(32)}`;
+      // Set attempts to 3 (max attempts reached)
+      await prisma.withdrawal.update({
+        where: { id: withdrawal.id },
+        data: { txHash, attempts: 3 },
+      });
+
+      const mockPublicClient = {
+        getBlockNumber: jest.fn().mockResolvedValue(1000n),
+        getTransactionReceipt: jest.fn().mockResolvedValue({
+          status: 'reverted',
+          blockNumber: 990n,
+        }),
+      } as unknown as PublicClient;
+
+      service.setClients(mockPublicClient);
+
+      await service.monitorPendingPayouts();
+
+      const failedWithdrawal = await prisma.withdrawal.findUnique({
+        where: { id: withdrawal.id },
+      });
+      expect(failedWithdrawal!.status).toBe(WithdrawalStatus.FAILED);
+
+      // User cash restored
+      const postBalance = await ledger.balanceOf(userAccount.id);
+      expect(postBalance).toBe(preBalance);
+    });
+  });
+
+  describe('Nightly Reconciliation Job', () => {
+    it('detects mismatches when settled withdrawal lacks valid on-chain transfer', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `recon-${Date.now()}@kore.test`,
+          name: 'Recon User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+
+      // Create a SETTLED withdrawal without txHash
+      const invalidSettled = await prisma.withdrawal.create({
+        data: {
+          userId: user.id,
+          amountMinor: 5000,
+          feeMinor: 100,
+          netMinor: 4900,
+          destinationAddress: '0x1111111111111111111111111111111111111111',
+          status: WithdrawalStatus.SETTLED,
+          idempotencyKey: `recon-invalid-${Date.now()}`,
+        },
+      });
+
+      const mockPublicClient = {
+        getBlockNumber: jest.fn().mockResolvedValue(2000n),
+        getTransactionReceipt: jest.fn().mockResolvedValue(null),
+      } as unknown as PublicClient;
+
+      service.setClients(mockPublicClient);
+
+      const report = await service.reconcileSettledWithdrawals();
+      expect(report.totalSettledChecked).toBeGreaterThan(0);
+      expect(report.mismatchCount).toBeGreaterThan(0);
+
+      const alert = report.alerts.find((a) => a.withdrawalId === invalidSettled.id);
+      expect(alert).toBeDefined();
+      expect(alert!.reason).toContain('NO_ON_CHAIN_TX_HASH');
+    });
+
+    it('reconciles treasury ledger vs on-chain balance and flags divergence > $1', async () => {
+      const mockPublicClient = {
+        readContract: jest.fn().mockResolvedValue(100_000_000n), // 100 USDC = 10,000 cents
+      } as unknown as PublicClient;
+      service.setClients(mockPublicClient);
+
+      const res = await service.reconcileTreasuryLedgerVsOnChain();
+      expect(res).toBeDefined();
+      expect(typeof res.ledgerTreasuryMinor).toBe('number');
+      expect(res.onChainUsdcMinor).toBe(10000);
+    });
+  });
+
+  describe('Part 1 Conflicts Resolution Verification', () => {
+    it('1.1 Boot Settle Conflict: bootSettleConfirmedPending settles only rows with confirmed on-chain receipts', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `boot-settle-${Date.now()}@kore.test`,
+          name: 'Boot Settle User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+
+      // Withdrawal with confirmed txHash
+      const confirmedTx = `0x${'cc'.repeat(32)}`;
+      const { withdrawal: wConfirmed } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x3333333333333333333333333333333333333333',
+        idempotencyKey: `w-boot-conf-${Date.now()}`,
+      });
+      await prisma.withdrawal.update({
+        where: { id: wConfirmed.id },
+        data: { txHash: confirmedTx },
+      });
+
+      // Withdrawal with unconfirmed / pending txHash
+      const unconfirmedTx = `0x${'dd'.repeat(32)}`;
+      const { withdrawal: wPending } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x4444444444444444444444444444444444444444',
+        idempotencyKey: `w-boot-pend-${Date.now()}`,
+      });
+      await prisma.withdrawal.update({
+        where: { id: wPending.id },
+        data: { txHash: unconfirmedTx },
+      });
+
+      const mockPublicClient = {
+        getBlockNumber: jest.fn().mockResolvedValue(2000n),
+        getTransactionReceipt: jest.fn().mockImplementation(async ({ hash }) => {
+          if (hash === confirmedTx) {
+            return {
+              status: 'success',
+              blockNumber: 1990n, // 11 confirmations >= 5
+            };
+          }
+          return null; // Not yet confirmed
+        }),
+      } as unknown as PublicClient;
+
+      service.setClients(mockPublicClient);
+
+      const bootResult = await service.bootSettleConfirmedPending();
+      expect(bootResult.settled).toBeGreaterThanOrEqual(1);
+
+      const reloadedConfirmed = await prisma.withdrawal.findUnique({ where: { id: wConfirmed.id } });
+      expect(reloadedConfirmed!.status).toBe(WithdrawalStatus.SETTLED);
+
+      const reloadedPending = await prisma.withdrawal.findUnique({ where: { id: wPending.id } });
+      expect(reloadedPending!.status).toBe(WithdrawalStatus.PENDING);
+    });
+
+    it('1.3 Deposit Precision: two 0.005 USDC deposits accumulate dust and yield 1 cent', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `dust-user-${Date.now()}@kore.test`,
+          name: 'Dust Test User',
+          plan: 'FREE',
+          testBalanceMinor: 0,
+          liveBalanceMinor: 0,
+        },
+      });
+
+      const wallet = await walletDerivation.createDerivedWallet(user.id);
+      await prisma.chainCursor.deleteMany();
+
+      // Deposit 1: 0.005 USDC = 5,000 units (less than 10,000 units / 1 cent)
+      const tx1 = `0x${'11'.repeat(32)}`;
+      const mockPublicClient1 = {
+        getBlockNumber: jest.fn().mockResolvedValue(100n),
+        getLogs: jest.fn().mockResolvedValue([
+          {
+            address: USDC_POLYGON_MAINNET,
+            blockNumber: 90n,
+            transactionHash: tx1,
+            logIndex: 0,
+            args: { from: '0x1111111111111111111111111111111111111111', to: wallet.address, value: 5000n },
+          },
+        ]),
+      } as unknown as PublicClient;
+
+      service.setClients(mockPublicClient1);
+      await service.pollInboundDeposits();
+
+      // After deposit 1: creditedMinor is 0, dustUnits is 5000n, row exists
+      const userAfter1 = await prisma.user.findUnique({ where: { id: user.id } });
+      expect(userAfter1!.dustUnits.toString()).toBe('5000');
+      expect(userAfter1!.testBalanceMinor).toBe(0);
+
+      const dep1 = await prisma.deposit.findFirst({ where: { txHash: tx1 } });
+      expect(dep1).toBeDefined();
+      expect(dep1!.amountUnits!.toString()).toBe('5000');
+      expect(dep1!.creditedMinor).toBe(0);
+
+      // Deposit 2: another 0.005 USDC = 5,000 units -> total 10,000 units = 1 cent!
+      const tx2 = `0x${'22'.repeat(32)}`;
+      const mockPublicClient2 = {
+        getBlockNumber: jest.fn().mockResolvedValue(101n),
+        getLogs: jest.fn().mockResolvedValue([
+          {
+            address: USDC_POLYGON_MAINNET,
+            blockNumber: 91n,
+            transactionHash: tx2,
+            logIndex: 0,
+            args: { from: '0x1111111111111111111111111111111111111111', to: wallet.address, value: 5000n },
+          },
+        ]),
+      } as unknown as PublicClient;
+
+      service.setClients(mockPublicClient2);
+      await service.pollInboundDeposits();
+
+      // After deposit 2: creditedMinor is 1, dustUnits resets to 0n, user cash is 1 cent
+      const userAfter2 = await prisma.user.findUnique({ where: { id: user.id } });
+      expect(userAfter2!.dustUnits.toString()).toBe('0');
+      expect(userAfter2!.testBalanceMinor).toBe(1);
+      expect(userAfter2!.liveBalanceMinor).toBe(1);
+
+      const dep2 = await prisma.deposit.findFirst({ where: { txHash: tx2 } });
+      expect(dep2).toBeDefined();
+      expect(dep2!.amountUnits!.toString()).toBe('5000');
+      expect(dep2!.creditedMinor).toBe(1);
+    });
+
+    it('1.6 Broadcast Idempotency: persists rawSignedTx and nonce, re-sends on retry without double-spending', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `idemp-bcast-${Date.now()}@kore.test`,
+          name: 'Idempotency Broadcast User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+
+      const { withdrawal } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x6666666666666666666666666666666666666666',
+        idempotencyKey: `w-idemp-bcast-${Date.now()}`,
+      });
+
+      const mockTxHash = `0x${'ee'.repeat(32)}`;
+      const sendRawTransactionMock = jest.fn().mockResolvedValue(mockTxHash);
+
+      const mockPublicClient = {
+        getBalance: jest.fn().mockResolvedValue(parseUnits('1.0', 18)),
+        getTransactionCount: jest.fn().mockResolvedValue(42),
+        sendRawTransaction: sendRawTransactionMock,
+      } as unknown as PublicClient;
+
+      service.setClients(mockPublicClient);
+
+      // Broadcast payout
+      const result = await service.broadcastPayout(withdrawal.id);
+      expect(result.txHash).toBe(mockTxHash);
+
+      // Verify rawSignedTx and nonce were persisted on the withdrawal row
+      const savedWithdrawal = await prisma.withdrawal.findUnique({ where: { id: withdrawal.id } });
+      expect(savedWithdrawal!.nonce).toBe(42);
+      expect(savedWithdrawal!.rawSignedTx).toBeDefined();
+      expect(savedWithdrawal!.rawSignedTx!.startsWith('0x')).toBe(true);
+
+      // Retry: simulate retry with txHash present -> polls receipt, does NOT call sendRawTransaction again
+      sendRawTransactionMock.mockClear();
+      const retryResult = await service.broadcastPayout(withdrawal.id);
+      expect(retryResult.txHash).toBe(mockTxHash);
+      expect(sendRawTransactionMock).not.toHaveBeenCalled();
+    });
+  });
+});

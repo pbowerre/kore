@@ -27,6 +27,7 @@ model User {
   liveBalance         Float    @default(0.0)
   liveBalanceMinor    Int      @default(0)
   tradesToday         Int      @default(0)
+  dustUnits           BigInt   @default(0)
   // DEPRECATED: read creatorEarningsMinor
   creatorEarnings     Float    @default(0.0)
   creatorEarningsMinor Int     @default(0)
@@ -39,20 +40,32 @@ model User {
   payments      Payment[]
   subscription  Subscription?
   creditBalance CreditBalance?
+  withdrawals   Withdrawal[]
+  deposits      Deposit[]
 }
 
 model Wallet {
-  id           String   @id @default(auto()) @map("_id") @db.ObjectId
-  userId       String   @db.ObjectId
-  address      String   @unique
+  id                  String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId              String   @db.ObjectId
+  address             String   @unique
+  derivationIndex     Int?     @unique
+  encryptedPrivateKey String?
+  isUnrecoverable     Boolean  @default(false)
+  status              String   @default("ACTIVE") // ACTIVE, DEPOSIT_ADDRESS_UNRECOVERABLE
   // DEPRECATED: read balanceMinor
-  balance      Float    @default(0.0)
+  balance             Float    @default(0.0)
   // Mirror of user cash balance in minor units (cents); written on connect and deposit/withdraw
-  balanceMinor Int      @default(0)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  balanceMinor        Int      @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
-  user         User     @relation(fields: [userId], references: [id])
+  user                User     @relation(fields: [userId], references: [id])
+}
+
+model WalletCounter {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  name      String   @unique
+  lastIndex Int      @default(0)
 }
 
 model Agent {
@@ -338,6 +351,7 @@ enum LedgerOwnerType {
   AGENT
   PLATFORM
   FEE
+  WITHDRAWAL_SUSPENSE
 }
 
 enum LedgerAccountKind {
@@ -505,5 +519,61 @@ enum SubscriptionSource {
   CRYPTO
   CARD
   ADMIN
+}
+
+enum WithdrawalStatus {
+  PENDING
+  SETTLED
+  FAILED
+}
+
+model Withdrawal {
+  id                 String           @id @default(auto()) @map("_id") @db.ObjectId
+  userId             String           @db.ObjectId
+  idempotencyKey     String           @unique
+  amountMinor        Int              // gross withdrawal amount in cents
+  feeMinor           Int              @default(0)
+  netMinor           Int              @default(0)
+  destinationAddress String
+  status             WithdrawalStatus @default(PENDING)
+  failureReason      String?
+  txHash             String?
+  rawSignedTx        String?
+  nonce              Int?
+  blockNumber        Int?
+  attempts           Int              @default(0)
+  createdAt          DateTime         @default(now())
+  settledAt          DateTime?
+
+  user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([userId, createdAt])
+}
+
+model Deposit {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId         String   @db.ObjectId
+  idempotencyKey String   @unique
+  amountMinor    Int      // deposit amount in cents
+  amountUnits    BigInt?  // raw 6dp USDC units
+  creditedMinor  Int      @default(0) // credited minor units after dust carry
+  mode           String   @default("TEST") // TEST, LIVE
+  txHash         String?
+  logIndex       Int?
+  blockNumber    Int?
+  createdAt      DateTime @default(now())
+
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([txHash, logIndex])
+  @@index([userId, createdAt])
+}
+
+model ChainCursor {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  chain     String   @unique
+  lastBlock Int      @default(0)
+  updatedAt DateTime @updatedAt
 }
 

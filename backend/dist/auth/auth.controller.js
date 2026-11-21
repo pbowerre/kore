@@ -15,6 +15,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.AuthController = void 0;
 const common_1 = require("@nestjs/common");
 const auth_service_1 = require("./auth.service");
+const polygon_chain_service_1 = require("../chain/polygon-chain.service");
+const prisma_service_1 = require("../prisma/prisma.service");
 const jwt_auth_guard_1 = require("./guards/jwt-auth.guard");
 const roles_guard_1 = require("./guards/roles.guard");
 const ownership_guard_1 = require("./guards/ownership.guard");
@@ -25,8 +27,13 @@ const parse_object_id_pipe_1 = require("../common/pipes/parse-object-id.pipe");
 const zod_validation_pipe_1 = require("../common/pipes/zod-validation.pipe");
 const auth_dto_1 = require("./dto/auth.dto");
 let AuthController = class AuthController {
-    constructor(authService) {
+    authService;
+    polygonChainService;
+    prisma;
+    constructor(authService, polygonChainService, prisma) {
         this.authService = authService;
+        this.polygonChainService = polygonChainService;
+        this.prisma = prisma;
     }
     async signup(body, res) {
         const result = await this.authService.signup(body.name, body.email, body.password, body.plan);
@@ -130,6 +137,34 @@ let AuthController = class AuthController {
     }
     async updateUser(id, body) {
         return this.authService.updateUser(id, body);
+    }
+    async rotateWallet(req) {
+        return this.authService.rotateWallet(req.user.id);
+    }
+    async getUserWithdrawals(req) {
+        const withdrawals = await this.prisma.withdrawal.findMany({
+            where: { userId: req.user.id },
+            orderBy: { createdAt: 'desc' },
+            take: 50,
+        });
+        return { withdrawals };
+    }
+    async getUserDeposits(req) {
+        const deposits = await this.prisma.deposit.findMany({
+            where: { userId: req.user.id },
+            orderBy: { createdAt: 'desc' },
+            take: 50,
+        });
+        return { deposits };
+    }
+    async getTreasuryGas() {
+        return this.polygonChainService.getTreasuryGasBalance();
+    }
+    async broadcastPayout(id) {
+        return this.polygonChainService.broadcastPayout(id);
+    }
+    async reconcileWithdrawals() {
+        return this.polygonChainService.reconcileSettledWithdrawals();
     }
 };
 exports.AuthController = AuthController;
@@ -263,8 +298,57 @@ __decorate([
     __metadata("design:paramtypes", [String, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "updateUser", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    (0, common_1.Post)('auth/wallet/rotate'),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "rotateWallet", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    (0, common_1.Get)('auth/wallet/withdrawals'),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "getUserWithdrawals", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    (0, common_1.Get)('auth/wallet/deposits'),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "getUserDeposits", null);
+__decorate([
+    (0, common_1.Get)('auth/wallet/treasury-gas'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "getTreasuryGas", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_decorator_1.Roles)('ADMIN'),
+    (0, common_1.Post)('admin/withdrawals/:id/broadcast'),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "broadcastPayout", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_decorator_1.Roles)('ADMIN'),
+    (0, common_1.Get)('admin/reconciliation/withdrawals'),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "reconcileWithdrawals", null);
 exports.AuthController = AuthController = __decorate([
     (0, common_1.Controller)(),
-    __metadata("design:paramtypes", [auth_service_1.AuthService])
+    __metadata("design:paramtypes", [auth_service_1.AuthService,
+        polygon_chain_service_1.PolygonChainService,
+        prisma_service_1.PrismaService])
 ], AuthController);
 //# sourceMappingURL=auth.controller.js.map

@@ -17,11 +17,12 @@ const money_1 = require("../common/money");
 const hardened_fetch_1 = require("../common/hardened-fetch");
 const circuit_breaker_1 = require("../common/circuit-breaker");
 let MarketsService = MarketsService_1 = class MarketsService {
+    prisma;
+    logger = new common_1.Logger(MarketsService_1.name);
+    lastLoggedColdStartMs = 0;
+    coldStartCooldownMs = 60_000;
     constructor(prisma) {
         this.prisma = prisma;
-        this.logger = new common_1.Logger(MarketsService_1.name);
-        this.lastLoggedColdStartMs = 0;
-        this.coldStartCooldownMs = 60_000;
     }
     logColdStartBreakerOpen() {
         const now = Date.now();

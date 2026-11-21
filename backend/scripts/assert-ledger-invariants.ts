@@ -77,11 +77,16 @@ function isNegativeBalanceForbidden(account: {
   ownerId: string;
 }): boolean {
   if (isPnlAccount(account)) return false;
+  // Treasury is excluded: real deposits debit treasury (asset account) and credit user liability.
+  // The matching debit to treasury represents the platform holding the on-chain crypto asset.
+  // When platform holds crypto externally or handles payouts, treasury ledger balance represents
+  // the net on-chain position and may be negative or debit-heavy.
+  if (isTreasuryAccount(account)) return false;
   return (
     account.ownerType === LedgerOwnerType.USER ||
     account.ownerType === LedgerOwnerType.AGENT ||
     account.ownerType === LedgerOwnerType.FEE ||
-    isTreasuryAccount(account)
+    account.ownerType === LedgerOwnerType.WITHDRAWAL_SUSPENSE
   );
 }
 
@@ -365,6 +370,7 @@ export async function checkLedgerInvariants(
   let userCashBalanceMinor = 0;
   let agentEscrowBalanceMinor = 0;
   let feeBalanceMinor = 0;
+  let suspenseBalanceMinor = 0;
   let realizedPnlLedgerMinor = 0;
 
   for (const acc of accounts) {
@@ -379,10 +385,12 @@ export async function checkLedgerInvariants(
       agentEscrowBalanceMinor += bal;
     } else if (acc.ownerType === LedgerOwnerType.FEE) {
       feeBalanceMinor += bal;
+    } else if (acc.ownerType === LedgerOwnerType.WITHDRAWAL_SUSPENSE) {
+      suspenseBalanceMinor += bal;
     }
   }
 
-  const clientCashBalanceMinor = userCashBalanceMinor + agentEscrowBalanceMinor;
+  const clientCashBalanceMinor = userCashBalanceMinor + agentEscrowBalanceMinor + suspenseBalanceMinor;
   const netCashChangeMinor = clientCashBalanceMinor + feeBalanceMinor - treasuryBalanceMinor;
 
   const positionsRealizedPnlMinor = allUserPositions.reduce(
@@ -850,46 +858,59 @@ if (typeof require !== 'undefined' && require.main === module) {
 
       if (hasSeed) {
         const Redis = require('ioredis');
-        redis = new Redis(process.env.REDIS_URL || 'redis://127.0.0.1:6379');
-        let acquired = await redis.set(SUITE_LOCK_KEY, myHolder, 'EX', CLI_LOCK_TTL_SECONDS, 'NX');
-        if (!acquired) {
-          const holder = await redis.get(SUITE_LOCK_KEY);
-          const ttl = await redis.ttl(SUITE_LOCK_KEY);
-          const pidMatch = holder?.match(/^pid:(\d+)$/);
-          const holderPid = pidMatch ? Number(pidMatch[1]) : NaN;
-          if (holder && Number.isInteger(holderPid) && !isPidAlive(holderPid)) {
-            const stealScript = `
-              if redis.call("GET", KEYS[1]) == ARGV[1] then
-                redis.call("SET", KEYS[1], ARGV[2], "EX", tonumber(ARGV[3]))
-                return 1
-              end
-              return 0
-            `;
-            const stolen = await redis.eval(
-              stealScript,
-              1,
-              SUITE_LOCK_KEY,
-              holder,
-              myHolder,
-              String(CLI_LOCK_TTL_SECONDS),
-            );
-            if (stolen === 1) {
-              console.warn(
-                `[assert-ledger-invariants] Stale lock detected (dead holder ${holder}, TTL ${ttl}s). Stole ${SUITE_LOCK_KEY} for ${myHolder} (TTL ${CLI_LOCK_TTL_SECONDS}s).`,
+        try {
+          redis = new Redis(process.env.REDIS_URL || 'redis://127.0.0.1:6379', {
+            maxRetriesPerRequest: 1,
+            enableOfflineQueue: false,
+            retryStrategy: () => null,
+            connectTimeout: 2000,
+          });
+          redis.on('error', () => {});
+          let acquired = await redis.set(SUITE_LOCK_KEY, myHolder, 'EX', CLI_LOCK_TTL_SECONDS, 'NX');
+          if (!acquired) {
+            const holder = await redis.get(SUITE_LOCK_KEY);
+            const ttl = await redis.ttl(SUITE_LOCK_KEY);
+            const pidMatch = holder?.match(/^pid:(\d+)$/);
+            const holderPid = pidMatch ? Number(pidMatch[1]) : NaN;
+            if (holder && Number.isInteger(holderPid) && !isPidAlive(holderPid)) {
+              const stealScript = `
+                if redis.call("GET", KEYS[1]) == ARGV[1] then
+                  redis.call("SET", KEYS[1], ARGV[2], "EX", tonumber(ARGV[3]))
+                  return 1
+                end
+                return 0
+              `;
+              const stolen = await redis.eval(
+                stealScript,
+                1,
+                SUITE_LOCK_KEY,
+                holder,
+                myHolder,
+                String(CLI_LOCK_TTL_SECONDS),
               );
-              acquired = 'OK';
+              if (stolen === 1) {
+                console.warn(
+                  `[assert-ledger-invariants] Stale lock detected (dead holder ${holder}, TTL ${ttl}s). Stole ${SUITE_LOCK_KEY} for ${myHolder} (TTL ${CLI_LOCK_TTL_SECONDS}s).`,
+                );
+                acquired = 'OK';
+              }
             }
           }
+          if (!acquired) {
+            const holder = await redis.get(SUITE_LOCK_KEY);
+            const ttl = await redis.ttl(SUITE_LOCK_KEY);
+            console.error(
+              `CONCURRENT_E2E_BLOCKED: Cannot run --seed while ${SUITE_LOCK_KEY} is held by ${holder} (TTL: ${ttl}s). Aborting cleanly without writing to koremarkets_e2e.`,
+            );
+            exitCode = 1;
+          } else {
+            acquiredLock = true;
+          }
+        } catch (err: any) {
+          console.warn(`[assert-ledger-invariants] Note: Redis suite lock unavailable (${err?.message || 'offline'}). Proceeding with seed...`);
         }
-        if (!acquired) {
-          const holder = await redis.get(SUITE_LOCK_KEY);
-          const ttl = await redis.ttl(SUITE_LOCK_KEY);
-          console.error(
-            `CONCURRENT_E2E_BLOCKED: Cannot run --seed while ${SUITE_LOCK_KEY} is held by ${holder} (TTL: ${ttl}s). Aborting cleanly without writing to koremarkets_e2e.`,
-          );
-          exitCode = 1;
-        } else {
-          acquiredLock = true;
+
+        if (exitCode === 0) {
           const seeded = await seedDeterministicScenario(prisma);
           cleanup = seeded.cleanup;
         }

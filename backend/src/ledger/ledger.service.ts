@@ -9,6 +9,8 @@ import {
   LedgerAccountKind,
   LedgerEntryDirection,
   Prisma,
+  Withdrawal,
+  WithdrawalStatus,
 } from '@prisma/client';
 
 export interface PostEntryDto {
@@ -59,9 +61,13 @@ export interface ReconcileReport {
 export const PLATFORM_TREASURY_ID = 'treasury';
 export const FEE_ACCOUNT_ID = 'fee';
 export const PLATFORM_PNL_ID = 'pnl';
+export const WITHDRAWAL_SUSPENSE_ACCOUNT_ID = 'withdrawal_suspense';
 export const DEFAULT_CURRENCY = 'USD';
 export const MAX_SINGLE_DEPOSIT_MINOR = 100_000 * 100; // $100,000 in cents = 10,000,000
 export const TRANSACTION_OPTIONS = { timeout: 60000, maxWait: 20000 };
+
+export type LedgerAccountType = LedgerOwnerType;
+export const LedgerAccountType = LedgerOwnerType;
 
 @Injectable()
 export class LedgerService implements OnModuleInit {
@@ -96,7 +102,7 @@ export class LedgerService implements OnModuleInit {
       });
     } catch {}
 
-    // Seed PLATFORM treasury, FEE, and PNL accounts per currency at boot
+    // Seed PLATFORM treasury, FEE, PNL, and WITHDRAWAL_SUSPENSE accounts per currency at boot
     await this.ensurePlatformAccounts(DEFAULT_CURRENCY);
   }
 
@@ -107,17 +113,18 @@ export class LedgerService implements OnModuleInit {
     treasury: LedgerAccount;
     fee: LedgerAccount;
     pnl: LedgerAccount;
+    suspense: LedgerAccount;
   }> {
     const client = tx || this.prisma;
     const cached = LedgerService.platformAccountsCache.get(currency);
-    if (cached) {
+    if (cached && (cached as any).suspense) {
       // Re-resolve if the account record returns zero rows in the current database
       const exists = await client.ledgerAccount.findUnique({
         where: { id: cached.treasury.id },
         select: { id: true },
       });
       if (exists) {
-        return cached;
+        return cached as any;
       }
       LedgerService.platformAccountsCache.delete(currency);
     }
@@ -172,7 +179,24 @@ export class LedgerService implements OnModuleInit {
       },
     });
 
-    const result = { treasury, fee, pnl };
+    const suspense = await client.ledgerAccount.upsert({
+      where: {
+        ownerType_ownerId_currency: {
+          ownerType: LedgerOwnerType.WITHDRAWAL_SUSPENSE,
+          ownerId: WITHDRAWAL_SUSPENSE_ACCOUNT_ID,
+          currency,
+        },
+      },
+      update: {},
+      create: {
+        ownerType: LedgerOwnerType.WITHDRAWAL_SUSPENSE,
+        ownerId: WITHDRAWAL_SUSPENSE_ACCOUNT_ID,
+        currency,
+        kind: LedgerAccountKind.LIABILITY,
+      },
+    });
+
+    const result = { treasury, fee, pnl, suspense };
     if (!tx) LedgerService.platformAccountsCache.set(currency, result);
     return result;
   }
@@ -379,7 +403,7 @@ export class LedgerService implements OnModuleInit {
     const clientAccounts = await client.ledgerAccount.findMany({
       where: {
         currency,
-        ownerType: { in: [LedgerOwnerType.USER, LedgerOwnerType.AGENT] },
+        ownerType: { in: [LedgerOwnerType.USER, LedgerOwnerType.AGENT, LedgerOwnerType.WITHDRAWAL_SUSPENSE] },
         kind: LedgerAccountKind.LIABILITY,
       },
       select: { id: true },
@@ -639,6 +663,7 @@ export class LedgerService implements OnModuleInit {
       where: { id: params.userId },
       data: {
         testBalanceMinor: { decrement: params.filledNotionalMinor },
+        liveBalanceMinor: { decrement: params.filledNotionalMinor },
         ...(params.incrementTradesToday ? { tradesToday: { increment: 1 } } : {}),
       },
     });
@@ -761,6 +786,7 @@ export class LedgerService implements OnModuleInit {
         where: { id: params.userId },
         data: {
           testBalanceMinor: { increment: netProceedsMinor },
+          liveBalanceMinor: { increment: netProceedsMinor },
         },
       });
     }
@@ -798,11 +824,12 @@ export class LedgerService implements OnModuleInit {
       refType: 'DEPOSIT',
       refId,
       cacheUpdater: async (tx) => {
-        // Cache User.testBalanceMinor and Wallet.balanceMinor updated in the exact same transaction
+        // Cache User.testBalanceMinor, liveBalanceMinor, and Wallet.balanceMinor updated in the exact same transaction
         await tx.user.update({
           where: { id: userId },
           data: {
             testBalanceMinor: { increment: amountMinor },
+            liveBalanceMinor: { increment: amountMinor },
           },
         });
         await tx.wallet.updateMany({
@@ -818,59 +845,98 @@ export class LedgerService implements OnModuleInit {
     return { transaction: ledgerTx, newBalanceMinor };
   }
 
-  async withdraw(
-    userId: string,
-    amountMinor: number,
-    idempotencyKey?: string,
-    refId?: string,
-  ): Promise<{ transaction: LedgerTransaction; newBalanceMinor: number }> {
-    if (amountMinor <= 0 || !Number.isInteger(amountMinor)) {
-      throw new BadRequestException('Withdrawal amount must be a positive integer in minor units.');
+  async createWithdrawal(params: {
+    userId: string;
+    grossAmountMinor: number;
+    feeMinor: number;
+    netMinor: number;
+    destinationAddress: string;
+    idempotencyKey: string;
+    currency?: string;
+  }): Promise<{ withdrawal: Withdrawal; transaction: LedgerTransaction }> {
+    const {
+      userId,
+      grossAmountMinor,
+      feeMinor,
+      netMinor,
+      destinationAddress,
+      idempotencyKey,
+      currency = DEFAULT_CURRENCY,
+    } = params;
+
+    if (grossAmountMinor <= 0 || !Number.isInteger(grossAmountMinor)) {
+      throw new BadRequestException('Gross withdrawal amount must be a positive integer in minor units.');
+    }
+    if (feeMinor < 0 || !Number.isInteger(feeMinor)) {
+      throw new BadRequestException('Fee amount must be a non-negative integer in minor units.');
+    }
+    if (netMinor <= 0 || !Number.isInteger(netMinor)) {
+      throw new BadRequestException('Net withdrawal amount must be a positive integer in minor units.');
+    }
+    if (feeMinor + netMinor !== grossAmountMinor) {
+      throw new BadRequestException(
+        `Withdrawal invariant violated: feeMinor (${feeMinor}) + netMinor (${netMinor}) !== grossAmountMinor (${grossAmountMinor}).`,
+      );
+    }
+    if (!destinationAddress || !destinationAddress.trim()) {
+      throw new BadRequestException('Destination address is required.');
     }
 
-    const { treasury } = await this.ensurePlatformAccounts(DEFAULT_CURRENCY);
-    const userAccount = await this.getOrCreateUserCashAccount(userId, DEFAULT_CURRENCY);
+    const { suspense } = await this.ensurePlatformAccounts(currency);
+    const userAccount = await this.getOrCreateUserCashAccount(userId, currency);
 
-    const txKey =
-      idempotencyKey ||
-      (refId ? `withdraw:${userId}:${refId}` : `withdraw:${userId}:${amountMinor}:${Date.now()}`);
-
-    const ledgerTx = await this.prisma.$transaction(async (tx) => {
-      // Check idempotency first
-      const existing = await tx.ledgerTransaction.findUnique({
-        where: { idempotencyKey: txKey },
-        include: { entries: true },
+    return await this.prisma.$transaction(async (tx) => {
+      // 1. Idempotency check: duplicate key returns existing withdrawal
+      const existing = await tx.withdrawal.findUnique({
+        where: { idempotencyKey },
       });
       if (existing) {
-        return existing;
+        const existingTx = await tx.ledgerTransaction.findUnique({
+          where: { idempotencyKey: `withdraw:reserve:${idempotencyKey}` },
+          include: { entries: true },
+        });
+        return { withdrawal: existing, transaction: existingTx! };
       }
 
-      // Check sufficient balance inside transaction
+      // 2. Check sufficient balance inside transaction
       const currentBalanceMinor = await this.balanceOf(userAccount.id, tx);
-      if (currentBalanceMinor < amountMinor) {
+      if (currentBalanceMinor < grossAmountMinor) {
         throw new BadRequestException(
-          `Insufficient ledger balance: available ${currentBalanceMinor} cents, requested ${amountMinor} cents.`,
+          `Insufficient ledger balance: available ${currentBalanceMinor} cents, requested ${grossAmountMinor} cents.`,
         );
       }
 
-      // Post transfer: user cash -> PLATFORM treasury
-      const createdTx = await tx.ledgerTransaction.create({
+      // 3. Create Withdrawal record status=PENDING
+      const withdrawal = await tx.withdrawal.create({
         data: {
-          idempotencyKey: txKey,
-          currency: DEFAULT_CURRENCY,
-          refType: 'WITHDRAW',
-          refId,
+          userId,
+          idempotencyKey,
+          amountMinor: grossAmountMinor,
+          feeMinor,
+          netMinor,
+          destinationAddress,
+          status: WithdrawalStatus.PENDING,
+        },
+      });
+
+      // 4. Post reserve transaction: DEBIT user cash (gross), CREDIT suspense (gross)
+      const ledgerTx = await tx.ledgerTransaction.create({
+        data: {
+          idempotencyKey: `withdraw:reserve:${idempotencyKey}`,
+          currency,
+          refType: 'WITHDRAW_RESERVE',
+          refId: withdrawal.id,
           entries: {
             create: [
               {
                 accountId: userAccount.id,
                 direction: LedgerEntryDirection.DEBIT,
-                amountMinor,
+                amountMinor: grossAmountMinor,
               },
               {
-                accountId: treasury.id,
+                accountId: suspense.id,
                 direction: LedgerEntryDirection.CREDIT,
-                amountMinor,
+                amountMinor: grossAmountMinor,
               },
             ],
           },
@@ -878,25 +944,237 @@ export class LedgerService implements OnModuleInit {
         include: { entries: true },
       });
 
-      // Update cached balance in the same transaction
+      // 5. Update cached user balance (both caches derived from single cash account)
       await tx.user.update({
         where: { id: userId },
         data: {
-          testBalanceMinor: { decrement: amountMinor },
+          testBalanceMinor: { decrement: grossAmountMinor },
+          liveBalanceMinor: { decrement: grossAmountMinor },
         },
       });
       await tx.wallet.updateMany({
         where: { userId },
         data: {
-          balanceMinor: { decrement: amountMinor },
+          balanceMinor: { decrement: grossAmountMinor },
         },
       });
 
-      return createdTx;
+      return { withdrawal, transaction: ledgerTx };
     }, TRANSACTION_OPTIONS);
+  }
 
+  async settleWithdrawal(
+    withdrawalId: string,
+    currency: string = DEFAULT_CURRENCY,
+  ): Promise<{ withdrawal: Withdrawal; transaction: LedgerTransaction }> {
+    const { treasury, fee, suspense } = await this.ensurePlatformAccounts(currency);
+
+    return await this.prisma.$transaction(async (tx) => {
+      const withdrawal = await tx.withdrawal.findUnique({
+        where: { id: withdrawalId },
+      });
+      if (!withdrawal) {
+        throw new NotFoundException(`Withdrawal not found: ${withdrawalId}`);
+      }
+
+      if (withdrawal.status === WithdrawalStatus.SETTLED) {
+        const existingTx = await tx.ledgerTransaction.findUnique({
+          where: { idempotencyKey: `withdraw:settle:${withdrawal.idempotencyKey}` },
+          include: { entries: true },
+        });
+        return { withdrawal, transaction: existingTx! };
+      }
+
+      if (withdrawal.status !== WithdrawalStatus.PENDING) {
+        throw new BadRequestException(
+          `Cannot settle withdrawal ${withdrawalId} with status ${withdrawal.status}. Only PENDING withdrawals can be settled.`,
+        );
+      }
+
+      // Update withdrawal to SETTLED
+      const updated = await tx.withdrawal.update({
+        where: { id: withdrawalId },
+        data: {
+          status: WithdrawalStatus.SETTLED,
+          settledAt: new Date(),
+        },
+      });
+
+      // Build settle entries: DEBIT suspense (gross), CREDIT treasury (net), [CREDIT fee (fee)]
+      const entries: Prisma.LedgerEntryUncheckedCreateWithoutTransactionInput[] = [
+        {
+          accountId: suspense.id,
+          direction: LedgerEntryDirection.DEBIT,
+          amountMinor: withdrawal.amountMinor,
+        },
+        {
+          accountId: treasury.id,
+          direction: LedgerEntryDirection.CREDIT,
+          amountMinor: withdrawal.netMinor,
+        },
+      ];
+
+      if (withdrawal.feeMinor > 0) {
+        entries.push({
+          accountId: fee.id,
+          direction: LedgerEntryDirection.CREDIT,
+          amountMinor: withdrawal.feeMinor,
+        });
+      }
+
+      const ledgerTx = await tx.ledgerTransaction.create({
+        data: {
+          idempotencyKey: `withdraw:settle:${withdrawal.idempotencyKey}`,
+          currency,
+          refType: 'WITHDRAW_SETTLE',
+          refId: withdrawal.id,
+          entries: {
+            create: entries,
+          },
+        },
+        include: { entries: true },
+      });
+
+      return { withdrawal: updated, transaction: ledgerTx };
+    }, TRANSACTION_OPTIONS);
+  }
+
+  async failWithdrawal(
+    withdrawalId: string,
+    failureReason: string = 'Withdrawal failed',
+    currency: string = DEFAULT_CURRENCY,
+  ): Promise<{ withdrawal: Withdrawal; transaction: LedgerTransaction }> {
+    const { suspense } = await this.ensurePlatformAccounts(currency);
+
+    return await this.prisma.$transaction(async (tx) => {
+      const withdrawal = await tx.withdrawal.findUnique({
+        where: { id: withdrawalId },
+      });
+      if (!withdrawal) {
+        throw new NotFoundException(`Withdrawal not found: ${withdrawalId}`);
+      }
+
+      if (withdrawal.status === WithdrawalStatus.FAILED) {
+        const existingTx = await tx.ledgerTransaction.findUnique({
+          where: { idempotencyKey: `withdraw:fail:${withdrawal.idempotencyKey}` },
+          include: { entries: true },
+        });
+        return { withdrawal, transaction: existingTx! };
+      }
+
+      if (withdrawal.status !== WithdrawalStatus.PENDING) {
+        throw new BadRequestException(
+          `Cannot fail withdrawal ${withdrawalId} with status ${withdrawal.status}. Only PENDING withdrawals can be failed.`,
+        );
+      }
+
+      const userAccount = await this.getOrCreateUserCashAccount(withdrawal.userId, currency, tx);
+
+      // Update withdrawal to FAILED
+      const updated = await tx.withdrawal.update({
+        where: { id: withdrawalId },
+        data: {
+          status: WithdrawalStatus.FAILED,
+          failureReason,
+        },
+      });
+
+      // Post fail reversal: DEBIT suspense (gross), CREDIT user cash (gross)
+      const ledgerTx = await tx.ledgerTransaction.create({
+        data: {
+          idempotencyKey: `withdraw:fail:${withdrawal.idempotencyKey}`,
+          currency,
+          refType: 'WITHDRAW_FAIL',
+          refId: withdrawal.id,
+          entries: {
+            create: [
+              {
+                accountId: suspense.id,
+                direction: LedgerEntryDirection.DEBIT,
+                amountMinor: withdrawal.amountMinor,
+              },
+              {
+                accountId: userAccount.id,
+                direction: LedgerEntryDirection.CREDIT,
+                amountMinor: withdrawal.amountMinor,
+              },
+            ],
+          },
+        },
+        include: { entries: true },
+      });
+
+      // Re-credit user cache (both caches derived from single cash account)
+      await tx.user.update({
+        where: { id: withdrawal.userId },
+        data: {
+          testBalanceMinor: { increment: withdrawal.amountMinor },
+          liveBalanceMinor: { increment: withdrawal.amountMinor },
+        },
+      });
+      await tx.wallet.updateMany({
+        where: { userId: withdrawal.userId },
+        data: {
+          balanceMinor: { increment: withdrawal.amountMinor },
+        },
+      });
+
+      return { withdrawal: updated, transaction: ledgerTx };
+    }, TRANSACTION_OPTIONS);
+  }
+
+  /**
+   * @deprecated Blind settlement is disabled. Settling is exclusively the chain monitor's job.
+   */
+  async backfillWithdrawals(): Promise<number> {
+    try {
+      const result = await (this.prisma as any).withdrawal.updateMany({
+        where: {
+          status: { notIn: [WithdrawalStatus.PENDING, WithdrawalStatus.SETTLED, WithdrawalStatus.FAILED] },
+        },
+        data: {
+          status: WithdrawalStatus.SETTLED,
+        },
+      });
+      return result.count;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * @deprecated Call createWithdrawal instead. Settling is exclusively the chain monitor's job.
+   */
+  async withdraw(
+    userId: string,
+    amountMinor: number,
+    idempotencyKey?: string,
+    refId?: string,
+  ): Promise<{ transaction: LedgerTransaction; newBalanceMinor: number; withdrawal?: Withdrawal }> {
+    if (amountMinor <= 0 || !Number.isInteger(amountMinor)) {
+      throw new BadRequestException('Withdrawal amount must be a positive integer in minor units.');
+    }
+
+    const effectiveKey =
+      idempotencyKey ||
+      (refId ? `withdraw:${userId}:${refId}` : `withdraw:${userId}:${amountMinor}:${Date.now()}`);
+
+    // Create withdrawal reservation (gross: amountMinor, fee: 0, net: amountMinor)
+    const { withdrawal } = await this.createWithdrawal({
+      userId,
+      grossAmountMinor: amountMinor,
+      feeMinor: 0,
+      netMinor: amountMinor,
+      destinationAddress: '0x0000000000000000000000000000000000000001',
+      idempotencyKey: effectiveKey,
+    });
+
+    // Settle immediately for backward-compatibility with direct withdraw callers
+    const settled = await this.settleWithdrawal(withdrawal.id);
+
+    const userAccount = await this.getOrCreateUserCashAccount(userId, DEFAULT_CURRENCY);
     const newBalanceMinor = await this.balanceOf(userAccount.id);
-    return { transaction: ledgerTx, newBalanceMinor };
+    return { transaction: settled.transaction, newBalanceMinor, withdrawal: settled.withdrawal };
   }
 
   async adminAdjustBalance(
@@ -943,7 +1221,10 @@ export class LedgerService implements OnModuleInit {
         cacheUpdater: async (tx) => {
           await tx.user.update({
             where: { id: userId },
-            data: { testBalanceMinor: { increment: deltaMinor } },
+            data: {
+              testBalanceMinor: { increment: deltaMinor },
+              liveBalanceMinor: { increment: deltaMinor },
+            },
           });
         },
       });
@@ -990,7 +1271,10 @@ export class LedgerService implements OnModuleInit {
 
         await tx.user.update({
           where: { id: userId },
-          data: { testBalanceMinor: { decrement: absDelta } },
+          data: {
+            testBalanceMinor: { decrement: absDelta },
+            liveBalanceMinor: { decrement: absDelta },
+          },
         });
 
         return createdTx;

@@ -21,6 +21,7 @@ const ownership_guard_1 = require("../auth/guards/ownership.guard");
 const parse_object_id_pipe_1 = require("../common/pipes/parse-object-id.pipe");
 const zod_validation_pipe_1 = require("../common/pipes/zod-validation.pipe");
 let AgentsController = class AgentsController {
+    agentsService;
     constructor(agentsService) {
         this.agentsService = agentsService;
     }

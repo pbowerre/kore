@@ -21,6 +21,7 @@ const roles_guard_1 = require("../auth/guards/roles.guard");
 const roles_decorator_1 = require("../auth/decorators/roles.decorator");
 const parse_object_id_pipe_1 = require("../common/pipes/parse-object-id.pipe");
 let MarketsController = class MarketsController {
+    marketsService;
     constructor(marketsService) {
         this.marketsService = marketsService;
     }

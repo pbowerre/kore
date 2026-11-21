@@ -12,6 +12,7 @@ import { toMinor } from '../common/money';
 import { isValidChecksumAddress } from '../common/address.util';
 import { LedgerService } from '../ledger/ledger.service';
 import { TokenService } from './token.service';
+import { WalletDerivationService } from '../wallet/wallet-derivation.service';
 import { validatePassword, hashPassword, verifyPassword } from './password.util';
 import { Role } from '@prisma/client';
 
@@ -19,19 +20,29 @@ import { Role } from '@prisma/client';
 export class AuthService {
   private ledger: LedgerService;
   private tokenService: TokenService;
+  private walletDerivation: WalletDerivationService;
 
   constructor(
     private prisma: PrismaService,
     @Optional() tokenService?: TokenService,
     @Optional() ledgerService?: LedgerService,
+    @Optional() walletDerivation?: WalletDerivationService,
   ) {
     this.tokenService = tokenService || new TokenService(this.prisma);
     this.ledger = ledgerService || new LedgerService(this.prisma);
+    this.walletDerivation = walletDerivation || new WalletDerivationService(this.prisma);
   }
 
   sanitizeUser(user: any) {
     if (!user) return null;
     const { password, passwordAlgo, ...safe } = user;
+    const wallet = user.wallets?.[0];
+    if (wallet) {
+      safe.walletAddress = wallet.address;
+      safe.walletStatus = wallet.status;
+      safe.isWalletUnrecoverable = wallet.isUnrecoverable;
+      safe.derivationIndex = wallet.derivationIndex;
+    }
     return safe;
   }
 
@@ -68,15 +79,8 @@ export class AuthService {
       },
     });
 
-    // Generate dedicated non-custodial EVM wallet address for this user
-    const walletAddress = '0x' + randomBytes(20).toString('hex');
-    const wallet = await this.prisma.wallet.create({
-      data: {
-        userId: user.id,
-        address: walletAddress,
-        balanceMinor: 0,
-      },
-    });
+    // Generate dedicated custodial EVM wallet derived from platform HD seed
+    const wallet = await this.walletDerivation.createDerivedWallet(user.id);
 
     // Mirror to waitlistEntry for queue stats
     try {
@@ -123,8 +127,7 @@ export class AuthService {
         throw new BadRequestException(validation.failedRule);
       }
       const hashedPassword = await hashPassword(password);
-      const walletAddress = '0x' + randomBytes(20).toString('hex');
-      user = await this.prisma.user.create({
+      const createdUser = await this.prisma.user.create({
         data: {
           name: cleanEmail.split('@')[0].replace(/[._-]/g, ' ') || 'Trader',
           email: cleanEmail,
@@ -137,15 +140,11 @@ export class AuthService {
           liveBalanceMinor: 0,
           tradesToday: 0,
           creatorEarningsMinor: 0,
-          wallets: {
-            create: {
-              address: walletAddress,
-              balanceMinor: 0,
-            },
-          },
         },
         include: { wallets: true },
       });
+      const wallet = await this.walletDerivation.createDerivedWallet(createdUser.id);
+      user = { ...createdUser, wallets: [wallet] };
     } else {
       if (!password) {
         throw new UnauthorizedException('Invalid email or password.');
@@ -174,17 +173,15 @@ export class AuthService {
       }
     }
 
+    if (!user) {
+      throw new UnauthorizedException('User not found.');
+    }
+
     // Ensure user has at least one wallet record
-    let walletAddress = user.wallets?.[0]?.address;
-    if (!walletAddress) {
-      walletAddress = '0x' + randomBytes(20).toString('hex');
-      await this.prisma.wallet.create({
-        data: {
-          userId: user.id,
-          address: walletAddress,
-          balanceMinor: 0,
-        },
-      });
+    let wallet = user.wallets?.[0];
+    if (!wallet) {
+      wallet = await this.walletDerivation.createDerivedWallet(user.id);
+      user.wallets = [wallet];
     }
 
     const tokens = await this.tokenService.createTokenPair(user.id, user.role);
@@ -193,7 +190,7 @@ export class AuthService {
       success: true,
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
-      user: this.sanitizeUser({ ...user, walletAddress }),
+      user: this.sanitizeUser({ ...user, wallets: [wallet] }),
     };
   }
 
@@ -311,6 +308,21 @@ export class AuthService {
     };
   }
 
+  async rotateWallet(userId: string) {
+    const wallet = await this.walletDerivation.rotateWallet(userId);
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { wallets: true },
+    });
+    return {
+      success: true,
+      walletAddress: wallet.address,
+      walletStatus: wallet.status,
+      isUnrecoverable: wallet.isUnrecoverable,
+      user: this.sanitizeUser(user),
+    };
+  }
+
   async deposit(userId: string, amount: number, mode: 'TEST' | 'LIVE' = 'TEST', txHash?: string) {
     if (amount <= 0) {
       throw new BadRequestException('Deposit amount must be positive.');
@@ -341,6 +353,9 @@ export class AuthService {
     };
   }
 
+  /**
+   * @deprecated Call createWithdrawal instead. Settling is exclusively the chain monitor's job.
+   */
   async withdraw(userId: string, amount: number, mode: 'TEST' | 'LIVE' = 'TEST') {
     if (amount <= 0) {
       throw new BadRequestException('Withdrawal amount must be positive.');
@@ -366,6 +381,67 @@ export class AuthService {
       walletBalance: newBalanceMinor,
       testBalanceMinor: newBalanceMinor,
       liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
+    };
+  }
+
+  async createWithdrawal(
+    userId: string,
+    params: {
+      amount: number;
+      destinationAddress?: string;
+      idempotencyKey?: string;
+      mode?: 'TEST' | 'LIVE';
+    },
+  ) {
+    const { amount, destinationAddress, idempotencyKey, mode = 'TEST' } = params;
+    if (amount <= 0) {
+      throw new BadRequestException('Withdrawal amount must be positive.');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { wallets: true },
+    });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    const dest =
+      destinationAddress ||
+      user.wallets.find((w) => w.status === 'ACTIVE')?.address ||
+      user.wallets[0]?.address;
+
+    if (!dest) {
+      throw new BadRequestException('A destination address is required for withdrawals.');
+    }
+
+    const amountMinor = toMinor(amount);
+    const key = idempotencyKey || `withdraw:${userId}:${Date.now()}`;
+
+    // Delegate to ledgerService.createWithdrawal (gross debited, reserved to WITHDRAWAL_SUSPENSE)
+    const { withdrawal } = await this.ledger.createWithdrawal({
+      userId,
+      grossAmountMinor: amountMinor,
+      feeMinor: 0,
+      netMinor: amountMinor,
+      destinationAddress: dest,
+      idempotencyKey: key,
+    });
+
+    const userAccount = await this.ledger.getOrCreateUserCashAccount(userId);
+    const currentBalanceMinor = await this.ledger.balanceOf(userAccount.id);
+
+    return {
+      success: true,
+      mode,
+      withdrawal,
+      amount: amountMinor,
+      amountMinor,
+      testBalance: currentBalanceMinor,
+      liveBalance: currentBalanceMinor,
+      walletBalance: currentBalanceMinor,
+      testBalanceMinor: currentBalanceMinor,
+      liveBalanceMinor: currentBalanceMinor,
     };
   }
 
@@ -418,29 +494,30 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found.');
 
-    const targetTestBalanceMinor =
+    const targetBalanceMinor =
       typeof data.testBalanceMinor === 'number'
         ? data.testBalanceMinor
         : typeof data.testBalance === 'number'
         ? toMinor(data.testBalance)
+        : typeof data.liveBalanceMinor === 'number'
+        ? data.liveBalanceMinor
+        : typeof data.liveBalance === 'number'
+        ? toMinor(data.liveBalance)
         : undefined;
 
-    if (targetTestBalanceMinor !== undefined) {
+    if (targetBalanceMinor !== undefined) {
       if (!data.reason || !data.reason.trim()) {
         throw new BadRequestException('A reason string is strictly required for admin balance adjustments.');
       }
-      const deltaMinor = targetTestBalanceMinor - user.testBalanceMinor;
-      await this.ledger.adminAdjustBalance(userId, deltaMinor, data.reason);
+      const deltaMinor = targetBalanceMinor - user.testBalanceMinor;
+      if (deltaMinor !== 0) {
+        await this.ledger.adminAdjustBalance(userId, deltaMinor, data.reason);
+      }
     }
 
     const otherUpdates: any = {};
     if (data.plan) otherUpdates.plan = data.plan;
     if (data.mode) otherUpdates.mode = data.mode;
-    if (typeof data.liveBalanceMinor === 'number') {
-      otherUpdates.liveBalanceMinor = data.liveBalanceMinor;
-    } else if (typeof data.liveBalance === 'number') {
-      otherUpdates.liveBalanceMinor = toMinor(data.liveBalance);
-    }
 
     if (Object.keys(otherUpdates).length > 0) {
       await this.prisma.user.update({

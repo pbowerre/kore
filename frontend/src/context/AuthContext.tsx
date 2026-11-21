@@ -3,6 +3,8 @@ import {
   API_URL, 
   depositFundsApi, 
   connectWalletApi,
+  rotateWalletApi,
+  withdrawFundsApi,
   setAccessToken, 
   silentRefresh, 
   fetchMe, 
@@ -83,6 +85,8 @@ export interface UserProfile {
   creatorEarnings: number;
   monetizedAgentsCount: number;
   walletAddress?: string;
+  walletStatus?: string;
+  isWalletUnrecoverable?: boolean;
   createdAt?: string;
 }
 
@@ -107,7 +111,7 @@ export interface AuthContextType {
   setPlan: (plan: PlanType) => void;
   calculateWithdrawalFee: (amount: number) => FeeCalculation;
   calculateTransactionFee: (amount: number) => FeeCalculation;
-  executeWithdrawal: (amount: number) => { success: boolean; message: string; fee: number; net: number };
+  executeWithdrawal: (amount: number, destinationAddress?: string) => Promise<{ success: boolean; message: string; fee?: number; net?: number }>;
   recordTrade: () => { allowed: boolean; message?: string };
   resetTestBalance: (amount?: number) => void;
   fundModalOpen: boolean;
@@ -118,6 +122,7 @@ export interface AuthContextType {
   setSelectedAgentForDeployment: (agent: any) => void;
   depositFunds: (amount: number, txHash?: string) => Promise<{ success: boolean; message: string; newBalance: number }>;
   connectWallet: (address: string) => Promise<{ success: boolean; error?: string }>;
+  rotateWallet: () => Promise<{ success: boolean; walletAddress?: string; error?: string }>;
 }
 
 const DEFAULT_USER: UserProfile = {
@@ -172,7 +177,7 @@ export const AuthContext = createContext<AuthContextType>({
   setPlan: () => {},
   calculateWithdrawalFee,
   calculateTransactionFee,
-  executeWithdrawal: () => ({ success: false, message: '', fee: 0, net: 0 }),
+  executeWithdrawal: async () => ({ success: false, message: '', fee: 0, net: 0 }),
   recordTrade: () => ({ allowed: true }),
   resetTestBalance: () => {},
   fundModalOpen: false,
@@ -183,6 +188,7 @@ export const AuthContext = createContext<AuthContextType>({
   setSelectedAgentForDeployment: () => {},
   depositFunds: async () => ({ success: true, message: '', newBalance: 10000 }),
   connectWallet: async () => ({ success: false }),
+  rotateWallet: async () => ({ success: false }),
 });
 
 const SIMULATION_MODAL_SHOWN_KEY = 'kore_simulation_onboarded_v1';
@@ -525,7 +531,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }));
   };
 
-  const executeWithdrawal = (amount: number) => {
+  const executeWithdrawal = async (amount: number, destinationAddress?: string) => {
     if (amount <= 0) {
       return { success: false, message: 'Invalid withdrawal amount.', fee: 0, net: 0 };
     }
@@ -533,8 +539,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (amount > currentBalance) {
       return { success: false, message: 'Insufficient balance.', fee: 0, net: 0 };
     }
+
+    if (user.id) {
+      try {
+        const dest = destinationAddress || user.walletAddress || '0x0000000000000000000000000000000000000001';
+        const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now()}`;
+        const res = await withdrawFundsApi(
+          user.id,
+          {
+            amount,
+            mode: user.mode,
+            destinationAddress: dest,
+          },
+          idempotencyKey,
+        );
+
+        // Refetch fresh balance from /auth/me
+        try {
+          const fresh = await fetchMe();
+          if (fresh) {
+            setUser((prev) => ({
+              ...prev,
+              testBalance: fresh.testBalanceMinor ? fromMinor(fresh.testBalanceMinor) : prev.testBalance,
+              liveBalance: fresh.liveBalanceMinor ? fromMinor(fresh.liveBalanceMinor) : prev.liveBalance,
+              walletBalance: prev.mode === 'LIVE'
+                ? (fresh.liveBalanceMinor ? fromMinor(fresh.liveBalanceMinor) : prev.liveBalance)
+                : (fresh.testBalanceMinor ? fromMinor(fresh.testBalanceMinor) : prev.testBalance),
+            }));
+          }
+        } catch {}
+
+        return {
+          success: true,
+          message: `Withdrawal reserved. Status: PENDING on-chain broadcast.`,
+          fee: res.withdrawal?.feeMinor ? fromMinor(res.withdrawal.feeMinor) : 0,
+          net: res.withdrawal?.netMinor ? fromMinor(res.withdrawal.netMinor) : amount,
+        };
+      } catch (err: any) {
+        return { success: false, message: err.message || 'Withdrawal failed.', fee: 0, net: 0 };
+      }
+    }
+
     const { feeAmount, netAmount } = calculateWithdrawalFee(amount);
-    
     const amountMinor = toMinor(amount);
     setUser(prev => {
       if (prev.mode === 'LIVE') {
@@ -552,6 +598,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       fee: feeAmount,
       net: netAmount,
     };
+  };
+
+  const rotateWallet = async () => {
+    try {
+      const res = await rotateWalletApi();
+      if (res.success && res.walletAddress) {
+        setUser((prev) => ({
+          ...prev,
+          walletAddress: res.walletAddress,
+          walletStatus: res.walletStatus || 'ACTIVE',
+          isWalletUnrecoverable: false,
+        }));
+        return { success: true, walletAddress: res.walletAddress };
+      }
+      return { success: false, error: 'Rotation failed' };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Failed to rotate wallet' };
+    }
   };
 
   const recordTrade = () => {
@@ -610,6 +674,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setSelectedAgentForDeployment,
         depositFunds,
         connectWallet,
+        rotateWallet,
       }}
     >
       {children}

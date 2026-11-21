@@ -15,6 +15,7 @@ import { LedgerModule } from './ledger/ledger.module';
 import { BillingModule } from './billing/billing.module';
 import { SchedulerModule } from './scheduler/scheduler.module';
 import { RedisModule } from './redis/redis.module';
+import { WalletModule } from './wallet/wallet.module';
 import { CustomThrottlerGuard } from './auth/guards/custom-throttler.guard';
 
 @Module({
@@ -38,6 +39,7 @@ import { CustomThrottlerGuard } from './auth/guards/custom-throttler.guard';
     BillingModule,
     SchedulerModule,
     RedisModule,
+    WalletModule,
   ],
   controllers: [AppController],
   providers: [

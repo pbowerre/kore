@@ -8,10 +8,12 @@ export declare class MarketsService {
     private logColdStartBreakerOpen;
     findAll(): Promise<{
         id: string;
-        title: string;
-        description: string | null;
-        category: string;
         status: string;
+        createdAt: Date;
+        description: string | null;
+        updatedAt: Date;
+        title: string;
+        category: string;
         yesPrice: number;
         yesPriceMillis: number;
         noPrice: number;
@@ -24,8 +26,6 @@ export declare class MarketsService {
         source: string;
         yesTokenId: string | null;
         noTokenId: string | null;
-        createdAt: Date;
-        updatedAt: Date;
     }[]>;
     findOne(id: string): Promise<{
         snapshots: {
@@ -43,10 +43,12 @@ export declare class MarketsService {
         }[];
     } & {
         id: string;
-        title: string;
-        description: string | null;
-        category: string;
         status: string;
+        createdAt: Date;
+        description: string | null;
+        updatedAt: Date;
+        title: string;
+        category: string;
         yesPrice: number;
         yesPriceMillis: number;
         noPrice: number;
@@ -59,8 +61,6 @@ export declare class MarketsService {
         source: string;
         yesTokenId: string | null;
         noTokenId: string | null;
-        createdAt: Date;
-        updatedAt: Date;
     }>;
     syncLivePolymarketMarkets(): Promise<{
         count: number;

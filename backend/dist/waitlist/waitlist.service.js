@@ -15,6 +15,7 @@ const prisma_service_1 = require("../prisma/prisma.service");
 const crypto_1 = require("crypto");
 const BASE_COUNT = 500;
 let WaitlistService = class WaitlistService {
+    prisma;
     constructor(prisma) {
         this.prisma = prisma;
     }

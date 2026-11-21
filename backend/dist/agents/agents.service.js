@@ -16,9 +16,10 @@ const prisma_service_1 = require("../prisma/prisma.service");
 const money_1 = require("../common/money");
 const tiers_1 = require("../config/tiers");
 let AgentsService = AgentsService_1 = class AgentsService {
+    prisma;
+    logger = new common_1.Logger(AgentsService_1.name);
     constructor(prisma) {
         this.prisma = prisma;
-        this.logger = new common_1.Logger(AgentsService_1.name);
     }
     async create(createAgentDto, userId) {
         const specialty = createAgentDto.specialty || 'ARBITRAGE';

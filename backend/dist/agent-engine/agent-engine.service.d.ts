@@ -60,21 +60,21 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
     }): Promise<{
         bids: {
             id: string;
-            side: string;
-            priceMillis: number;
             sizeMinor: number;
             qty: number;
-            snapshotAskId: string | null;
+            side: string;
             snapshotBidId: string | null;
+            snapshotAskId: string | null;
+            priceMillis: number;
         }[];
         asks: {
             id: string;
-            side: string;
-            priceMillis: number;
             sizeMinor: number;
             qty: number;
-            snapshotAskId: string | null;
+            side: string;
             snapshotBidId: string | null;
+            snapshotAskId: string | null;
+            priceMillis: number;
         }[];
     } & {
         id: string;
@@ -100,6 +100,7 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         now?: Date | number;
         feeBps?: number;
         fillId?: string;
+        onPreFill?: () => Promise<void> | void;
     }): Promise<{
         success: boolean;
         role: string;
@@ -180,16 +181,17 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         closedPosition: {
             id: string;
             marketId: string;
-            sizeMinor: number;
+            agentId: string;
             status: string;
             createdAt: Date;
             updatedAt: Date;
-            agentId: string;
             userId: string | null;
+            realizedPnLMinor: number;
             outcome: string;
             qtyMilli: number;
             costMinor: number;
             size: number;
+            sizeMinor: number;
             averageEntryPrice: number;
             averageEntryPriceMillis: number;
             currentPrice: number;
@@ -197,7 +199,6 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
             unrealizedPnL: number;
             unrealizedPnLMinor: number;
             realizedPnL: number;
-            realizedPnLMinor: number;
         };
         fillResult: FillResult;
         proceedsMinor: number;
@@ -209,16 +210,17 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         position: {
             id: string;
             marketId: string;
-            sizeMinor: number;
+            agentId: string;
             status: string;
             createdAt: Date;
             updatedAt: Date;
-            agentId: string;
             userId: string | null;
+            realizedPnLMinor: number;
             outcome: string;
             qtyMilli: number;
             costMinor: number;
             size: number;
+            sizeMinor: number;
             averageEntryPrice: number;
             averageEntryPriceMillis: number;
             currentPrice: number;
@@ -226,7 +228,6 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
             unrealizedPnL: number;
             unrealizedPnLMinor: number;
             realizedPnL: number;
-            realizedPnLMinor: number;
         };
         unrealizedPnLMinor: number;
         currentBestBidMillis: number;
@@ -242,22 +243,22 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         };
         id: string;
         marketId: string;
-        sizeMinor: number;
+        agentId: string;
         status: string;
         createdAt: Date;
         updatedAt: Date;
-        agentId: string;
         userId: string | null;
+        realizedPnLMinor: number;
         outcome: string;
         qtyMilli: number;
         costMinor: number;
         size: number;
+        sizeMinor: number;
         averageEntryPrice: number;
         averageEntryPriceMillis: number;
         currentPrice: number;
         currentPriceMillis: number;
         unrealizedPnLMinor: number;
-        realizedPnLMinor: number;
     }[]>;
     getTrades(userId?: string): Promise<({
         agent: {
@@ -269,26 +270,26 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
     } & {
         id: string;
         marketId: string;
-        priceMillis: number;
-        sizeMinor: number;
+        agentId: string;
+        action: string;
         status: string;
         createdAt: Date;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
-        agentId: string;
         userId: string | null;
+        pnl: number | null;
+        feeMinor: number | null;
         size: number;
+        sizeMinor: number;
+        priceMillis: number;
+        price: number;
         positionId: string | null;
         fillId: string | null;
-        action: string;
         filledNotionalMinor: number;
         unfilledNotionalMinor: number | null;
-        price: number;
-        pnl: number | null;
         pnlMinor: number | null;
         filledQtyMilli: number | null;
         unfilledQtyMilli: number | null;
         fillVwapMillis: number | null;
-        feeMinor: number | null;
         slippageMinor: number | null;
         partial: boolean;
     })[]>;

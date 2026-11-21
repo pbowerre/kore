@@ -24,6 +24,7 @@ const ledger_module_1 = require("./ledger/ledger.module");
 const billing_module_1 = require("./billing/billing.module");
 const scheduler_module_1 = require("./scheduler/scheduler.module");
 const redis_module_1 = require("./redis/redis.module");
+const wallet_module_1 = require("./wallet/wallet.module");
 const custom_throttler_guard_1 = require("./auth/guards/custom-throttler.guard");
 let AppModule = class AppModule {
 };
@@ -50,6 +51,7 @@ exports.AppModule = AppModule = __decorate([
             billing_module_1.BillingModule,
             scheduler_module_1.SchedulerModule,
             redis_module_1.RedisModule,
+            wallet_module_1.WalletModule,
         ],
         controllers: [app_controller_1.AppController],
         providers: [

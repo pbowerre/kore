@@ -33,7 +33,24 @@ const reasoning_context_service_1 = require("./reasoning-context.service");
 const structured_output_service_1 = require("./structured-output.service");
 const intent_gate_service_1 = require("./intent-gate.service");
 const cost_control_service_1 = require("./cost-control.service");
-let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
+let AgentEngineService = class AgentEngineService {
+    static { AgentEngineService_1 = this; }
+    prisma;
+    riskService;
+    agentsService;
+    marketsService;
+    quantService;
+    ledgerService;
+    bookFeedService;
+    reasoningContextService;
+    structuredOutputService;
+    intentGateService;
+    costControlService;
+    redisService;
+    logger = new common_1.Logger(AgentEngineService_1.name);
+    circuitBreaker = new circuit_breaker_1.CircuitBreaker();
+    backgroundTimeout = null;
+    reasoningCache = new Map();
     constructor(prisma, riskService, agentsService, marketsService, quantService, ledgerService, bookFeedService, reasoningContextService, structuredOutputService, intentGateService, costControlService, redisService) {
         this.prisma = prisma;
         this.riskService = riskService;
@@ -47,10 +64,6 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
         this.intentGateService = intentGateService;
         this.costControlService = costControlService;
         this.redisService = redisService;
-        this.logger = new common_1.Logger(AgentEngineService_1.name);
-        this.circuitBreaker = new circuit_breaker_1.CircuitBreaker();
-        this.backgroundTimeout = null;
-        this.reasoningCache = new Map();
         if (!this.quantService) {
             this.quantService = new quant_service_1.QuantService();
         }
@@ -442,8 +455,16 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 }
                 catch (err) {
                     const errMsg = err?.message || '';
-                    const failureCode = 'STALE_BOOK';
-                    const failureRule = 'staleAfterMs';
+                    let failureCode = 'STALE_BOOK';
+                    let failureRule = 'staleAfterMs';
+                    if (errMsg.includes('TOKEN_NOT_FOUND') || errMsg.includes('DELISTED') || errMsg.includes('404')) {
+                        failureCode = 'MARKET_DELISTED';
+                        failureRule = 'marketDelistedCheck';
+                    }
+                    else if (errMsg.includes('CLOB_CIRCUIT_BREAKER_OPEN')) {
+                        failureCode = 'CLOB_CIRCUIT_BREAKER_OPEN';
+                        failureRule = 'circuitBreaker';
+                    }
                     await this.prisma.tradeProposal.create({
                         data: {
                             agentId,
@@ -489,7 +510,11 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                         suggestedSizeMinor: 0,
                         status: 'REJECTED',
                         failureCode: validation.code,
-                        failureRule: 'degenerateBookValidation',
+                        failureRule: validation.code === 'STALE_BOOK'
+                            ? 'staleAfterMs'
+                            : validation.code === 'CROSSED_BOOK'
+                                ? 'crossedBookCheck'
+                                : 'degenerateBookValidation',
                         reasoning: `Orderbook skipped with ${validation.code}: ${validation.message}`,
                     },
                 });
@@ -761,7 +786,7 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 let failureRule = 'fillSimulator';
                 if (errMsg.includes('STALE_BOOK')) {
                     failureCode = 'STALE_BOOK';
-                    failureRule = 'bookStaleness';
+                    failureRule = 'staleAfterMs';
                 }
                 else if (errMsg.includes('CROSSED_BOOK')) {
                     failureCode = 'CROSSED_BOOK';
@@ -810,6 +835,55 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
                 where: { id: proposal.id },
                 data: { status: 'APPROVED' },
             });
+            if (options?.onPreFill) {
+                try {
+                    await options.onPreFill();
+                }
+                catch (err) {
+                    await this.prisma.tradeProposal.update({
+                        where: { id: proposal.id },
+                        data: {
+                            status: 'FAILED',
+                            failureCode: 'EXECUTION_FAILED',
+                            failureRule: 'inFlightDrop',
+                            reasoning: `In-flight execution failure: ${err?.message || 'unknown error'}`,
+                        },
+                    });
+                    if (this.costControlService && spentTokens.length > 0) {
+                        for (const spend of spentTokens) {
+                            await this.costControlService.refundTokens(spend.model, spend.tokens);
+                        }
+                    }
+                    throw err;
+                }
+            }
+            const currentMarketState = await this.prisma.market.findUnique({
+                where: { id: market.id },
+            });
+            if (!currentMarketState ||
+                currentMarketState.status === 'DELISTED' ||
+                currentMarketState.status === 'RESOLVED' ||
+                !currentMarketState.yesTokenId) {
+                await this.prisma.tradeProposal.update({
+                    where: { id: proposal.id },
+                    data: {
+                        status: 'REJECTED',
+                        failureCode: 'MARKET_DELISTED',
+                        failureRule: 'marketLivenessCheck',
+                        reasoning: `Market or token ${market.id} was delisted or vanished prior to fill execution.`,
+                    },
+                });
+                await this.prisma.reasoningEvent.create({
+                    data: {
+                        agentId,
+                        marketId: market.id,
+                        type: 'REJECTED',
+                        message: `Market or token ${market.id} vanished/delisted between fetch and fill. Cycle skipped cleanly.`,
+                        metadata: { failureCode: 'MARKET_DELISTED', marketId: market.id },
+                    },
+                });
+                continue;
+            }
             let preResolvedAccounts;
             if (userId && this.ledgerService) {
                 const [{ fee }, userCash, agentCash] = await Promise.all([
@@ -1228,15 +1302,35 @@ let AgentEngineService = AgentEngineService_1 = class AgentEngineService {
             snapshot = options.snapshot;
         }
         else {
-            const persisted = await this.captureAndPersistBookSnapshot(position.marketId);
-            snapshot = {
-                id: persisted.id,
-                marketId: persisted.marketId,
-                bids: persisted.bids,
-                asks: persisted.asks,
-                staleAfterMs: persisted.staleAfterMs,
-                capturedAt: persisted.capturedAt,
-            };
+            try {
+                const persisted = await this.captureAndPersistBookSnapshot(position.marketId);
+                snapshot = {
+                    id: persisted.id,
+                    marketId: persisted.marketId,
+                    bids: persisted.bids,
+                    asks: persisted.asks,
+                    staleAfterMs: persisted.staleAfterMs,
+                    capturedAt: persisted.capturedAt,
+                };
+            }
+            catch (err) {
+                const errMsg = err?.message || '';
+                if (errMsg.includes('TOKEN_NOT_FOUND') || errMsg.includes('DELISTED') || errMsg.includes('404')) {
+                    throw new common_1.HttpException({
+                        statusCode: common_1.HttpStatus.BAD_REQUEST,
+                        code: 'MARKET_DELISTED',
+                        message: `Cannot close position: market token ${position.marketId} has been delisted or not found.`,
+                    }, common_1.HttpStatus.BAD_REQUEST);
+                }
+                if (errMsg.includes('CLOB_CIRCUIT_BREAKER_OPEN')) {
+                    throw new common_1.HttpException({
+                        statusCode: common_1.HttpStatus.SERVICE_UNAVAILABLE,
+                        code: 'CLOB_CIRCUIT_BREAKER_OPEN',
+                        message: `Cannot close position: Polymarket CLOB circuit breaker is open.`,
+                    }, common_1.HttpStatus.SERVICE_UNAVAILABLE);
+                }
+                throw err;
+            }
         }
         const side = 'SELL';
         const bids = (snapshot.bids ?? [])
@@ -1555,6 +1649,77 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
         }
         return fallbackRationale;
     }
+    static ENQUEUE_AND_ACQUIRE_TICKET_LUA = `
+    local ticketKey = KEYS[1]
+    local servingKey = KEYS[2]
+    local lockKey = KEYS[3]
+    local lockToken = ARGV[1]
+    local ttl = tonumber(ARGV[2])
+
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if not redis.call("EXISTS", servingKey) then
+      redis.call("SET", servingKey, "1", "EX", ttl)
+      serving = 1
+    end
+
+    local ticket = redis.call("INCR", ticketKey)
+    redis.call("EXPIRE", ticketKey, ttl)
+
+    if ticket == serving and redis.call("GET", lockKey) == false then
+      redis.call("SET", lockKey, lockToken, "EX", ttl)
+      return {ticket, 1}
+    end
+
+    return {ticket, 0}
+  `;
+    static TRY_ACQUIRE_TICKET_LUA = `
+    local servingKey = KEYS[1]
+    local lockKey = KEYS[2]
+    local myTicket = tonumber(ARGV[1])
+    local lockToken = ARGV[2]
+    local ttl = tonumber(ARGV[3])
+
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if serving >= myTicket then
+      if redis.call("GET", lockKey) == false then
+        redis.call("SET", lockKey, lockToken, "EX", ttl)
+        return {1, serving}
+      end
+    end
+    return {0, serving}
+  `;
+    static RELEASE_TICKET_LUA = `
+    local servingKey = KEYS[1]
+    local lockKey = KEYS[2]
+    local lockToken = ARGV[1]
+    local myTicket = tonumber(ARGV[2])
+
+    if redis.call("GET", lockKey) == lockToken then
+      redis.call("DEL", lockKey)
+    end
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if serving <= myTicket then
+      redis.call("SET", servingKey, tostring(myTicket + 1), "EX", 120)
+    end
+    return 1
+  `;
+    static TIMEOUT_TICKET_LUA = `
+    local servingKey = KEYS[1]
+    local myTicket = tonumber(ARGV[1])
+
+    local serving = tonumber(redis.call("GET", servingKey) or "1")
+    if serving == myTicket then
+      redis.call("SET", servingKey, tostring(myTicket + 1), "EX", 120)
+    end
+    return 1
+  `;
+    static RENEW_CYCLE_LOCK_LUA = `
+    if redis.call("GET", KEYS[1]) == ARGV[1] then
+      return redis.call("EXPIRE", KEYS[1], ARGV[2])
+    else
+      return 0
+    end
+  `;
     async acquireAgentCycleLock(agentId) {
         const client = this.redisService?.getClient?.();
         if (!client || client.status !== 'ready') {
@@ -1658,77 +1823,6 @@ Provide a concise, 1-2 sentence tactical rationale explaining why this trade was
     }
 };
 exports.AgentEngineService = AgentEngineService;
-AgentEngineService.ENQUEUE_AND_ACQUIRE_TICKET_LUA = `
-    local ticketKey = KEYS[1]
-    local servingKey = KEYS[2]
-    local lockKey = KEYS[3]
-    local lockToken = ARGV[1]
-    local ttl = tonumber(ARGV[2])
-
-    local serving = tonumber(redis.call("GET", servingKey) or "1")
-    if not redis.call("EXISTS", servingKey) then
-      redis.call("SET", servingKey, "1", "EX", ttl)
-      serving = 1
-    end
-
-    local ticket = redis.call("INCR", ticketKey)
-    redis.call("EXPIRE", ticketKey, ttl)
-
-    if ticket == serving and redis.call("GET", lockKey) == false then
-      redis.call("SET", lockKey, lockToken, "EX", ttl)
-      return {ticket, 1}
-    end
-
-    return {ticket, 0}
-  `;
-AgentEngineService.TRY_ACQUIRE_TICKET_LUA = `
-    local servingKey = KEYS[1]
-    local lockKey = KEYS[2]
-    local myTicket = tonumber(ARGV[1])
-    local lockToken = ARGV[2]
-    local ttl = tonumber(ARGV[3])
-
-    local serving = tonumber(redis.call("GET", servingKey) or "1")
-    if serving >= myTicket then
-      if redis.call("GET", lockKey) == false then
-        redis.call("SET", lockKey, lockToken, "EX", ttl)
-        return {1, serving}
-      end
-    end
-    return {0, serving}
-  `;
-AgentEngineService.RELEASE_TICKET_LUA = `
-    local servingKey = KEYS[1]
-    local lockKey = KEYS[2]
-    local lockToken = ARGV[1]
-    local myTicket = tonumber(ARGV[2])
-
-    if redis.call("GET", lockKey) == lockToken then
-      redis.call("DEL", lockKey)
-    end
-    local serving = tonumber(redis.call("GET", servingKey) or "1")
-    if serving <= myTicket then
-      redis.call("SET", servingKey, tostring(myTicket + 1), "EX", 120)
-    end
-    return 1
-  `;
-AgentEngineService.TIMEOUT_TICKET_LUA = `
-    local servingKey = KEYS[1]
-    local myTicket = tonumber(ARGV[1])
-
-    local serving = tonumber(redis.call("GET", servingKey) or "1")
-    if serving == myTicket then
-      redis.call("SET", servingKey, tostring(myTicket + 1), "EX", 120)
-    end
-    return 1
-  `;
-AgentEngineService.RENEW_CYCLE_LOCK_LUA = `
-    if redis.call("GET", KEYS[1]) == ARGV[1] then
-      return redis.call("EXPIRE", KEYS[1], ARGV[2])
-    else
-      return 0
-    end
-  `;
 exports.AgentEngineService = AgentEngineService = AgentEngineService_1 = __decorate([
     (0, common_1.Injectable)(),
     __param(11, (0, common_1.Optional)()),

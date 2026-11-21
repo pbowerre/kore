@@ -25,6 +25,8 @@ const parse_object_id_pipe_1 = require("../common/pipes/parse-object-id.pipe");
 const zod_validation_pipe_1 = require("../common/pipes/zod-validation.pipe");
 const agent_engine_dto_1 = require("./dto/agent-engine.dto");
 let AgentEngineController = class AgentEngineController {
+    agentEngineService;
+    redisService;
     constructor(agentEngineService, redisService) {
         this.agentEngineService = agentEngineService;
         this.redisService = redisService;

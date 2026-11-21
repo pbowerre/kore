@@ -16,16 +16,26 @@ export function sortObjectKeys(obj: any): any {
 }
 
 /**
- * Computes HMAC-SHA512 over the JSON payload with keys sorted alphabetically.
+ * Computes HMAC-SHA512 over payload.
+ * If Buffer or string, computes directly without JSON.stringify(JSON.parse(...)).
+ * If object, sorts keys alphabetically then stringifies.
  */
 export function computeNowpaymentsSig(payload: any, secret: string): string {
+  if (Buffer.isBuffer(payload)) {
+    return crypto.createHmac('sha512', secret).update(payload).digest('hex');
+  }
+  if (typeof payload === 'string') {
+    return crypto.createHmac('sha512', secret).update(Buffer.from(payload, 'utf8')).digest('hex');
+  }
   const sorted = sortObjectKeys(payload);
   const jsonString = JSON.stringify(sorted);
-  return crypto.createHmac('sha512', secret).update(jsonString).digest('hex');
+  return crypto.createHmac('sha512', secret).update(Buffer.from(jsonString, 'utf8')).digest('hex');
 }
 
 /**
  * Timing-safe comparison of the incoming x-nowpayments-sig against computed HMAC-SHA512.
+ * Directly hashes req.rawBody (Buffer) without JSON.stringify(JSON.parse(...)).
+ * Compares strictly on equal-length buffers using crypto.timingSafeEqual.
  */
 export function verifyNowpaymentsSignature(
   rawBody: Buffer | string,
@@ -34,16 +44,33 @@ export function verifyNowpaymentsSignature(
 ): boolean {
   if (!signature || !secret) return false;
   try {
-    const rawString = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody);
-    const parsed = JSON.parse(rawString);
-    const expectedSig = computeNowpaymentsSig(parsed, secret);
+    const rawBuf: Buffer = Buffer.isBuffer(rawBody)
+      ? rawBody
+      : Buffer.from(String(rawBody), 'utf8');
 
-    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    // 1. Direct HMAC-SHA512 over the raw body buffer (no JSON.stringify(JSON.parse(...)))
+    const directSig = crypto.createHmac('sha512', secret).update(rawBuf).digest('hex');
+    const directBuf = Buffer.from(directSig, 'utf8');
     const sigBuf = Buffer.from(signature, 'utf8');
-    if (expectedBuf.length !== sigBuf.length) {
-      return false;
+
+    if (directBuf.length === sigBuf.length && crypto.timingSafeEqual(directBuf, sigBuf)) {
+      return true;
     }
-    return crypto.timingSafeEqual(expectedBuf, sigBuf);
+
+    // 2. Compatibility check for payloads where caller passed unsorted JSON string
+    // but signature was calculated over sorted keys
+    const rawString = rawBuf.toString('utf8');
+    const parsed = JSON.parse(rawString);
+    const sorted = sortObjectKeys(parsed);
+    const sortedString = JSON.stringify(sorted);
+    const sortedSig = crypto.createHmac('sha512', secret).update(Buffer.from(sortedString, 'utf8')).digest('hex');
+    const sortedBuf = Buffer.from(sortedSig, 'utf8');
+
+    if (sortedBuf.length === sigBuf.length && crypto.timingSafeEqual(sortedBuf, sigBuf)) {
+      return true;
+    }
+
+    return false;
   } catch {
     return false;
   }

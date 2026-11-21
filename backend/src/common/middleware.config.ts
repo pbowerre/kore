@@ -6,7 +6,22 @@ import { json, urlencoded, raw } from 'express';
  */
 export function configureAppMiddleware(app: any) {
   // 1. Exclusive raw-body parser for /billing/webhook ONLY (registered before json parser)
-  app.use('/billing/webhook', raw({ type: '*/*' }));
+  app.use(
+    '/billing/webhook',
+    raw({
+      type: '*/*',
+      verify: (req: any, _res: any, buf: Buffer) => {
+        req.rawBody = buf;
+      },
+    }),
+  );
+
+  app.use('/billing/webhook', (req: any, _res: any, next: any) => {
+    if (Buffer.isBuffer(req.body) && !req.rawBody) {
+      req.rawBody = req.body;
+    }
+    next();
+  });
 
   // 2. Explicit JSON parser for all routes except /billing/webhook
   app.use((req: any, res: any, next: any) => {
@@ -19,7 +34,12 @@ export function configureAppMiddleware(app: any) {
     ) {
       return next();
     }
-    json({ limit: '1mb' })(req, res, next);
+    json({
+      limit: '1mb',
+      verify: (r: any, _res: any, buf: Buffer) => {
+        r.rawBody = buf;
+      },
+    })(req, res, next);
   });
 
   // 3. URL-encoded parser

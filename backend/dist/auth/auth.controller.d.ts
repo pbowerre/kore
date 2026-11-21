@@ -1,9 +1,13 @@
 import { Request, Response } from 'express';
 import { AuthService } from './auth.service';
+import { PolygonChainService } from '../chain/polygon-chain.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { SignupDto, LoginDto, RefreshDto, LogoutDto, UpdateModeDto, UpdatePlanDto, DepositDto, WithdrawDto, AdminUpdateUserDto, ConnectWalletDto } from './dto/auth.dto';
 export declare class AuthController {
     private readonly authService;
-    constructor(authService: AuthService);
+    private readonly polygonChainService;
+    private readonly prisma;
+    constructor(authService: AuthService, polygonChainService: PolygonChainService, prisma: PrismaService);
     signup(body: SignupDto, res: Response): Promise<{
         success: boolean;
         accessToken: string;
@@ -75,4 +79,52 @@ export declare class AuthController {
     }>;
     getUserDetails(id: string): Promise<any>;
     updateUser(id: string, body: AdminUpdateUserDto): Promise<any>;
+    rotateWallet(req: any): Promise<{
+        success: boolean;
+        walletAddress: string;
+        walletStatus: string;
+        isUnrecoverable: boolean;
+        user: any;
+    }>;
+    getUserWithdrawals(req: any): Promise<{
+        withdrawals: {
+            id: string;
+            status: import(".prisma/client").$Enums.WithdrawalStatus;
+            createdAt: Date;
+            userId: string;
+            amountMinor: number;
+            idempotencyKey: string;
+            feeMinor: number;
+            netMinor: number;
+            destinationAddress: string;
+            failureReason: string | null;
+            txHash: string | null;
+            blockNumber: number | null;
+            attempts: number;
+            settledAt: Date | null;
+        }[];
+    }>;
+    getUserDeposits(req: any): Promise<{
+        deposits: {
+            id: string;
+            createdAt: Date;
+            mode: string;
+            userId: string;
+            amountMinor: number;
+            idempotencyKey: string;
+            txHash: string | null;
+            blockNumber: number | null;
+            logIndex: number | null;
+        }[];
+    }>;
+    getTreasuryGas(): Promise<{
+        balanceWei: bigint;
+        balanceMatic: string;
+        sufficient: boolean;
+    }>;
+    broadcastPayout(id: string): Promise<{
+        txHash: string;
+        withdrawal: import(".prisma/client").Withdrawal;
+    }>;
+    reconcileWithdrawals(): Promise<import("../chain/polygon-chain.service").ReconciliationReport>;
 }

@@ -8,7 +8,7 @@ import {
   ArrowDownRight, ShieldCheck, Wallet, CheckCircle2, TrendingUp,
   X, RefreshCw, AlertCircle
 } from 'lucide-react';
-import { fetchAgents, fetchGlobalReasoningFeed, API_URL, authFetch } from '../api';
+import { fetchAgents, fetchGlobalReasoningFeed, API_URL, authFetch, getUserWithdrawalsApi } from '../api';
 import { useAuth, type PlanType } from '../context/AuthContext';
 import { formatMoney, toMinor } from '../utils/money';
 
@@ -62,6 +62,17 @@ export function Dashboard() {
   const [withdrawAmount, setWithdrawAmount] = useState<string>('500');
   const [withdrawModalOpen, setWithdrawModalOpen] = useState(false);
   const [withdrawStatus, setWithdrawStatus] = useState<{ success?: boolean; message?: string } | null>(null);
+  const [userWithdrawals, setUserWithdrawals] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (withdrawModalOpen) {
+      getUserWithdrawalsApi()
+        .then((res) => {
+          if (res.withdrawals) setUserWithdrawals(res.withdrawals);
+        })
+        .catch(() => {});
+    }
+  }, [withdrawModalOpen]);
 
   // Upgrade / plan switcher modal state
   const [planModalOpen, setPlanModalOpen] = useState(false);
@@ -97,16 +108,21 @@ export function Dashboard() {
   const numericWithdrawAmount = parseFloat(withdrawAmount) || 0;
   const withdrawalCalculation = calculateWithdrawalFee(numericWithdrawAmount);
 
-  const handleWithdrawSubmit = (e: React.FormEvent) => {
+  const handleWithdrawSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (numericWithdrawAmount <= 0) return;
-    const res = executeWithdrawal(numericWithdrawAmount);
+    const res = await executeWithdrawal(numericWithdrawAmount, user.walletAddress);
     setWithdrawStatus(res);
     if (res.success) {
+      getUserWithdrawalsApi()
+        .then((wRes) => {
+          if (wRes.withdrawals) setUserWithdrawals(wRes.withdrawals);
+        })
+        .catch(() => {});
       setTimeout(() => {
         setWithdrawModalOpen(false);
         setWithdrawStatus(null);
-      }, 1800);
+      }, 2200);
     }
   };
 
@@ -915,6 +931,59 @@ export function Dashboard() {
                 >
                   Confirm Payout ({formatMoney(toMinor(withdrawalCalculation.netAmount))})
                 </button>
+
+                {userWithdrawals.length > 0 && (
+                  <div style={{ marginTop: 18, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+                    <div className="mono" style={{ fontSize: 11, color: 'var(--muted-foreground)', marginBottom: 8 }}>
+                      RECENT WITHDRAWALS
+                    </div>
+                    <div style={{ maxHeight: 130, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {userWithdrawals.slice(0, 5).map((w: any) => (
+                        <div
+                          key={w.id}
+                          style={{
+                            padding: '6px 10px',
+                            background: 'rgba(255,255,255,0.02)',
+                            borderRadius: 'var(--radius)',
+                            fontSize: 11,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                          }}
+                        >
+                          <div>
+                            <span style={{ fontWeight: 700 }}>${(w.amountMinor / 100).toFixed(2)}</span>
+                            <span style={{ color: 'var(--muted-foreground)', marginLeft: 6 }}>
+                              (Net: ${(w.netMinor / 100).toFixed(2)})
+                            </span>
+                            {w.txHash && (
+                              <a
+                                href={`https://polygonscan.com/tx/${w.txHash}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ marginLeft: 8, color: 'var(--accent)', textDecoration: 'none' }}
+                              >
+                                {w.txHash.slice(0, 8)}… ↗
+                              </a>
+                            )}
+                          </div>
+                          <span
+                            className={`badge ${
+                              w.status === 'SETTLED'
+                                ? 'badge-green'
+                                : w.status === 'FAILED'
+                                ? 'badge-red'
+                                : 'badge-amber'
+                            }`}
+                            style={{ fontSize: 9 }}
+                          >
+                            {w.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </form>
             </div>
           </div>
@@ -1062,7 +1131,7 @@ export function Dashboard() {
               </div>
 
               <div style={{ textAlign: 'center', fontSize: 11, color: 'var(--muted-foreground)' }}>
-                Non-custodial automated trading. Service fee: 0.5% on trades · Tiered withdrawal fee (5% up to $100, 3% up to $1k, 2% above $1k).
+                Institutional automated trading. Platform custody with AES-256-GCM vault security · Service fee: 0.5% on trades · Tiered withdrawal fee (5% up to $100, 3% up to $1k, 2% above $1k).
               </div>
             </div>
           </div>

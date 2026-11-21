@@ -3,7 +3,7 @@ import { BillingService, addMonths, getNowpaymentsBaseUrl } from './billing.serv
 import { BillingController } from './billing.controller';
 import { BillingModule } from './billing.module';
 import { LedgerService } from '../ledger/ledger.service';
-import { computeNowpaymentsSig } from './billing.crypto';
+import { computeNowpaymentsSig, verifyNowpaymentsSignature } from './billing.crypto';
 import { HttpException, BadRequestException, INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { configureAppMiddleware } from '../common/middleware.config';
@@ -138,6 +138,61 @@ describe('Phase C — NOWPayments Billing (Sandbox End-to-End Suite)', () => {
 
     const credit = await prisma.creditBalance.findUnique({ where: { userId: user.id } });
     expect(credit.monthsRemaining).toBe(1);
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // Section 1 Verification Tests: Env, Fail-Closed, Raw Body & timingSafeEqual
+  // ─────────────────────────────────────────────────────────────────────────────
+  it('Section 1: Fails closed with 500 when NOWPAYMENTS_IPN_SECRET is unset or empty', async () => {
+    const originalSecret = process.env.NOWPAYMENTS_IPN_SECRET;
+    try {
+      delete process.env.NOWPAYMENTS_IPN_SECRET;
+
+      await expect(
+        billingController.handleWebhook(
+          { body: Buffer.from('{"test": true}', 'utf8') },
+          'dummy-sig',
+        ),
+      ).rejects.toThrow(HttpException);
+
+      try {
+        await billingController.handleWebhook(
+          { body: Buffer.from('{"test": true}', 'utf8') },
+          'dummy-sig',
+        );
+      } catch (err: any) {
+        expect(err.getStatus()).toBe(500);
+        expect(err.getResponse()).toEqual(
+          expect.objectContaining({
+            statusCode: 500,
+            message: 'NOWPAYMENTS_IPN_SECRET is not configured',
+          }),
+        );
+      }
+    } finally {
+      process.env.NOWPAYMENTS_IPN_SECRET = originalSecret;
+    }
+  });
+
+  it('Section 1: Directly verifies HMAC-SHA512 over req.rawBody Buffer and rejects invalid signature with 403', async () => {
+    const rawBuffer = Buffer.from('{"order_id":"raw_test_123","status":"waiting"}', 'utf8');
+    const validDirectSig = computeNowpaymentsSig(rawBuffer, ipnSecret);
+
+    // Timing-safe equal check on unequal lengths returns false cleanly
+    const unequalLengthSig = 'tooshort';
+    await expect(
+      billingController.handleWebhook({ body: rawBuffer }, unequalLengthSig),
+    ).rejects.toThrow(HttpException);
+
+    try {
+      await billingController.handleWebhook({ body: rawBuffer }, unequalLengthSig);
+    } catch (err: any) {
+      expect(err.getStatus()).toBe(403);
+    }
+
+    // Direct buffer verification without JSON.stringify(JSON.parse)
+    const isValid = verifyNowpaymentsSignature(rawBuffer, validDirectSig, ipnSecret);
+    expect(isValid).toBe(true);
   });
 
   // ─────────────────────────────────────────────────────────────────────────────

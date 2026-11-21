@@ -16,6 +16,8 @@ exports.PrismaService = void 0;
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
 let PrismaService = class PrismaService extends client_1.PrismaClient {
+    queryCount = 0;
+    countingEnabled = false;
     enableQueryCounting(force = false) {
         if (!this.countingEnabled && (force || process.env.PRISMA_QUERY_COUNT === 'true')) {
             this.countingEnabled = true;
@@ -30,8 +32,6 @@ let PrismaService = class PrismaService extends client_1.PrismaClient {
     }
     constructor(databaseUrl) {
         super(databaseUrl ? { datasources: { db: { url: databaseUrl } } } : undefined);
-        this.queryCount = 0;
-        this.countingEnabled = false;
         if (process.env.PRISMA_QUERY_COUNT === 'true') {
             this.enableQueryCounting();
         }

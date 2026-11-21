@@ -5,7 +5,7 @@ import { BookFeedService, validateOrderbook } from './book-feed.service';
 import { assertLedgerInvariants, formatInvariantReport } from '../../scripts/assert-ledger-invariants';
 import { ExecutionMode } from '@prisma/client';
 
-describe('Phase G4 — Live Polymarket CLOB Market Data & Simulated Fills (B1 - B4)', () => {
+describe('Phase G4 — Live Polymarket CLOB Market Data & Simulated Fills (B1 - B6)', () => {
   jest.setTimeout(60000);
   let testCtx: TestDbContext;
   let prisma: any;
@@ -65,6 +65,10 @@ describe('Phase G4 — Live Polymarket CLOB Market Data & Simulated Fills (B1 - 
 
     bookFeedService.resetBreaker();
     bookFeedService.clearCache();
+    if (service.bookFeedService?.fetchBook && jest.isMockFunction(service.bookFeedService.fetchBook)) {
+      (service.bookFeedService.fetchBook as any).mockRestore();
+    }
+    (service as any).bookFeedService = bookFeedService;
     process.env.G3_STUB_LLM = 'true';
   }, 45000);
 
@@ -420,6 +424,350 @@ describe('Phase G4 — Live Polymarket CLOB Market Data & Simulated Fills (B1 - 
       console.log(`  User Cash Preserved:  3,500 cents ($35.00)`);
       console.log(`  Ledger Invariants:    ${invReport.passed ? 'ALL 6 PASS' : 'FAILED'}`);
       console.log(formatInvariantReport(invReport));
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // B5. DELIST / DISAPPEAR: Token vanishes between fetch & fill or returns 404
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('B5. Delist / Disappear Token Lifecycle', () => {
+    it('B5.1: CLOB 404/TOKEN_NOT_FOUND skips cycle cleanly without 500, proposal REJECTED as MARKET_DELISTED, positions intact, invariants green', async () => {
+      // Ensure market has a clob yesTokenId
+      await prisma.market.update({
+        where: { id: market.id },
+        data: { yesTokenId: 'token-delisted-404' },
+      });
+
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 404,
+        statusText: 'Not Found',
+      }) as any;
+
+      try {
+        const cycleRes = await service.runAgentCycle(agent.id, user.id, 50, {
+          proposalOverride: { marketId: market.id, action: 'BUY_YES' },
+        });
+
+        // 1. Cycle must skip cleanly (never 500, never crash)
+        expect(cycleRes.success).toBe(true);
+
+        // 2. Proposal recorded as REJECTED with MARKET_DELISTED
+        const proposal = await prisma.tradeProposal.findFirst({
+          where: { agentId: agent.id },
+          orderBy: { createdAt: 'desc' },
+        });
+        expect(proposal).not.toBeNull();
+        expect(proposal.status).toBe('REJECTED');
+        expect(proposal.failureCode).toBe('MARKET_DELISTED');
+
+        // 3. Zero trades executed
+        const trades = await prisma.trade.findMany({ where: { agentId: agent.id } });
+        expect(trades).toHaveLength(0);
+
+        // 4. Invariants remain green
+        const inv = await assertLedgerInvariants(prisma);
+        expect(inv.passed).toBe(true);
+
+        console.log(`[B5.1 DELISTED FETCH] Proposal REJECTED with MARKET_DELISTED, trades=0, invariants=PASS`);
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('B5.2: Token vanishes / market delisted between fetch and fill skips cleanly, proposal marked REJECTED, positions intact', async () => {
+      // 1. Create an existing position via applyFill so it is fully ledger-backed
+      const fillOpen = await service.applyFill({
+        fillId: 'b5-prefill-open',
+        agentId: agent.id,
+        marketId: market.id,
+        userId: user.id,
+        action: 'BUY_YES',
+        sizeMinor: 1500,
+        filledNotionalMinor: 1500,
+        filledQtyMilli: 30000,
+        priceMillis: 500,
+        feeMinor: 0,
+        executionMode: agent.executionMode,
+      });
+      const existingPos = fillOpen.position;
+
+      // 2. Valid snapshot passed into cycle, but pre-fill hook simulates token vanishing / market delisting
+      const validSnapshot: BookSnapshotInput = {
+        capturedAt: new Date(),
+        bids: [{ priceMillis: 450, sizeMinor: 5000 }],
+        asks: [{ priceMillis: 500, sizeMinor: 5000, qty: 100 }],
+      };
+
+      const cycleRes = await service.runAgentCycle(agent.id, user.id, 20, {
+        snapshot: validSnapshot,
+        onPreFill: async () => {
+          // Market delisted right after evaluation / approval
+          await prisma.market.update({
+            where: { id: market.id },
+            data: { status: 'DELISTED', yesTokenId: null },
+          });
+        },
+      });
+
+      expect(cycleRes.success).toBe(true);
+
+      // 3. Proposal was transitioned to REJECTED with MARKET_DELISTED
+      const proposal = await prisma.tradeProposal.findFirst({
+        where: { agentId: agent.id },
+        orderBy: { createdAt: 'desc' },
+      });
+      expect(proposal).not.toBeNull();
+      expect(proposal.status).toBe('REJECTED');
+      expect(proposal.failureCode).toBe('MARKET_DELISTED');
+
+      // 4. No new trades were executed beyond the initial position fill
+      const trades = await prisma.trade.findMany({ where: { agentId: agent.id } });
+      expect(trades).toHaveLength(1);
+
+      // 5. Existing position remains OPEN and completely intact
+      const posCheck = await prisma.position.findUnique({
+        where: { id: existingPos.id },
+      });
+      expect(posCheck.status).toBe('OPEN');
+      expect(posCheck.qtyMilli).toBe(30000);
+      expect(posCheck.costMinor).toBe(1500);
+
+      // 6. Ledger invariants pass
+      const inv = await assertLedgerInvariants(prisma);
+      expect(inv.passed).toBe(true);
+
+      console.log(`[B5.2 VANISH PRE-FILL] Proposal REJECTED with MARKET_DELISTED, existing pos untouched, invariants=PASS`);
+    });
+
+    it('B5.3: Closing position on a delisted/missing token fails cleanly with 400 MARKET_DELISTED, position remains OPEN, invariants green', async () => {
+      // 1. Create open position on market via applyFill so it is fully ledger-backed
+      const fillOpen = await service.applyFill({
+        fillId: 'b5-delist-close-open',
+        agentId: agent.id,
+        marketId: market.id,
+        userId: user.id,
+        action: 'BUY_YES',
+        sizeMinor: 2500,
+        filledNotionalMinor: 2500,
+        filledQtyMilli: 50000,
+        priceMillis: 500,
+        feeMinor: 0,
+        executionMode: agent.executionMode,
+      });
+      const pos = fillOpen.position;
+
+      // 2. Mock fetch to return 404 (token delisted on CLOB)
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 404,
+        statusText: 'Not Found',
+      }) as any;
+
+      try {
+        await expect(service.closePosition(pos.id)).rejects.toThrow();
+
+        // 3. Position must remain OPEN, never closed or mutated
+        const posAfter = await prisma.position.findUnique({ where: { id: pos.id } });
+        expect(posAfter.status).toBe('OPEN');
+        expect(posAfter.qtyMilli).toBe(50000);
+        expect(posAfter.costMinor).toBe(2500);
+
+        // 4. Invariants remain green
+        const inv = await assertLedgerInvariants(prisma);
+        expect(inv.passed).toBe(true);
+
+        console.log(`[B5.3 DELISTED CLOSE] closePosition rejected cleanly, position intact OPEN, invariants=PASS`);
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // B6. RECONNECT & FAIL-CLOSED: Network drop mid-run, backoff, and fail-closed
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('B6. Network Drop, Reconnect & Fail-Closed Behavior', () => {
+    it('B6.1: CLOB network drop mid-run retries with backoff and fails closed cleanly (no partial writes, 0 trades, invariants green)', async () => {
+      const userCashAcc = await ledgerService.getOrCreateUserCashAccount(user.id, 'USD');
+      const startUserBal = await ledgerService.balanceOf(userCashAcc.id);
+
+      const originalFetch = global.fetch;
+      let attemptCount = 0;
+      global.fetch = jest.fn().mockImplementation(async () => {
+        attemptCount++;
+        throw new Error('ECONNRESET: socket hang up');
+      }) as any;
+
+      try {
+        // Run cycle: CLOB network drops completely
+        const cycleRes = await service.runAgentCycle(agent.id, user.id, 50, {
+          proposalOverride: { marketId: market.id, action: 'BUY_YES' },
+        });
+
+        // 1. Must skip cleanly, never throw 500
+        expect(cycleRes.success).toBe(true);
+
+        // 2. Proposal rejected with STALE_BOOK
+        const proposal = await prisma.tradeProposal.findFirst({
+          where: { agentId: agent.id },
+          orderBy: { createdAt: 'desc' },
+        });
+        expect(proposal).not.toBeNull();
+        expect(proposal.status).toBe('REJECTED');
+        expect(proposal.failureCode).toBe('STALE_BOOK');
+
+        // 3. Zero trades created
+        const trades = await prisma.trade.findMany({ where: { agentId: agent.id } });
+        expect(trades).toHaveLength(0);
+
+        // 4. User cash untouched — exactly zero cents debited
+        const endUserBal = await ledgerService.balanceOf(userCashAcc.id);
+        expect(endUserBal).toBe(startUserBal);
+
+        // 5. Invariants pass
+        const inv = await assertLedgerInvariants(prisma);
+        expect(inv.passed).toBe(true);
+
+        console.log(`[B6.1 NETWORK DROP] Retried ${attemptCount} times, failed closed cleanly, user cash untouched, invariants=PASS`);
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('B6.2: Transient drop recovers on retry and completes fill cleanly', async () => {
+      const originalFetch = global.fetch;
+      let attempt = 0;
+      global.fetch = jest.fn().mockImplementation(async () => {
+        attempt++;
+        if (attempt === 1) {
+          throw new Error('ETIMEDOUT: connect ETIMEDOUT');
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            timestamp: String(Date.now()),
+            bids: [{ price: '0.45', size: '1000' }],
+            asks: [{ price: '0.50', size: '1000' }],
+          }),
+        };
+      }) as any;
+
+      try {
+        const cycleRes = await service.runAgentCycle(agent.id, user.id, 10, {
+          proposalOverride: { marketId: market.id, action: 'BUY_YES' },
+        });
+
+        // 1. Transient failure was retried and recovered
+        expect(attempt).toBe(2);
+        expect(cycleRes.success).toBe(true);
+
+        // 2. Proposal was approved and trade filled
+        const trades = await prisma.trade.findMany({ where: { agentId: agent.id } });
+        expect(trades.length).toBeGreaterThanOrEqual(1);
+
+        // 3. Invariants green
+        const inv = await assertLedgerInvariants(prisma);
+        expect(inv.passed).toBe(true);
+
+        console.log(`[B6.2 TRANSIENT RECONNECT] Recovered on retry #${attempt}, fill executed, invariants=PASS`);
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('B6.3: In-flight execution interruption fails closed atomically (proposal FAILED, tokens refunded, invariants green)', async () => {
+      const userCashAcc = await ledgerService.getOrCreateUserCashAccount(user.id, 'USD');
+      const startUserBal = await ledgerService.balanceOf(userCashAcc.id);
+
+      const validSnapshot: BookSnapshotInput = {
+        capturedAt: new Date(),
+        bids: [{ priceMillis: 450, sizeMinor: 5000 }],
+        asks: [{ priceMillis: 500, sizeMinor: 5000, qty: 100 }],
+      };
+
+      // Force failure during in-flight execution after snapshot is ready
+      await expect(
+        service.runAgentCycle(agent.id, user.id, 20, {
+          snapshot: validSnapshot,
+          onPreFill: async () => {
+            throw new Error('ECONNRESET: mid-flight execution network drop');
+          },
+        }),
+      ).rejects.toThrow(/ECONNRESET/);
+
+      // 1. Proposal marked FAILED
+      const proposal = await prisma.tradeProposal.findFirst({
+        where: { agentId: agent.id },
+        orderBy: { createdAt: 'desc' },
+      });
+      expect(proposal).not.toBeNull();
+      expect(proposal.status).toBe('FAILED');
+
+      // 2. Zero trades executed
+      const trades = await prisma.trade.findMany({ where: { agentId: agent.id } });
+      expect(trades).toHaveLength(0);
+
+      // 3. User cash balance preserved exactly
+      const endUserBal = await ledgerService.balanceOf(userCashAcc.id);
+      expect(endUserBal).toBe(startUserBal);
+
+      // 4. Invariants pass
+      const inv = await assertLedgerInvariants(prisma);
+      expect(inv.passed).toBe(true);
+
+      console.log(`[B6.3 FAIL CLOSED] In-flight drop failed closed atomically, proposal FAILED, user cash intact, invariants=PASS`);
+    });
+
+    it('B6.4: Circuit breaker trips after 5 drops, blocks further calls immediately, and resumes normally after reset', async () => {
+      // 1. Trip circuit breaker by recording 5 host failures
+      const feed = (service as any).bookFeedService;
+      feed.resetBreaker();
+      for (let i = 0; i < 5; i++) {
+        feed.recordHostFailure();
+      }
+      expect(feed.isBreakerOpen()).toBe(true);
+
+      // 2. Run cycle while breaker is OPEN -> skips cleanly without crash
+      const cycleRes = await service.runAgentCycle(agent.id, user.id, 50, {
+        proposalOverride: { marketId: market.id, action: 'BUY_YES' },
+      });
+      expect(cycleRes.success).toBe(true);
+
+      const proposal = await prisma.tradeProposal.findFirst({
+        where: { agentId: agent.id },
+        orderBy: { createdAt: 'desc' },
+      });
+      expect(proposal).not.toBeNull();
+      expect(proposal.status).toBe('REJECTED');
+      expect(proposal.failureCode).toBe('CLOB_CIRCUIT_BREAKER_OPEN');
+
+      // 3. Reset circuit breaker (simulating cooldown or reconnection)
+      feed.resetBreaker();
+      expect(feed.isBreakerOpen()).toBe(false);
+
+      // 4. Next cycle with valid book snapshot succeeds normally
+      const validSnapshot: BookSnapshotInput = {
+        capturedAt: new Date(),
+        bids: [{ priceMillis: 450, sizeMinor: 5000 }],
+        asks: [{ priceMillis: 500, sizeMinor: 5000, qty: 100 }],
+      };
+      const recoveredCycle = await service.runAgentCycle(agent.id, user.id, 20, {
+        snapshot: validSnapshot,
+      });
+      expect(recoveredCycle.success).toBe(true);
+      expect(recoveredCycle.cycleSuccess).toBe(true);
+
+      const trades = await prisma.trade.findMany({ where: { agentId: agent.id } });
+      expect(trades.length).toBe(1);
+
+      // 5. Invariants pass
+      const inv = await assertLedgerInvariants(prisma);
+      expect(inv.passed).toBe(true);
+
+      console.log(`[B6.4 BREAKER TRIP & RESUME] Breaker open skips cleanly, reset recovers execution, invariants=PASS`);
     });
   });
 });

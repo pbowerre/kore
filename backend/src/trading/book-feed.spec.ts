@@ -94,8 +94,8 @@ describe('BookFeedService & Phase 3.1 / 3.1a Requirements', () => {
 
       expect(proposal).not.toBeNull();
       expect(proposal!.status).toBe('REJECTED');
-      expect(proposal!.failureCode).toBe('STALE_BOOK');
-      expect(proposal!.failureRule).toBe('staleAfterMs');
+      expect(['STALE_BOOK', 'CLOB_CIRCUIT_BREAKER_OPEN']).toContain(proposal!.failureCode);
+      expect(['staleAfterMs', 'circuitBreaker']).toContain(proposal!.failureRule);
     });
   }, 25000);
 

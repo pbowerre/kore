@@ -34,8 +34,17 @@ export class BillingController {
     @Req() req: any,
     @Headers('x-nowpayments-sig') signature: string,
   ) {
-    // Raw body exclusively for webhook: re-serializing parser breaks signature
-    const rawBody = req.rawBody || req.body;
+    // Read req.rawBody (Buffer) directly from raw-body middleware
+    const rawBody: Buffer = Buffer.isBuffer(req.rawBody)
+      ? req.rawBody
+      : Buffer.isBuffer(req.body)
+      ? req.body
+      : typeof req.rawBody === 'string'
+      ? Buffer.from(req.rawBody, 'utf8')
+      : typeof req.body === 'string'
+      ? Buffer.from(req.body, 'utf8')
+      : Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+
     return this.billingService.handleWebhook(rawBody, signature);
   }
 

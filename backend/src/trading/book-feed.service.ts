@@ -47,7 +47,8 @@ export type DegenerateBookCode =
   | 'ONE_SIDED_BOOK'
   | 'ZERO_TOUCH_SIZE'
   | 'CROSSED_BOOK'
-  | 'SPREAD_WIDER_THAN_EDGE';
+  | 'SPREAD_WIDER_THAN_EDGE'
+  | 'STALE_BOOK';
 
 export interface BookValidationResult {
   valid: boolean;
@@ -267,6 +268,9 @@ export class BookFeedService {
         });
 
         if (!res.ok) {
+          if (res.status === 404) {
+            throw new Error(`TOKEN_NOT_FOUND: Token ${tokenId} not found or delisted on Polymarket CLOB (HTTP 404)`);
+          }
           throw new Error(`HTTP ${res.status} ${res.statusText}`);
         }
 
@@ -274,6 +278,10 @@ export class BookFeedService {
         break; // Successfully received response
       } catch (err: any) {
         lastError = err;
+        if (err?.message?.includes('TOKEN_NOT_FOUND')) {
+          // Delisted / missing token on exchange: do not retry, do not trip host circuit breaker
+          throw err;
+        }
         if (attempt < this.maxRetries) {
           // B1: Exponential backoff with full jitter on 429/5xx
           const baseDelay = 50;

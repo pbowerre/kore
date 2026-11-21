@@ -21,6 +21,7 @@ const roles_decorator_1 = require("../auth/decorators/roles.decorator");
 const zod_validation_pipe_1 = require("../common/pipes/zod-validation.pipe");
 const waitlist_dto_1 = require("./dto/waitlist.dto");
 let WaitlistController = class WaitlistController {
+    waitlistService;
     constructor(waitlistService) {
         this.waitlistService = waitlistService;
     }

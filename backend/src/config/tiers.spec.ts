@@ -668,6 +668,8 @@ describe('Phase B — Tier Configuration, Limits & Enforcement', () => {
           yesPriceMillis: 600,
           noPrice: 0.4,
           noPriceMillis: 400,
+          yesTokenId: 'token-yes-123',
+          noTokenId: 'token-no-123',
           source: 'POLYMARKET',
         },
       });

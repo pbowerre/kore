@@ -9,7 +9,10 @@ const app_module_1 = require("./app.module");
 const env_schema_1 = require("./config/env.schema");
 async function bootstrap() {
     const env = (0, env_schema_1.validateEnv)();
-    const app = await core_1.NestFactory.create(app_module_1.AppModule, { bodyParser: false });
+    const app = await core_1.NestFactory.create(app_module_1.AppModule, {
+        rawBody: true,
+        bodyParser: false,
+    });
     app.set('trust proxy', 1);
     app.use((0, helmet_1.default)());
     app.use(cookieParser());

@@ -20,6 +20,10 @@ const redis_service_1 = require("./redis/redis.service");
 const cycle_queue_service_1 = require("./agent-engine/cycle-queue.service");
 const circuit_breaker_1 = require("./common/circuit-breaker");
 let AppController = class AppController {
+    appService;
+    prisma;
+    redisService;
+    cycleQueueService;
     constructor(appService, prisma, redisService, cycleQueueService) {
         this.appService = appService;
         this.prisma = prisma;

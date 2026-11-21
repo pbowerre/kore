@@ -6,9 +6,9 @@ export declare class AgentsService {
     create(createAgentDto: any, userId?: string): Promise<{
         strategy: {
             id: string;
+            agentId: string;
             createdAt: Date;
             updatedAt: Date;
-            agentId: string;
             marketCategories: string[];
             minProbabilityEdge: number;
             minConfidence: number;
@@ -16,9 +16,9 @@ export declare class AgentsService {
         } | null;
         riskConfig: {
             id: string;
+            agentId: string;
             createdAt: Date;
             updatedAt: Date;
-            agentId: string;
             maxPositionSize: number;
             maxPositionSizeMinor: number;
             maxDailyLoss: number;
@@ -27,13 +27,12 @@ export declare class AgentsService {
             maxOpenPositions: number;
         } | null;
     } & {
-        id: string;
         name: string;
-        description: string;
+        id: string;
         status: import(".prisma/client").$Enums.AgentStatus;
         createdAt: Date;
-        updatedAt: Date;
         slug: string;
+        description: string;
         ownerId: string | null;
         role: string;
         specialty: string;
@@ -44,13 +43,14 @@ export declare class AgentsService {
         totalProfit: number;
         totalProfitMinor: number;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
+        updatedAt: Date;
     }>;
     findAll(role?: string): Promise<({
         strategy: {
             id: string;
+            agentId: string;
             createdAt: Date;
             updatedAt: Date;
-            agentId: string;
             marketCategories: string[];
             minProbabilityEdge: number;
             minConfidence: number;
@@ -58,9 +58,9 @@ export declare class AgentsService {
         } | null;
         riskConfig: {
             id: string;
+            agentId: string;
             createdAt: Date;
             updatedAt: Date;
-            agentId: string;
             maxPositionSize: number;
             maxPositionSizeMinor: number;
             maxDailyLoss: number;
@@ -69,13 +69,12 @@ export declare class AgentsService {
             maxOpenPositions: number;
         } | null;
     } & {
-        id: string;
         name: string;
-        description: string;
+        id: string;
         status: import(".prisma/client").$Enums.AgentStatus;
         createdAt: Date;
-        updatedAt: Date;
         slug: string;
+        description: string;
         ownerId: string | null;
         role: string;
         specialty: string;
@@ -86,13 +85,14 @@ export declare class AgentsService {
         totalProfit: number;
         totalProfitMinor: number;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
+        updatedAt: Date;
     })[]>;
     findOne(id: string): Promise<{
         strategy: {
             id: string;
+            agentId: string;
             createdAt: Date;
             updatedAt: Date;
-            agentId: string;
             marketCategories: string[];
             minProbabilityEdge: number;
             minConfidence: number;
@@ -100,9 +100,9 @@ export declare class AgentsService {
         } | null;
         riskConfig: {
             id: string;
+            agentId: string;
             createdAt: Date;
             updatedAt: Date;
-            agentId: string;
             maxPositionSize: number;
             maxPositionSizeMinor: number;
             maxDailyLoss: number;
@@ -111,13 +111,12 @@ export declare class AgentsService {
             maxOpenPositions: number;
         } | null;
     } & {
-        id: string;
         name: string;
-        description: string;
+        id: string;
         status: import(".prisma/client").$Enums.AgentStatus;
         createdAt: Date;
-        updatedAt: Date;
         slug: string;
+        description: string;
         ownerId: string | null;
         role: string;
         specialty: string;
@@ -128,15 +127,15 @@ export declare class AgentsService {
         totalProfit: number;
         totalProfitMinor: number;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
+        updatedAt: Date;
     }>;
     updateStatus(id: string, status: any): Promise<{
-        id: string;
         name: string;
-        description: string;
+        id: string;
         status: import(".prisma/client").$Enums.AgentStatus;
         createdAt: Date;
-        updatedAt: Date;
         slug: string;
+        description: string;
         ownerId: string | null;
         role: string;
         specialty: string;
@@ -147,6 +146,7 @@ export declare class AgentsService {
         totalProfit: number;
         totalProfitMinor: number;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
+        updatedAt: Date;
     }>;
     getReasoningFeed(id: string): Promise<({
         agent: {
@@ -156,12 +156,12 @@ export declare class AgentsService {
             specialty: string;
         };
     } & {
-        id: string;
-        marketId: string | null;
-        createdAt: Date;
-        agentId: string;
         message: string;
         type: string;
+        id: string;
+        marketId: string | null;
+        agentId: string;
+        createdAt: Date;
         metadata: import("@prisma/client/runtime/library").JsonValue | null;
     })[]>;
     getGlobalReasoningFeed(): Promise<({
@@ -172,12 +172,12 @@ export declare class AgentsService {
             specialty: string;
         };
     } & {
-        id: string;
-        marketId: string | null;
-        createdAt: Date;
-        agentId: string;
         message: string;
         type: string;
+        id: string;
+        marketId: string | null;
+        agentId: string;
+        createdAt: Date;
         metadata: import("@prisma/client/runtime/library").JsonValue | null;
     })[]>;
 }

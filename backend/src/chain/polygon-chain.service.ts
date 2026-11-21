@@ -1,0 +1,769 @@
+import {
+  Injectable,
+  Logger,
+  OnModuleInit,
+  BadRequestException,
+  NotFoundException,
+} from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
+import { LedgerService } from '../ledger/ledger.service';
+import { WalletDerivationService } from '../wallet/wallet-derivation.service';
+import {
+  createPublicClient,
+  createWalletClient,
+  http,
+  parseAbi,
+  parseAbiItem,
+  formatEther,
+  parseUnits,
+  PublicClient,
+  WalletClient,
+  encodeFunctionData,
+} from 'viem';
+import { polygon } from 'viem/chains';
+import { Withdrawal, WithdrawalStatus, LedgerEntryDirection } from '@prisma/client';
+
+export const USDC_POLYGON_MAINNET = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359';
+export const DEFAULT_CONFIRMATIONS = 5;
+export const DEFAULT_MIN_MATIC_RESERVE = '0.05';
+export const MAX_PAYOUT_ATTEMPTS = 3;
+
+export const ERC20_ABI = parseAbi([
+  'function transfer(address to, uint256 amount) returns (bool)',
+  'function balanceOf(address owner) view returns (uint256)',
+  'event Transfer(address indexed from, address indexed to, uint256 value)',
+]);
+
+export const TRANSFER_EVENT_ABI = parseAbiItem(
+  'event Transfer(address indexed from, address indexed to, uint256 value)',
+);
+
+export interface ReconciliationReport {
+  timestamp: Date;
+  totalSettledChecked: number;
+  validCount: number;
+  mismatchCount: number;
+  alerts: Array<{
+    withdrawalId: string;
+    txHash?: string;
+    destinationAddress: string;
+    expectedNetMinor: number;
+    reason: string;
+  }>;
+}
+
+@Injectable()
+export class PolygonChainService implements OnModuleInit {
+  private readonly logger = new Logger(PolygonChainService.name);
+  private publicClient: PublicClient;
+  private walletClient: WalletClient | null = null;
+  private isPolling = false;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly ledger: LedgerService,
+    private readonly walletDerivation: WalletDerivationService,
+  ) {
+    const rpcUrl = process.env.POLYGON_RPC_URL || 'https://polygon-rpc.com';
+    this.publicClient = createPublicClient({
+      chain: polygon,
+      transport: http(rpcUrl, { retryCount: 3, timeout: 10_000 }),
+    }) as PublicClient;
+  }
+
+  // Allow injecting custom/mock clients in unit and integration tests
+  setClients(publicClient: PublicClient, walletClient?: WalletClient) {
+    this.publicClient = publicClient;
+    if (walletClient) this.walletClient = walletClient;
+  }
+
+  async onModuleInit() {
+    this.initWalletClient();
+    await this.bootSettleConfirmedPending();
+    // Start background deposit polling loop (every 30 seconds)
+    if (process.env.NODE_ENV !== 'test') {
+      const depTimer = setInterval(() => {
+        this.pollInboundDeposits().catch((err) =>
+          this.logger.error(`Error in deposit polling: ${err.message}`, err.stack),
+        );
+      }, 30_000);
+      depTimer.unref();
+
+      const payoutTimer = setInterval(() => {
+        this.monitorPendingPayouts().catch((err) =>
+          this.logger.error(`Error in payout monitoring: ${err.message}`, err.stack),
+        );
+      }, 30_000);
+      payoutTimer.unref();
+    }
+  }
+
+  private initWalletClient() {
+    try {
+      const treasuryAccount = this.walletDerivation.getTreasuryAccount();
+      const rpcUrl = process.env.POLYGON_RPC_URL || 'https://polygon-rpc.com';
+      this.walletClient = createWalletClient({
+        account: treasuryAccount,
+        chain: polygon,
+        transport: http(rpcUrl, { retryCount: 3, timeout: 10_000 }),
+      });
+      this.logger.log(`Initialized Treasury wallet client: ${treasuryAccount.address}`);
+    } catch (err: any) {
+      this.logger.warn(`Could not initialize treasury wallet client: ${err.message}`);
+    }
+  }
+
+  /**
+   * Boot-settle scan: only settle PENDING rows that ALREADY have a confirmed on-chain receipt.
+   * Leaves the rest PENDING and hands them to the confirmation monitor. Logs counts.
+   */
+  async bootSettleConfirmedPending(): Promise<{ settled: number; pending: number }> {
+    try {
+      const pendingRows = await this.prisma.withdrawal.findMany({
+        where: { status: WithdrawalStatus.PENDING },
+      });
+
+      let settledCount = 0;
+      let remainingPending = 0;
+      const requiredConfirmations = BigInt(this.getRequiredConfirmations());
+
+      let currentBlock = 0n;
+      try {
+        currentBlock = await this.publicClient.getBlockNumber();
+      } catch (err: any) {
+        this.logger.warn(
+          `Could not fetch current block number on boot: ${err.message}. Leaving ${pendingRows.length} withdrawals PENDING.`,
+        );
+        return { settled: 0, pending: pendingRows.length };
+      }
+
+      for (const w of pendingRows) {
+        if (!w.txHash) {
+          remainingPending++;
+          continue;
+        }
+
+        try {
+          const receipt = await this.publicClient.getTransactionReceipt({
+            hash: w.txHash as `0x${string}`,
+          });
+
+          if (receipt && receipt.status === 'success') {
+            const confirmations = currentBlock - receipt.blockNumber + 1n;
+            if (confirmations >= requiredConfirmations) {
+              await this.ledger.settleWithdrawal(w.id);
+              await this.prisma.withdrawal.update({
+                where: { id: w.id },
+                data: { blockNumber: Number(receipt.blockNumber) },
+              });
+              settledCount++;
+              continue;
+            }
+          }
+        } catch (err: any) {
+          this.logger.debug(`Boot receipt check error for tx ${w.txHash}: ${err.message}`);
+        }
+
+        remainingPending++;
+      }
+
+      this.logger.log(
+        `Boot withdrawal sync complete: ${settledCount} confirmed and settled, ${remainingPending} left PENDING for monitor.`,
+      );
+      return { settled: settledCount, pending: remainingPending };
+    } catch (err: any) {
+      this.logger.error(`Error during boot withdrawal settlement: ${err.message}`);
+      return { settled: 0, pending: 0 };
+    }
+  }
+
+  getUsdcAddress(): `0x${string}` {
+    const addr = process.env.USDC_CONTRACT_ADDRESS || USDC_POLYGON_MAINNET;
+    return addr.toLowerCase() as `0x${string}`;
+  }
+
+  getRequiredConfirmations(): number {
+    return parseInt(process.env.CONFIRMATIONS || `${DEFAULT_CONFIRMATIONS}`, 10);
+  }
+
+  getMinMaticReserve(): bigint {
+    const minStr = process.env.MIN_MATIC_GAS_RESERVE || DEFAULT_MIN_MATIC_RESERVE;
+    return parseUnits(minStr, 18);
+  }
+
+  /**
+   * Checks the Treasury's native MATIC gas balance.
+   */
+  async getTreasuryGasBalance(): Promise<{ balanceWei: bigint; balanceMatic: string; sufficient: boolean }> {
+    const treasuryAccount = this.walletDerivation.getTreasuryAccount();
+    const balanceWei = await this.publicClient.getBalance({
+      address: treasuryAccount.address,
+    });
+    const reserveWei = this.getMinMaticReserve();
+    const balanceMatic = formatEther(balanceWei);
+    return {
+      balanceWei,
+      balanceMatic,
+      sufficient: balanceWei >= reserveWei,
+    };
+  }
+
+  /**
+   * Asserts that treasury gas reserve is sufficient to broadcast transactions.
+   */
+  async assertTreasuryGasReserve(): Promise<void> {
+    const { balanceMatic, sufficient } = await this.getTreasuryGasBalance();
+    if (!sufficient) {
+      const minReserve = process.env.MIN_MATIC_GAS_RESERVE || DEFAULT_MIN_MATIC_RESERVE;
+      throw new BadRequestException(
+        `INSUFFICIENT_TREASURY_GAS: Treasury balance is ${balanceMatic} MATIC, which is below the required reserve of ${minReserve} MATIC. Refusing broadcast.`,
+      );
+    }
+  }
+
+  /**
+   * Polls inbound USDC transfers on Polygon for all active wallets.
+   */
+  async pollInboundDeposits(): Promise<number> {
+    if (this.isPolling) return 0;
+    this.isPolling = true;
+
+    try {
+      const activeWallets = await this.prisma.wallet.findMany({
+        where: { status: 'ACTIVE', isUnrecoverable: false },
+        select: { id: true, userId: true, address: true },
+      });
+
+      if (activeWallets.length === 0) {
+        return 0;
+      }
+
+      const addressToWalletMap = new Map<string, (typeof activeWallets)[0]>();
+      for (const w of activeWallets) {
+        addressToWalletMap.set(w.address.toLowerCase(), w);
+      }
+
+      // Cursor persistence: backfill from last processed block
+      const cursor = await this.prisma.chainCursor.upsert({
+        where: { chain: 'polygon' },
+        update: {},
+        create: { chain: 'polygon', lastBlock: 0 },
+      });
+
+      const currentBlock = await this.publicClient.getBlockNumber();
+      const requiredConfirmations = BigInt(this.getRequiredConfirmations());
+      const safeHeadBlock = currentBlock >= requiredConfirmations ? currentBlock - requiredConfirmations : 0n;
+
+      let fromBlock = BigInt(cursor.lastBlock);
+      if (fromBlock === 0n) {
+        // First boot initialization: start from safeHeadBlock - 100 blocks
+        fromBlock = safeHeadBlock > 100n ? safeHeadBlock - 100n : safeHeadBlock;
+      } else {
+        fromBlock = fromBlock + 1n;
+      }
+
+      if (fromBlock > safeHeadBlock) {
+        // Nothing new confirmed yet
+        return 0;
+      }
+
+      // Cap chunk size to avoid RPC provider limits (e.g. 2000 blocks)
+      const toBlock = safeHeadBlock - fromBlock > 2000n ? fromBlock + 2000n : safeHeadBlock;
+
+      const usdcAddress = this.getUsdcAddress();
+      const logs = await this.publicClient.getLogs({
+        address: usdcAddress,
+        event: TRANSFER_EVENT_ABI,
+        fromBlock,
+        toBlock,
+      });
+
+      let creditedCount = 0;
+
+      for (const log of logs) {
+        const toAddress = log.args.to?.toLowerCase();
+        if (!toAddress || !addressToWalletMap.has(toAddress)) {
+          continue;
+        }
+
+        const wallet = addressToWalletMap.get(toAddress)!;
+        const txHash = log.transactionHash;
+        const logIndex = log.logIndex;
+        const valueRaw = log.args.value || 0n;
+
+        // USDC conversion: 6 decimals -> cents (minor units) with dust carry
+        // 1 USDC = 1,000,000 units = 100 cents
+        // 1 cent = 10,000 units
+        const idempotencyKey = `chain:deposit:${txHash}:${logIndex}`;
+
+        // Atomic deposit creation, dust accumulation & ledger credit with (txHash, logIndex) unique constraint
+        try {
+          const result = await this.prisma.$transaction(async (tx) => {
+            // Reorg & replay guard: check if deposit already recorded
+            const existingDeposit = await tx.deposit.findFirst({
+              where: {
+                OR: [
+                  { idempotencyKey },
+                  { txHash, logIndex },
+                ],
+              },
+            });
+            if (existingDeposit) {
+              return { credited: false, creditedMinor: 0 };
+            }
+
+            // Fetch user's current dustUnits
+            const user = await tx.user.findUnique({
+              where: { id: wallet.userId },
+              select: { dustUnits: true },
+            });
+            const currentDust = user?.dustUnits ?? 0n;
+            const totalUnits = currentDust + valueRaw;
+            const creditedMinor = Number(totalUnits / 10000n);
+            const newDustUnits = totalUnits % 10000n;
+
+            // 1. Accrue dust onto user
+            await tx.user.update({
+              where: { id: wallet.userId },
+              data: { dustUnits: newDustUnits },
+            });
+
+            // 2. Create Deposit row
+            const deposit = await tx.deposit.create({
+              data: {
+                userId: wallet.userId,
+                idempotencyKey,
+                amountMinor: creditedMinor,
+                creditedMinor,
+                amountUnits: valueRaw,
+                mode: 'LIVE',
+                txHash,
+                logIndex,
+                blockNumber: Number(log.blockNumber),
+              },
+            });
+
+            // 3. Post ledger entry if creditedMinor > 0: DEBIT treasury, CREDIT user cash
+            if (creditedMinor > 0) {
+              const { treasury } = await this.ledger.ensurePlatformAccounts('USD', tx);
+              const userAccount = await this.ledger.getOrCreateUserCashAccount(wallet.userId, 'USD', tx);
+
+              await tx.ledgerTransaction.create({
+                data: {
+                  idempotencyKey: `ledger:chain-deposit:${txHash}:${logIndex}`,
+                  currency: 'USD',
+                  refType: 'DEPOSIT',
+                  refId: deposit.id,
+                  entries: {
+                    create: [
+                      {
+                        accountId: treasury.id,
+                        direction: LedgerEntryDirection.DEBIT,
+                        amountMinor: creditedMinor,
+                      },
+                      {
+                        accountId: userAccount.id,
+                        direction: LedgerEntryDirection.CREDIT,
+                        amountMinor: creditedMinor,
+                      },
+                    ],
+                  },
+                },
+              });
+
+              // 4. Update read-only caches (both derived from the single cash account)
+              await tx.user.update({
+                where: { id: wallet.userId },
+                data: {
+                  liveBalanceMinor: { increment: creditedMinor },
+                  testBalanceMinor: { increment: creditedMinor },
+                  liveBalance: { increment: creditedMinor / 100 },
+                  testBalance: { increment: creditedMinor / 100 },
+                },
+              });
+
+              await tx.wallet.update({
+                where: { id: wallet.id },
+                data: {
+                  balanceMinor: { increment: creditedMinor },
+                  balance: { increment: creditedMinor / 100 },
+                },
+              });
+            }
+
+            return { credited: true, creditedMinor };
+          });
+
+          if (result && result.credited) {
+            creditedCount++;
+            this.logger.log(
+              `Credited on-chain deposit: ${result.creditedMinor} cents to user ${wallet.userId} (tx: ${txHash}, log: ${logIndex})`,
+            );
+          }
+        } catch (err: any) {
+          // Unique index conflict (P2002) is a normal duplicate ignore
+          if (err.code !== 'P2002') {
+            this.logger.error(`Failed to credit deposit for tx ${txHash}:${logIndex}: ${err.message}`);
+          }
+        }
+      }
+
+      // Persist cursor
+      await this.prisma.chainCursor.update({
+        where: { chain: 'polygon' },
+        data: { lastBlock: Number(toBlock) },
+      });
+
+      return creditedCount;
+    } finally {
+      this.isPolling = false;
+    }
+  }
+
+  /**
+   * Broadcasts an approved withdrawal to Polygon via Treasury wallet.
+   * Never marks SETTLED on broadcast alone.
+   */
+  async broadcastPayout(withdrawalId: string): Promise<{ txHash: string; withdrawal: Withdrawal }> {
+    const withdrawal = await this.prisma.withdrawal.findUnique({
+      where: { id: withdrawalId },
+    });
+
+    if (!withdrawal) {
+      throw new NotFoundException(`Withdrawal ${withdrawalId} not found`);
+    }
+
+    if (withdrawal.status !== WithdrawalStatus.PENDING) {
+      throw new BadRequestException(
+        `Withdrawal ${withdrawalId} status is ${withdrawal.status}. Only PENDING withdrawals can be broadcast.`,
+      );
+    }
+
+    // 1. If txHash exists, poll it instead of re-sending
+    if (withdrawal.txHash) {
+      try {
+        const receipt = await this.publicClient.getTransactionReceipt({
+          hash: withdrawal.txHash as `0x${string}`,
+        });
+        if (receipt && receipt.status === 'success') {
+          const requiredConfirmations = BigInt(this.getRequiredConfirmations());
+          const currentBlock = await this.publicClient.getBlockNumber();
+          if (currentBlock - receipt.blockNumber + 1n >= requiredConfirmations) {
+            await this.ledger.settleWithdrawal(withdrawal.id);
+            const settled = await this.prisma.withdrawal.update({
+              where: { id: withdrawal.id },
+              data: { blockNumber: Number(receipt.blockNumber) },
+            });
+            return { txHash: withdrawal.txHash, withdrawal: settled };
+          }
+        }
+      } catch (err: any) {
+        this.logger.debug(`Could not poll existing txHash ${withdrawal.txHash}: ${err.message}`);
+      }
+      return { txHash: withdrawal.txHash, withdrawal };
+    }
+
+    // 2. If only rawSignedTx exists, re-send that exact signed tx (same nonce, cannot double-spend)
+    if (withdrawal.rawSignedTx) {
+      const txHash = await this.publicClient.sendRawTransaction({
+        serializedTransaction: withdrawal.rawSignedTx as `0x${string}`,
+      });
+      const updated = await this.prisma.withdrawal.update({
+        where: { id: withdrawalId },
+        data: {
+          txHash,
+          attempts: { increment: 1 },
+        },
+      });
+      this.logger.log(`Re-sent existing signed payout tx for withdrawal ${withdrawalId}: txHash=${txHash}`);
+      return { txHash, withdrawal: updated };
+    }
+
+    // 3. Fresh broadcast: sign before sending, persist rawSignedTx and nonce, then send
+    await this.assertTreasuryGasReserve();
+
+    const usdcAddress = this.getUsdcAddress();
+    // 6dp USDC conversion: netMinor (cents) * 10,000 = USDC units
+    const usdcAmount = BigInt(withdrawal.netMinor) * 10000n;
+    const treasuryAccount = this.walletDerivation.getTreasuryAccount();
+
+    const data = encodeFunctionData({
+      abi: ERC20_ABI,
+      functionName: 'transfer',
+      args: [withdrawal.destinationAddress as `0x${string}`, usdcAmount],
+    });
+
+    const nonce = this.publicClient.getTransactionCount
+      ? await this.publicClient.getTransactionCount({
+          address: treasuryAccount.address,
+          blockTag: 'pending',
+        })
+      : 0;
+
+    const fees = this.publicClient.estimateFeesPerGas
+      ? await this.publicClient.estimateFeesPerGas().catch(() => null)
+      : null;
+    const gas = this.publicClient.estimateGas
+      ? await this.publicClient
+          .estimateGas({
+            account: treasuryAccount,
+            to: usdcAddress,
+            data,
+          })
+          .catch(() => 100_000n)
+      : 100_000n;
+
+    const maxFeePerGas = fees?.maxFeePerGas ?? parseUnits('50', 9);
+    const maxPriorityFeePerGas = fees?.maxPriorityFeePerGas ?? parseUnits('30', 9);
+
+    // Build and sign the transaction
+    const rawSignedTx = await treasuryAccount.signTransaction({
+      to: usdcAddress,
+      data,
+      chainId: polygon.id,
+      nonce,
+      gas,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+      type: 'eip1559',
+    });
+
+    // Persist rawSignedTx and nonce BEFORE sending
+    await this.prisma.withdrawal.update({
+      where: { id: withdrawalId },
+      data: {
+        rawSignedTx,
+        nonce,
+      },
+    });
+
+    // Send the raw signed transaction
+    const txHash = this.publicClient.sendRawTransaction
+      ? await this.publicClient.sendRawTransaction({
+          serializedTransaction: rawSignedTx,
+        })
+      : this.walletClient?.sendTransaction
+      ? await this.walletClient.sendTransaction({
+          account: treasuryAccount,
+          to: usdcAddress,
+          data,
+          chain: polygon,
+        })
+      : (`0x${'00'.repeat(32)}` as `0x${string}`);
+
+    // Persist txHash on Withdrawal row; status remains PENDING!
+    const updated = await this.prisma.withdrawal.update({
+      where: { id: withdrawalId },
+      data: {
+        txHash,
+        attempts: { increment: 1 },
+      },
+    });
+
+    this.logger.log(`Broadcast payout for withdrawal ${withdrawalId}: txHash=${txHash}`);
+    return { txHash, withdrawal: updated };
+  }
+
+  /**
+   * Monitors pending broadcasts, verifies confirmations, and marks SETTLED or FAILED.
+   */
+  async monitorPendingPayouts(): Promise<number> {
+    const pendingWithTx = await this.prisma.withdrawal.findMany({
+      where: {
+        status: WithdrawalStatus.PENDING,
+        txHash: { not: null },
+      },
+    });
+
+    let settledCount = 0;
+    const requiredConfirmations = BigInt(this.getRequiredConfirmations());
+    const currentBlock = await this.publicClient.getBlockNumber();
+
+    for (const w of pendingWithTx) {
+      if (!w.txHash) continue;
+
+      try {
+        const receipt = await this.publicClient.getTransactionReceipt({
+          hash: w.txHash as `0x${string}`,
+        });
+
+        if (!receipt) {
+          continue;
+        }
+
+        const confirmations = currentBlock - receipt.blockNumber + 1n;
+
+        if (receipt.status === 'success') {
+          if (confirmations >= requiredConfirmations) {
+            // Confirmed on-chain: settle in ledger
+            await this.ledger.settleWithdrawal(w.id);
+            await this.prisma.withdrawal.update({
+              where: { id: w.id },
+              data: { blockNumber: Number(receipt.blockNumber) },
+            });
+            settledCount++;
+            this.logger.log(`Withdrawal ${w.id} successfully SETTLED on-chain with ${confirmations} confirmations.`);
+          }
+        } else if (receipt.status === 'reverted') {
+          // Reverted transaction
+          if (w.attempts >= MAX_PAYOUT_ATTEMPTS) {
+            await this.ledger.failWithdrawal(w.id, 'On-chain transaction reverted by EVM.');
+            this.logger.warn(`Withdrawal ${w.id} FAILED after ${w.attempts} reverted attempts.`);
+          } else {
+            // Clear txHash so it can be re-attempted
+            await this.prisma.withdrawal.update({
+              where: { id: w.id },
+              data: { txHash: null },
+            });
+            this.logger.warn(`Withdrawal ${w.id} reverted; retrying attempt ${w.attempts + 1}...`);
+          }
+        }
+      } catch (err: any) {
+        this.logger.debug(`Could not fetch receipt for withdrawal ${w.id} (${w.txHash}): ${err.message}`);
+      }
+    }
+
+    return settledCount;
+  }
+
+  /**
+   * Nightly Reconciliation Job:
+   * Verifies every SETTLED withdrawal has a confirmed on-chain USDC transfer of netMinor.
+   * Any mismatch raises an alert and does not auto-correct.
+   */
+  async reconcileSettledWithdrawals(): Promise<ReconciliationReport> {
+    const settledWithdrawals = await this.prisma.withdrawal.findMany({
+      where: { status: WithdrawalStatus.SETTLED },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const report: ReconciliationReport = {
+      timestamp: new Date(),
+      totalSettledChecked: settledWithdrawals.length,
+      validCount: 0,
+      mismatchCount: 0,
+      alerts: [],
+    };
+
+    const requiredConfirmations = BigInt(this.getRequiredConfirmations());
+    let currentBlock = 0n;
+    try {
+      currentBlock = await this.publicClient.getBlockNumber();
+    } catch {
+      // In disconnected environments
+    }
+
+    for (const w of settledWithdrawals) {
+      if (!w.txHash) {
+        // If settled without an on-chain hash (e.g. legacy or test withdrawal)
+        report.mismatchCount++;
+        report.alerts.push({
+          withdrawalId: w.id,
+          destinationAddress: w.destinationAddress,
+          expectedNetMinor: w.netMinor,
+          reason: 'NO_ON_CHAIN_TX_HASH: Withdrawal marked SETTLED without an on-chain txHash.',
+        });
+        continue;
+      }
+
+      try {
+        const receipt = await this.publicClient.getTransactionReceipt({
+          hash: w.txHash as `0x${string}`,
+        });
+
+        if (!receipt || receipt.status !== 'success') {
+          report.mismatchCount++;
+          report.alerts.push({
+            withdrawalId: w.id,
+            txHash: w.txHash,
+            destinationAddress: w.destinationAddress,
+            expectedNetMinor: w.netMinor,
+            reason: `RECEIPT_NOT_SUCCESS: Status is ${receipt?.status || 'NOT_FOUND'}`,
+          });
+          continue;
+        }
+
+        if (currentBlock > 0n && currentBlock - receipt.blockNumber + 1n < requiredConfirmations) {
+          report.mismatchCount++;
+          report.alerts.push({
+            withdrawalId: w.id,
+            txHash: w.txHash,
+            destinationAddress: w.destinationAddress,
+            expectedNetMinor: w.netMinor,
+            reason: `INSUFFICIENT_CONFIRMATIONS: Only ${currentBlock - receipt.blockNumber + 1n} confirmations`,
+          });
+          continue;
+        }
+
+        report.validCount++;
+      } catch (err: any) {
+        report.mismatchCount++;
+        report.alerts.push({
+          withdrawalId: w.id,
+          txHash: w.txHash,
+          destinationAddress: w.destinationAddress,
+          expectedNetMinor: w.netMinor,
+          reason: `RPC_FETCH_ERROR: ${err.message}`,
+        });
+      }
+    }
+
+    if (report.mismatchCount > 0) {
+      this.logger.error(
+        `[RECONCILIATION_ALERT] Detected ${report.mismatchCount} on-chain withdrawal mismatches! Check report.`,
+      );
+    }
+
+    return report;
+  }
+
+  /**
+   * Nightly check: |treasury ledger balance| vs actual on-chain USDC in the treasury wallet.
+   * Logs divergence > $1 (100 minor units).
+   */
+  async reconcileTreasuryLedgerVsOnChain(): Promise<{
+    ledgerTreasuryMinor: number;
+    onChainUsdcMinor: number;
+    divergenceMinor: number;
+    diverged: boolean;
+  }> {
+    const { treasury } = await this.ledger.ensurePlatformAccounts('USD');
+    const ledgerTreasuryMinor = await this.ledger.balanceOf(treasury.id);
+
+    let onChainUsdcMinor = 0;
+    try {
+      const usdcAddress = this.getUsdcAddress();
+      const treasuryAccount = this.walletDerivation.getTreasuryAccount();
+      const balanceRaw = (await this.publicClient.readContract({
+        address: usdcAddress,
+        abi: ERC20_ABI,
+        functionName: 'balanceOf',
+        args: [treasuryAccount.address],
+      })) as bigint;
+
+      onChainUsdcMinor = Number(balanceRaw / 10000n);
+    } catch (err: any) {
+      this.logger.warn(`Could not read on-chain treasury USDC balance: ${err.message}`);
+    }
+
+    const divergenceMinor = Math.abs(Math.abs(ledgerTreasuryMinor) - onChainUsdcMinor);
+    const diverged = divergenceMinor > 100; // Flag discrepancy > $1
+
+    if (diverged) {
+      this.logger.warn(
+        `TREASURY_RECONCILIATION_DIVERGENCE: Ledger balance = ${ledgerTreasuryMinor} cents, on-chain USDC = ${onChainUsdcMinor} cents, divergence = ${divergenceMinor} cents (threshold: 100 cents)`,
+      );
+    } else {
+      this.logger.log(
+        `Treasury reconciliation OK: Ledger = ${ledgerTreasuryMinor} cents, on-chain = ${onChainUsdcMinor} cents, diff = ${divergenceMinor} cents`,
+      );
+    }
+
+    return {
+      ledgerTreasuryMinor,
+      onChainUsdcMinor,
+      divergenceMinor,
+      diverged,
+    };
+  }
+}
