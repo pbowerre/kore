@@ -22,6 +22,7 @@ export const TEST_MODE_LIFETIME_CAP_MINOR = 50_000 * 100; // $50,000 lifetime in
 
 @Injectable()
 export class AuthService {
+  private static depositMutexMap = new Map<string, Promise<any>>();
   private ledger: LedgerService;
   private tokenService: TokenService;
   private walletDerivation: WalletDerivationService;
@@ -382,88 +383,137 @@ export class AuthService {
       throw new BadRequestException('Deposit amount must be positive.');
     }
 
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
+    const now = new Date();
+    const utcDate = now.toISOString().slice(0, 10);
+    const lockKey = `${userId}:${utcDate}`;
 
-    const amountMinor = toMinor(amount);
-
-    // 1.5 DEPOSIT CAPS:
-    // (a) Daily cap enforced server-side by summing today's rows
-    const startOfToday = new Date();
-    startOfToday.setUTCHours(0, 0, 0, 0);
-
-    const todayDeposits = await this.prisma.deposit.aggregate({
-      where: {
-        userId,
-        createdAt: { gte: startOfToday },
-        status: { not: 'REORGED' },
-      },
-      _sum: {
-        amountMinor: true,
-      },
+    // Ensure serial execution per (userId, UTC date) to eliminate deposit cap TOCTOU race
+    const currentQueue = AuthService.depositMutexMap.get(lockKey) || Promise.resolve();
+    let resolveLock!: () => void;
+    const lockPromise = new Promise<void>((resolve) => {
+      resolveLock = resolve;
     });
-    const todayTotal = todayDeposits._sum?.amountMinor || 0;
-    if (todayTotal + amountMinor > DEPOSIT_DAILY_CAP_MINOR) {
-      throw new BadRequestException(
-        `Daily deposit cap of $${(DEPOSIT_DAILY_CAP_MINOR / 100).toLocaleString()} exceeded. Today's total: $${(todayTotal / 100).toFixed(2)}.`,
-      );
-    }
+    AuthService.depositMutexMap.set(
+      lockKey,
+      currentQueue.catch(() => {}).then(() => lockPromise),
+    );
 
-    // (b) Lifetime cap in test mode
-    if (mode === 'TEST') {
-      const lifetimeTest = await this.prisma.deposit.aggregate({
+    await currentQueue.catch(() => {});
+    try {
+      return await this.atomicDepositInternal(userId, amount, mode, txHash, idempotencyKey);
+    } finally {
+      resolveLock();
+    }
+  }
+
+  private async atomicDepositInternal(
+    userId: string,
+    amount: number,
+    mode: 'TEST' | 'LIVE' = 'TEST',
+    txHash?: string,
+    idempotencyKey?: string,
+  ) {
+    const amountMinor = toMinor(amount);
+    const key = idempotencyKey || `deposit:${userId}:${Date.now()}`;
+
+    return await this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({ where: { id: userId } });
+      if (!user) {
+        throw new NotFoundException('User not found');
+      }
+
+      // 1. Idempotency check: duplicate key returns existing deposit
+      const existing = await tx.deposit.findUnique({
+        where: { idempotencyKey: key },
+      });
+      if (existing) {
+        const reloaded = await tx.user.findUnique({ where: { id: userId } });
+        const curTest = reloaded?.testBalanceMinor ?? 0;
+        return {
+          success: true,
+          mode,
+          amount: existing.amountMinor,
+          amountMinor: existing.amountMinor,
+          testBalance: curTest,
+          liveBalance: reloaded?.liveBalanceMinor || 0,
+          walletBalance: curTest,
+          testBalanceMinor: curTest,
+          liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
+        };
+      }
+
+      // 1.5 DEPOSIT CAPS:
+      // (a) Daily cap enforced server-side by summing today's rows (explicit UTC midnight window)
+      const now = new Date();
+      const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
+
+      const todayDeposits = await tx.deposit.aggregate({
         where: {
           userId,
-          mode: 'TEST',
+          createdAt: { gte: startOfToday },
           status: { not: 'REORGED' },
         },
         _sum: {
           amountMinor: true,
         },
       });
-      const lifetimeTotal = lifetimeTest._sum?.amountMinor || 0;
-      if (lifetimeTotal + amountMinor > TEST_MODE_LIFETIME_CAP_MINOR) {
+      const todayTotal = todayDeposits._sum?.amountMinor || 0;
+      if (todayTotal + amountMinor > DEPOSIT_DAILY_CAP_MINOR) {
         throw new BadRequestException(
-          `Test mode lifetime deposit cap of $${(TEST_MODE_LIFETIME_CAP_MINOR / 100).toLocaleString()} exceeded. Lifetime test deposits: $${(lifetimeTotal / 100).toFixed(2)}.`,
+          `Daily deposit cap of $${(DEPOSIT_DAILY_CAP_MINOR / 100).toLocaleString()} exceeded. Today's total: $${(todayTotal / 100).toFixed(2)}.`,
         );
       }
-    }
 
-    const key = idempotencyKey || `deposit:${userId}:${Date.now()}`;
-    const { newBalanceMinor } = await this.ledger.deposit(userId, amountMinor, key, txHash);
+      // (b) Lifetime cap in test mode
+      if (mode === 'TEST') {
+        const lifetimeTest = await tx.deposit.aggregate({
+          where: {
+            userId,
+            mode: 'TEST',
+            status: { not: 'REORGED' },
+          },
+          _sum: {
+            amountMinor: true,
+          },
+        });
+        const lifetimeTotal = lifetimeTest._sum?.amountMinor || 0;
+        if (lifetimeTotal + amountMinor > TEST_MODE_LIFETIME_CAP_MINOR) {
+          throw new BadRequestException(
+            `Test mode lifetime deposit cap of $${(TEST_MODE_LIFETIME_CAP_MINOR / 100).toLocaleString()} exceeded. Lifetime test deposits: $${(lifetimeTotal / 100).toFixed(2)}.`,
+          );
+        }
+      }
 
-    // Persist Deposit row with txHash
-    await this.prisma.deposit.upsert({
-      where: { idempotencyKey: key },
-      create: {
-        userId,
-        idempotencyKey: key,
-        amountMinor,
-        creditedMinor: amountMinor,
+      // Persist Deposit row with txHash inside the same transaction
+      await tx.deposit.create({
+        data: {
+          userId,
+          idempotencyKey: key,
+          amountMinor,
+          creditedMinor: amountMinor,
+          mode,
+          status: 'CONFIRMED',
+          txHash,
+        },
+      });
+
+      const { newBalanceMinor } = await this.ledger.deposit(userId, amountMinor, key, txHash, tx);
+
+      const reloaded = await tx.user.findUnique({ where: { id: userId } });
+      const currentTestBalance = reloaded?.testBalanceMinor ?? newBalanceMinor;
+
+      return {
+        success: true,
         mode,
-        status: 'CONFIRMED',
-        txHash,
-      },
-      update: {},
+        amount: amountMinor,
+        amountMinor,
+        testBalance: currentTestBalance,
+        liveBalance: reloaded?.liveBalanceMinor || 0,
+        walletBalance: currentTestBalance,
+        testBalanceMinor: currentTestBalance,
+        liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
+      };
     });
-
-    const reloaded = await this.prisma.user.findUnique({ where: { id: userId } });
-
-    const currentTestBalance = reloaded?.testBalanceMinor ?? newBalanceMinor;
-
-    return {
-      success: true,
-      mode,
-      amount: amountMinor,
-      amountMinor,
-      testBalance: currentTestBalance,
-      liveBalance: reloaded?.liveBalanceMinor || 0,
-      walletBalance: currentTestBalance,
-      testBalanceMinor: currentTestBalance,
-      liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
-    };
   }
 
   /**

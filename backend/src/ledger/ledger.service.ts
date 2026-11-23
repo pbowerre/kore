@@ -26,6 +26,7 @@ export interface PostTransactionDto {
   refType?: string;
   refId?: string;
   cacheUpdater?: (tx: Prisma.TransactionClient) => Promise<void>;
+  tx?: Prisma.TransactionClient;
 }
 
 export interface ReconcileMismatch {
@@ -436,7 +437,7 @@ export class LedgerService implements OnModuleInit {
   async post(params: PostTransactionDto): Promise<LedgerTransaction & { entries: LedgerEntry[] }> {
     const currency = params.currency || DEFAULT_CURRENCY;
 
-    return await this.prisma.$transaction(async (tx) => {
+    const runInTx = async (tx: Prisma.TransactionClient) => {
       // 1. Duplicate idempotencyKey returns the existing transaction without posting
       const existing = await tx.ledgerTransaction.findUnique({
         where: { idempotencyKey: params.idempotencyKey },
@@ -522,7 +523,12 @@ export class LedgerService implements OnModuleInit {
       }
 
       return createdTx;
-    }, TRANSACTION_OPTIONS);
+    };
+
+    if (params.tx) {
+      return await runInTx(params.tx);
+    }
+    return await this.prisma.$transaction(runInTx, TRANSACTION_OPTIONS);
   }
 
   async postTransfer(
@@ -535,6 +541,7 @@ export class LedgerService implements OnModuleInit {
       refId?: string;
       currency?: string;
       cacheUpdater?: (tx: Prisma.TransactionClient) => Promise<void>;
+      tx?: Prisma.TransactionClient;
     },
   ): Promise<LedgerTransaction & { entries: LedgerEntry[] }> {
     const idempotencyKey =
@@ -553,6 +560,7 @@ export class LedgerService implements OnModuleInit {
         { accountId: toAccountId, direction: 'CREDIT', amountMinor },
       ],
       cacheUpdater: ref?.cacheUpdater,
+      tx: ref?.tx,
     });
   }
 
@@ -803,6 +811,7 @@ export class LedgerService implements OnModuleInit {
     amountMinor: number,
     idempotencyKey?: string,
     refId?: string,
+    tx?: Prisma.TransactionClient,
   ): Promise<{ transaction: LedgerTransaction; newBalanceMinor: number }> {
     if (amountMinor <= 0 || !Number.isInteger(amountMinor)) {
       throw new BadRequestException('Deposit amount must be a positive integer in minor units.');
@@ -812,8 +821,8 @@ export class LedgerService implements OnModuleInit {
       throw new BadRequestException('Deposit amount exceeds maximum limit of $100,000.');
     }
 
-    const { treasury } = await this.ensurePlatformAccounts(DEFAULT_CURRENCY);
-    const userAccount = await this.getOrCreateUserCashAccount(userId, DEFAULT_CURRENCY);
+    const { treasury } = await this.ensurePlatformAccounts(DEFAULT_CURRENCY, tx);
+    const userAccount = await this.getOrCreateUserCashAccount(userId, DEFAULT_CURRENCY, tx);
 
     const txKey =
       idempotencyKey ||
@@ -823,16 +832,17 @@ export class LedgerService implements OnModuleInit {
       idempotencyKey: txKey,
       refType: 'DEPOSIT',
       refId,
-      cacheUpdater: async (tx) => {
+      tx,
+      cacheUpdater: async (clientTx) => {
         // Cache User.testBalanceMinor, liveBalanceMinor, and Wallet.balanceMinor updated in the exact same transaction
-        await tx.user.update({
+        await clientTx.user.update({
           where: { id: userId },
           data: {
             testBalanceMinor: { increment: amountMinor },
             liveBalanceMinor: { increment: amountMinor },
           },
         });
-        await tx.wallet.updateMany({
+        await clientTx.wallet.updateMany({
           where: { userId },
           data: {
             balanceMinor: { increment: amountMinor },
@@ -841,7 +851,7 @@ export class LedgerService implements OnModuleInit {
       },
     });
 
-    const newBalanceMinor = await this.balanceOf(userAccount.id);
+    const newBalanceMinor = await this.balanceOf(userAccount.id, tx);
     return { transaction: ledgerTx, newBalanceMinor };
   }
 

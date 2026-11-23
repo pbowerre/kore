@@ -11,14 +11,22 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
 
   beforeEach(() => {
     mockPrisma = {
+      $transaction: jest.fn().mockImplementation(async (cb: any) => cb(mockPrisma)),
       user: {
         findUnique: jest.fn(),
+      },
+      deposit: {
+        findUnique: jest.fn(),
+        aggregate: jest.fn(),
+        create: jest.fn(),
+        upsert: jest.fn(),
       },
     };
     mockLedger = {
       createWithdrawal: jest.fn(),
       getOrCreateUserCashAccount: jest.fn(),
       balanceOf: jest.fn(),
+      deposit: jest.fn().mockResolvedValue({ newBalanceMinor: 10000 }),
     };
     mockTokenService = {};
     authService = new AuthService(mockPrisma, mockTokenService, mockLedger);
@@ -392,12 +400,10 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
   describe('Deposit Caps (Section 1.5)', () => {
     it('enforces DEPOSIT_DAILY_CAP_MINOR server-side by summing today\'s rows', async () => {
       mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1' });
-      mockPrisma.deposit = {
-        aggregate: jest.fn().mockResolvedValue({
-          _sum: { amountMinor: 990_000 }, // $9,900 deposited today
-        }),
-        upsert: jest.fn().mockResolvedValue({}),
-      };
+      mockPrisma.deposit.findUnique.mockResolvedValue(null);
+      mockPrisma.deposit.aggregate = jest.fn().mockResolvedValue({
+        _sum: { amountMinor: 990_000 }, // $9,900 deposited today
+      });
 
       await expect(
         authService.deposit('u1', 200, 'LIVE', undefined, 'dep-cap-1'),
@@ -406,17 +412,49 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
 
     it('enforces lifetime cap in test mode', async () => {
       mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1' });
-      mockPrisma.deposit = {
-        aggregate: jest
-          .fn()
-          .mockResolvedValueOnce({ _sum: { amountMinor: 0 } }) // daily ok
-          .mockResolvedValueOnce({ _sum: { amountMinor: 4_990_000 } }), // lifetime test: $49,900
-        upsert: jest.fn().mockResolvedValue({}),
-      };
+      mockPrisma.deposit.findUnique.mockResolvedValue(null);
+      mockPrisma.deposit.aggregate = jest
+        .fn()
+        .mockResolvedValueOnce({ _sum: { amountMinor: 0 } }) // daily ok
+        .mockResolvedValueOnce({ _sum: { amountMinor: 4_990_000 } }); // lifetime test: $49,900
 
       await expect(
         authService.deposit('u1', 200, 'TEST', undefined, 'dep-cap-2'),
       ).rejects.toThrow(/Test mode lifetime deposit cap.*exceeded/);
+    });
+
+    it('1.3 DoD: test firing N concurrent deposits at cap-1 cent proving exactly one succeeds', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1' });
+      // Simulate stateful deposit store protected by the atomic transaction
+      const depositsStore: Array<{ amountMinor: number; createdAt: Date }> = [];
+      mockPrisma.deposit.findUnique.mockResolvedValue(null);
+      mockPrisma.deposit.aggregate.mockImplementation(async () => {
+        const sum = depositsStore.reduce((acc, d) => acc + d.amountMinor, 0);
+        return { _sum: { amountMinor: sum } };
+      });
+      mockPrisma.deposit.create.mockImplementation(async ({ data }: any) => {
+        depositsStore.push({ amountMinor: data.amountMinor, createdAt: new Date() });
+        return data;
+      });
+
+      // cap is $10,000.00 (1,000,000 cents). cap - 1 cent is $9,999.99 (999,999 cents)
+      const nearCapAmount = 9999.99;
+      const N = 5;
+
+      const results = await Promise.allSettled(
+        Array.from({ length: N }).map((_, i) =>
+          authService.deposit('u1', nearCapAmount, 'LIVE', undefined, `concurrent-dep-${i}`),
+        ),
+      );
+
+      const succeeded = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r) => r.status === 'rejected');
+
+      expect(succeeded.length).toBe(1);
+      expect(rejected.length).toBe(N - 1);
+      rejected.forEach((r: any) => {
+        expect(r.reason.message).toMatch(/Daily deposit cap.*exceeded/);
+      });
     });
   });
 
