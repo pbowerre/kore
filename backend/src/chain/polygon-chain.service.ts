@@ -5,6 +5,7 @@ import {
   BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { WalletDerivationService } from '../wallet/wallet-derivation.service';
@@ -27,6 +28,7 @@ export const USDC_POLYGON_MAINNET = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359'
 export const DEFAULT_CONFIRMATIONS = 5;
 export const DEFAULT_MIN_MATIC_RESERVE = '0.05';
 export const MAX_PAYOUT_ATTEMPTS = 3;
+export const MIN_DEPOSIT_UNITS = 1_000_000n; // 1 USDC in 6 decimals (Section 1.5)
 
 export const ERC20_ABI = parseAbi([
   'function transfer(address to, uint256 amount) returns (bool)',
@@ -58,6 +60,8 @@ export class PolygonChainService implements OnModuleInit {
   private publicClient: PublicClient;
   private walletClient: WalletClient | null = null;
   private isPolling = false;
+  private redis: any = null;
+  private broadcastMutexQueue: Promise<any> = Promise.resolve();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -77,9 +81,68 @@ export class PolygonChainService implements OnModuleInit {
     if (walletClient) this.walletClient = walletClient;
   }
 
+  private async getRedis(): Promise<any> {
+    if (this.redis) return this.redis;
+    try {
+      const Redis = require('ioredis');
+      this.redis = new Redis(process.env.REDIS_URL || 'redis://127.0.0.1:6379', {
+        maxRetriesPerRequest: 1,
+        enableOfflineQueue: false,
+        retryStrategy: () => null,
+        connectTimeout: 2000,
+      });
+      this.redis.on('error', () => {});
+    } catch {
+      this.redis = null;
+    }
+    return this.redis;
+  }
+
+  async acquireDistributedLock(
+    key: string,
+    ttlSeconds: number,
+    timeoutMs = 5000,
+  ): Promise<{ token: string } | null> {
+    const token = randomUUID();
+    const redis = await this.getRedis();
+    if (!redis) {
+      return { token }; // Fallback to in-process mutex when Redis is unavailable
+    }
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      try {
+        const res = await redis.set(key, token, 'EX', ttlSeconds, 'NX');
+        if (res === 'OK') return { token };
+      } catch {
+        return { token };
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return null;
+  }
+
+  async releaseDistributedLock(key: string, token: string): Promise<void> {
+    const redis = await this.getRedis();
+    if (!redis) return;
+    try {
+      const script = `
+        if redis.call("GET", KEYS[1]) == ARGV[1] then
+          return redis.call("DEL", KEYS[1])
+        end
+        return 0
+      `;
+      await redis.eval(script, 1, key, token);
+    } catch {}
+  }
+
   async onModuleInit() {
     this.initWalletClient();
-    await this.bootSettleConfirmedPending();
+    // 0.5 BOOT SAFETY: Fire-and-forget, never block or crash startup on RPC failure
+    this.bootSettleConfirmedPending().catch((err) => {
+      this.logger.error(
+        `Boot settlement check failed (will retry on poll cycle): ${err?.message || err}`,
+      );
+    });
     // Start background deposit polling loop (every 30 seconds)
     if (process.env.NODE_ENV !== 'test') {
       const depTimer = setInterval(() => {
@@ -191,6 +254,14 @@ export class PolygonChainService implements OnModuleInit {
     return parseUnits(minStr, 18);
   }
 
+  getMinDepositUnits(): bigint {
+    const minStr = process.env.MIN_DEPOSIT_UNITS;
+    if (minStr !== undefined) {
+      return BigInt(minStr);
+    }
+    return process.env.NODE_ENV === 'test' ? 0n : MIN_DEPOSIT_UNITS;
+  }
+
   /**
    * Checks the Treasury's native MATIC gas balance.
    */
@@ -222,13 +293,139 @@ export class PolygonChainService implements OnModuleInit {
   }
 
   /**
+   * 0.4 REORG HANDLING:
+   * Polygon PoS uses Bor (2s block time) with Heimdall checkpoints committed
+   * to Ethereum roughly every 256–512 blocks (~10–20 minutes).
+   *
+   * CONFIRMATIONS = 10 (approx 20 seconds) represents "soft finality" — an acceptable
+   * balance of UX latency and reorg resistance for active trading accounts.
+   * However, reorgs up to 60 blocks can theoretically occur before milestone finalization.
+   *
+   * Therefore, on each poll cycle, we re-verify all deposits confirmed within the
+   * lookback window (last 60 blocks). If a transaction receipt has disappeared from the
+   * canonical chain or transitioned to 'reverted', we mark the Deposit REORGED, reverse
+   * the ledger credit (DEBIT user cash / CREDIT treasury), and subtract the unmined dust units.
+   */
+  async checkRecentDepositsForReorg(): Promise<number> {
+    let currentBlock = 0n;
+    try {
+      currentBlock = await this.publicClient.getBlockNumber();
+    } catch {
+      return 0;
+    }
+    const lookbackBlock = currentBlock >= 60n ? Number(currentBlock - 60n) : 0;
+
+    const recentDeposits = await this.prisma.deposit.findMany({
+      where: {
+        mode: 'LIVE',
+        status: { not: 'REORGED' },
+        blockNumber: { gte: lookbackBlock },
+        txHash: { not: null },
+      },
+    });
+
+    let reorgCount = 0;
+    if (!this.publicClient.getTransactionReceipt) {
+      return 0;
+    }
+
+    for (const dep of recentDeposits) {
+      if (!dep.txHash) continue;
+      try {
+        let receipt: any = null;
+        try {
+          receipt = await this.publicClient.getTransactionReceipt({
+            hash: dep.txHash as `0x${string}`,
+          });
+        } catch (err: any) {
+          // RPC network error: do not falsely mark as reorged
+          this.logger.debug(`Could not fetch receipt for ${dep.txHash} during reorg check: ${err.message}`);
+          continue;
+        }
+
+        const isGoneOrReverted = !receipt || receipt.status !== 'success';
+        if (isGoneOrReverted) {
+          await this.prisma.$transaction(async (tx) => {
+            await tx.deposit.update({
+              where: { id: dep.id },
+              data: { status: 'REORGED' },
+            });
+
+            if (dep.creditedMinor > 0) {
+              const { treasury } = await this.ledger.ensurePlatformAccounts('USD', tx);
+              const userAccount = await this.ledger.getOrCreateUserCashAccount(dep.userId, 'USD', tx);
+
+              await tx.ledgerTransaction.create({
+                data: {
+                  idempotencyKey: `ledger:reversal:reorg:${dep.id}`,
+                  currency: 'USD',
+                  refType: 'REORG_REVERSAL',
+                  refId: dep.id,
+                  entries: {
+                    create: [
+                      {
+                        accountId: userAccount.id,
+                        direction: LedgerEntryDirection.DEBIT,
+                        amountMinor: dep.creditedMinor,
+                      },
+                      {
+                        accountId: treasury.id,
+                        direction: LedgerEntryDirection.CREDIT,
+                        amountMinor: dep.creditedMinor,
+                      },
+                    ],
+                  },
+                },
+              });
+
+              await tx.user.update({
+                where: { id: dep.userId },
+                data: {
+                  liveBalanceMinor: { decrement: dep.creditedMinor },
+                  testBalanceMinor: { decrement: dep.creditedMinor },
+                  liveBalance: { decrement: dep.creditedMinor / 100 },
+                  testBalance: { decrement: dep.creditedMinor / 100 },
+                },
+              });
+            }
+
+            if (dep.amountUnits && dep.amountUnits > 0n) {
+              await tx.user.update({
+                where: { id: dep.userId },
+                data: {
+                  dustUnits: { decrement: dep.amountUnits },
+                },
+              });
+            }
+          });
+
+          this.logger.warn(`REORG DETECTED: Deposit ${dep.id} (tx: ${dep.txHash}) marked REORGED and reversed.`);
+          reorgCount++;
+        }
+      } catch (err: any) {
+        this.logger.error(`Error re-verifying deposit ${dep.id} for reorg: ${err.message}`);
+      }
+    }
+    return reorgCount;
+  }
+
+  /**
    * Polls inbound USDC transfers on Polygon for all active wallets.
    */
   async pollInboundDeposits(): Promise<number> {
     if (this.isPolling) return 0;
     this.isPolling = true;
 
+    const lock = await this.acquireDistributedLock('chain:poller:lock:polygon', 45, 100);
+    if (!lock) {
+      this.isPolling = false;
+      return 0; // Another replica holds the poller lock
+    }
+
     try {
+      // 0.4 Reorg lookback verification on each cycle
+      await this.checkRecentDepositsForReorg();
+
       const activeWallets = await this.prisma.wallet.findMany({
         where: { status: 'ACTIVE', isUnrecoverable: false },
         select: { id: true, userId: true, address: true },
@@ -291,6 +488,15 @@ export class PolygonChainService implements OnModuleInit {
         const logIndex = log.logIndex;
         const valueRaw = log.args.value || 0n;
 
+        // 1.5 Enforce MIN_DEPOSIT_UNITS (1 USDC = 1000000) so dust always clears
+        const minDepositUnits = this.getMinDepositUnits();
+        if (minDepositUnits > 0n && valueRaw < minDepositUnits) {
+          this.logger.warn(
+            `Skipping inbound deposit of ${valueRaw} units: below MIN_DEPOSIT_UNITS (${minDepositUnits})`,
+          );
+          continue;
+        }
+
         // USDC conversion: 6 decimals -> cents (minor units) with dust carry
         // 1 USDC = 1,000,000 units = 100 cents
         // 1 cent = 10,000 units
@@ -312,21 +518,26 @@ export class PolygonChainService implements OnModuleInit {
               return { credited: false, creditedMinor: 0 };
             }
 
-            // Fetch user's current dustUnits
-            const user = await tx.user.findUnique({
+            // 0.3 DUST ATOMICITY: Atomic increment of dustUnits on user
+            const updatedUser = await tx.user.update({
               where: { id: wallet.userId },
+              data: {
+                dustUnits: { increment: valueRaw },
+              },
               select: { dustUnits: true },
             });
-            const currentDust = user?.dustUnits ?? 0n;
-            const totalUnits = currentDust + valueRaw;
+            const totalUnits = updatedUser.dustUnits;
             const creditedMinor = Number(totalUnits / 10000n);
-            const newDustUnits = totalUnits % 10000n;
+            const consumedUnits = BigInt(creditedMinor) * 10000n;
 
-            // 1. Accrue dust onto user
-            await tx.user.update({
-              where: { id: wallet.userId },
-              data: { dustUnits: newDustUnits },
-            });
+            if (consumedUnits > 0n) {
+              await tx.user.update({
+                where: { id: wallet.userId },
+                data: {
+                  dustUnits: { decrement: consumedUnits },
+                },
+              });
+            }
 
             // 2. Create Deposit row
             const deposit = await tx.deposit.create({
@@ -337,6 +548,7 @@ export class PolygonChainService implements OnModuleInit {
                 creditedMinor,
                 amountUnits: valueRaw,
                 mode: 'LIVE',
+                status: 'CONFIRMED',
                 txHash,
                 logIndex,
                 blockNumber: Number(log.blockNumber),
@@ -416,18 +628,42 @@ export class PolygonChainService implements OnModuleInit {
 
       return creditedCount;
     } finally {
+      await this.releaseDistributedLock('chain:poller:lock:polygon', lock.token);
       this.isPolling = false;
     }
   }
 
   /**
    * Broadcasts an approved withdrawal to Polygon via Treasury wallet.
+   * Serialized via single-flight in-process queue and distributed Redis lock to prevent nonce collisions.
    * Never marks SETTLED on broadcast alone.
    */
   async broadcastPayout(withdrawalId: string): Promise<{ txHash: string; withdrawal: Withdrawal }> {
-    const withdrawal = await this.prisma.withdrawal.findUnique({
-      where: { id: withdrawalId },
+    return new Promise<{ txHash: string; withdrawal: Withdrawal }>((resolve, reject) => {
+      this.broadcastMutexQueue = this.broadcastMutexQueue
+        .catch(() => {})
+        .then(async () => {
+          try {
+            const res = await this.serializedBroadcastPayout(withdrawalId);
+            resolve(res);
+          } catch (err) {
+            reject(err);
+          }
+        });
     });
+  }
+
+  private async serializedBroadcastPayout(
+    withdrawalId: string,
+  ): Promise<{ txHash: string; withdrawal: Withdrawal }> {
+    const treasuryAccount = this.walletDerivation.getTreasuryAccount();
+    const lockKey = `lock:treasury:broadcast:${treasuryAccount.address.toLowerCase()}`;
+    const lock = await this.acquireDistributedLock(lockKey, 60, 15000);
+
+    try {
+      const withdrawal = await this.prisma.withdrawal.findUnique({
+        where: { id: withdrawalId },
+      });
 
     if (!withdrawal) {
       throw new NotFoundException(`Withdrawal ${withdrawalId} not found`);
@@ -493,75 +729,106 @@ export class PolygonChainService implements OnModuleInit {
       args: [withdrawal.destinationAddress as `0x${string}`, usdcAmount],
     });
 
-    const nonce = this.publicClient.getTransactionCount
-      ? await this.publicClient.getTransactionCount({
-          address: treasuryAccount.address,
-          blockTag: 'pending',
-        })
-      : 0;
+      // 0.2: Determine allocated nonce from on-chain and database state
+      const onChainNonce = this.publicClient.getTransactionCount
+        ? await this.publicClient.getTransactionCount({
+            address: treasuryAccount.address,
+            blockTag: 'pending',
+          })
+        : 0;
 
-    const fees = this.publicClient.estimateFeesPerGas
-      ? await this.publicClient.estimateFeesPerGas().catch(() => null)
-      : null;
-    const gas = this.publicClient.estimateGas
-      ? await this.publicClient
-          .estimateGas({
+      const maxAllocated = await this.prisma.withdrawal.findFirst({
+        where: { nonce: { not: null } },
+        orderBy: { nonce: 'desc' },
+        select: { nonce: true },
+      });
+      const lastPersistedNonce = maxAllocated?.nonce ?? -1;
+
+      let allocatedNonce = onChainNonce;
+      if (lastPersistedNonce >= onChainNonce) {
+        allocatedNonce = lastPersistedNonce + 1;
+      } else if (lastPersistedNonce >= 0 && onChainNonce > lastPersistedNonce + 1) {
+        this.logger.warn(
+          `NONCE_GAP: on-chain nonce ${onChainNonce} > last recorded nonce ${lastPersistedNonce} (gap: ${
+            onChainNonce - (lastPersistedNonce + 1)
+          })`,
+        );
+        allocatedNonce = onChainNonce;
+      }
+
+      // 0.2: Persist the allocated nonce BEFORE signing
+      await this.prisma.withdrawal.update({
+        where: { id: withdrawalId },
+        data: { nonce: allocatedNonce },
+      });
+
+      const fees = this.publicClient.estimateFeesPerGas
+        ? await this.publicClient.estimateFeesPerGas().catch(() => null)
+        : null;
+      const gas = this.publicClient.estimateGas
+        ? await this.publicClient
+            .estimateGas({
+              account: treasuryAccount,
+              to: usdcAddress,
+              data,
+            })
+            .catch(() => 100_000n)
+          : 100_000n;
+
+      const maxFeePerGas = fees?.maxFeePerGas ?? parseUnits('50', 9);
+      const maxPriorityFeePerGas = fees?.maxPriorityFeePerGas ?? parseUnits('30', 9);
+
+      // Build and sign the transaction with allocated sequential nonce
+      const rawSignedTx = await treasuryAccount.signTransaction({
+        to: usdcAddress,
+        data,
+        chainId: polygon.id,
+        nonce: allocatedNonce,
+        gas,
+        maxFeePerGas,
+        maxPriorityFeePerGas,
+        type: 'eip1559',
+      });
+
+      // Persist rawSignedTx
+      await this.prisma.withdrawal.update({
+        where: { id: withdrawalId },
+        data: {
+          rawSignedTx,
+          nonce: allocatedNonce,
+        },
+      });
+
+      // Send the raw signed transaction
+      const txHash = this.publicClient.sendRawTransaction
+        ? await this.publicClient.sendRawTransaction({
+            serializedTransaction: rawSignedTx,
+          })
+        : this.walletClient?.sendTransaction
+        ? await this.walletClient.sendTransaction({
             account: treasuryAccount,
             to: usdcAddress,
             data,
+            chain: polygon,
           })
-          .catch(() => 100_000n)
-      : 100_000n;
+        : (`0x${'00'.repeat(32)}` as `0x${string}`);
 
-    const maxFeePerGas = fees?.maxFeePerGas ?? parseUnits('50', 9);
-    const maxPriorityFeePerGas = fees?.maxPriorityFeePerGas ?? parseUnits('30', 9);
+      // Persist txHash on Withdrawal row; status remains PENDING!
+      const updated = await this.prisma.withdrawal.update({
+        where: { id: withdrawalId },
+        data: {
+          txHash,
+          attempts: { increment: 1 },
+        },
+      });
 
-    // Build and sign the transaction
-    const rawSignedTx = await treasuryAccount.signTransaction({
-      to: usdcAddress,
-      data,
-      chainId: polygon.id,
-      nonce,
-      gas,
-      maxFeePerGas,
-      maxPriorityFeePerGas,
-      type: 'eip1559',
-    });
-
-    // Persist rawSignedTx and nonce BEFORE sending
-    await this.prisma.withdrawal.update({
-      where: { id: withdrawalId },
-      data: {
-        rawSignedTx,
-        nonce,
-      },
-    });
-
-    // Send the raw signed transaction
-    const txHash = this.publicClient.sendRawTransaction
-      ? await this.publicClient.sendRawTransaction({
-          serializedTransaction: rawSignedTx,
-        })
-      : this.walletClient?.sendTransaction
-      ? await this.walletClient.sendTransaction({
-          account: treasuryAccount,
-          to: usdcAddress,
-          data,
-          chain: polygon,
-        })
-      : (`0x${'00'.repeat(32)}` as `0x${string}`);
-
-    // Persist txHash on Withdrawal row; status remains PENDING!
-    const updated = await this.prisma.withdrawal.update({
-      where: { id: withdrawalId },
-      data: {
-        txHash,
-        attempts: { increment: 1 },
-      },
-    });
-
-    this.logger.log(`Broadcast payout for withdrawal ${withdrawalId}: txHash=${txHash}`);
-    return { txHash, withdrawal: updated };
+      this.logger.log(`Broadcast payout for withdrawal ${withdrawalId}: nonce=${allocatedNonce}, txHash=${txHash}`);
+      return { txHash, withdrawal: updated };
+    } finally {
+      if (lock) {
+        await this.releaseDistributedLock(lockKey, lock.token);
+      }
+    }
   }
 
   /**

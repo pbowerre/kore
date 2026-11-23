@@ -206,11 +206,18 @@ export async function stopAgent(id: string) {
 
 export async function depositFundsApi(
   userId: string,
-  data: { amount: number; mode: 'TEST' | 'LIVE'; txHash?: string }
+  data: { amount: number; mode: 'TEST' | 'LIVE'; txHash?: string },
+  idempotencyKey?: string,
 ) {
+  const key =
+    idempotencyKey ||
+    (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `dep-${Date.now()}-${Math.random()}`);
   const response = await authFetch(`${API_URL}/users/${userId}/deposit`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': key,
+    },
     body: JSON.stringify(data),
   });
   if (!response.ok) {
@@ -300,10 +307,13 @@ export async function withdrawFundsApi(
   data: { amount: number; mode: 'TEST' | 'LIVE'; destinationAddress?: string },
   idempotencyKey?: string,
 ) {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (idempotencyKey) {
-    headers['Idempotency-Key'] = idempotencyKey;
-  }
+  const key =
+    idempotencyKey ||
+    (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now()}-${Math.random()}`);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Idempotency-Key': key,
+  };
   const response = await authFetch(`${API_URL}/users/${userId}/withdraw`, {
     method: 'POST',
     headers,

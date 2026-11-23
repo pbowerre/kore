@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidChecksumAddress } from '../../common/address.util';
 
 export const SignupSchema = z.object({
   name: z.string().min(1, 'Name is required'),
@@ -44,6 +45,15 @@ export type DepositDto = z.infer<typeof DepositSchema>;
 
 export const WithdrawSchema = z.object({
   amount: z.number().positive('Withdrawal amount must be positive'),
+  destinationAddress: z
+    .string()
+    .min(1, 'destinationAddress is required')
+    .refine((val) => val !== '0x0000000000000000000000000000000000000000', {
+      message: 'Zero address is not permitted as a withdrawal destination',
+    })
+    .refine((val) => isValidChecksumAddress(val), {
+      message: 'destinationAddress must be a valid EIP-55 checksummed Ethereum/Polygon address',
+    }),
   mode: z.enum(['TEST', 'LIVE']).optional(),
 });
 export type WithdrawDto = z.infer<typeof WithdrawSchema>;

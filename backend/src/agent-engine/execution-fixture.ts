@@ -16,7 +16,7 @@ export async function setupExecutionFixture(prisma: any) {
       testBalance: 10000.0,
       testBalanceMinor: 1000000, // 10,000.00 USD
       liveBalance: 0.0,
-      liveBalanceMinor: 0,
+      liveBalanceMinor: 0, // Mode is TEST; ledger cash tracks testBalanceMinor. liveBalanceMinor is 0 for unbonded test accounts.
     },
   });
 

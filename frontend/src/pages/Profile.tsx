@@ -313,6 +313,9 @@ export function Profile() {
                     {connectingWallet ? 'Connecting…' : 'Save'}
                   </button>
                 </div>
+                <div style={{ fontSize: 11, color: 'var(--muted-foreground)' }}>
+                  Note: Destination wallet address must be an EIP-55 checksummed Polygon (MATIC) network address.
+                </div>
                 {walletError && (
                   <div id="wallet-error" style={{ color: '#f87171', fontSize: 11 }}>
                     {walletError}

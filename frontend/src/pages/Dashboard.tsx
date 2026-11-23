@@ -107,22 +107,28 @@ export function Dashboard() {
 
   const numericWithdrawAmount = parseFloat(withdrawAmount) || 0;
   const withdrawalCalculation = calculateWithdrawalFee(numericWithdrawAmount);
+  const [isWithdrawing, setIsWithdrawing] = useState(false);
 
   const handleWithdrawSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (numericWithdrawAmount <= 0) return;
-    const res = await executeWithdrawal(numericWithdrawAmount, user.walletAddress);
-    setWithdrawStatus(res);
-    if (res.success) {
-      getUserWithdrawalsApi()
-        .then((wRes) => {
-          if (wRes.withdrawals) setUserWithdrawals(wRes.withdrawals);
-        })
-        .catch(() => {});
-      setTimeout(() => {
-        setWithdrawModalOpen(false);
-        setWithdrawStatus(null);
-      }, 2200);
+    if (numericWithdrawAmount <= 0 || isWithdrawing) return;
+    setIsWithdrawing(true);
+    try {
+      const res = await executeWithdrawal(numericWithdrawAmount, user.walletAddress);
+      setWithdrawStatus(res);
+      if (res.success) {
+        getUserWithdrawalsApi()
+          .then((wRes) => {
+            if (wRes.withdrawals) setUserWithdrawals(wRes.withdrawals);
+          })
+          .catch(() => {});
+        setTimeout(() => {
+          setWithdrawModalOpen(false);
+          setWithdrawStatus(null);
+        }, 2200);
+      }
+    } finally {
+      setIsWithdrawing(false);
     }
   };
 
@@ -894,42 +900,72 @@ export function Dashboard() {
                 {/* Live Fee Breakdown */}
                 <div style={{ background: 'rgba(0,0,0,0.4)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: 14 }}>
                   <div className="mono" style={{ fontSize: 11, color: 'var(--muted-foreground)', marginBottom: 8 }}>
-                    FEE CALCULATION DETAILS
+                    ESTIMATED FEE BREAKDOWN (LOCAL PREVIEW)
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 6 }}>
                     <span>Requested Amount:</span>
                     <span className="mono">{formatMoney(toMinor(numericWithdrawAmount))}</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 6, color: '#f87171' }}>
-                    <span>Tiered Fee ({withdrawalCalculation.feePercent}%):</span>
+                    <span>Estimated Tiered Fee ({withdrawalCalculation.feePercent}%):</span>
                     <span className="mono">-{formatMoney(toMinor(withdrawalCalculation.feeAmount))}</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, fontWeight: 800, borderTop: '1px solid var(--border)', paddingTop: 8, color: '#67d1a4' }}>
-                    <span>Net Payout to Wallet:</span>
+                    <span>Estimated Net Payout:</span>
                     <span className="mono">{formatMoney(toMinor(withdrawalCalculation.netAmount))}</span>
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--muted-foreground)', marginTop: 8, fontStyle: 'italic' }}>
+                    * Local estimate. Final fee and net payout are calculated and verified server-side on submission.
                   </div>
                 </div>
 
                 {withdrawStatus && (
                   <div style={{ 
-                    padding: '10px 14px', 
+                    padding: '12px 14px', 
                     borderRadius: 'var(--radius)', 
                     fontSize: 13, 
-                    background: withdrawStatus.success ? 'rgba(103,209,164,0.1)' : 'rgba(239,68,68,0.1)',
+                    background: withdrawStatus.success ? 'rgba(103,209,164,0.08)' : 'rgba(239,68,68,0.08)',
                     color: withdrawStatus.success ? '#67d1a4' : '#f87171',
                     border: `1px solid ${withdrawStatus.success ? 'rgba(103,209,164,0.3)' : 'rgba(239,68,68,0.3)'}`
                   }}>
-                    {withdrawStatus.message}
+                    <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                      {withdrawStatus.success ? '✓ Withdrawal Request Submitted' : '✕ Withdrawal Failed'}
+                    </div>
+                    <div style={{ fontSize: 12, lineHeight: 1.4 }}>{withdrawStatus.message}</div>
+                    {withdrawStatus.success && (
+                      <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(103,209,164,0.2)', fontSize: 11, color: 'var(--foreground)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}>
+                          <span>Server Confirmed Fee:</span>
+                          <span className="mono">-${withdrawStatus.fee != null ? withdrawStatus.fee.toFixed(2) : '0.00'}</span>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}>
+                          <span>Server Confirmed Net:</span>
+                          <span className="mono" style={{ fontWeight: 700, color: '#67d1a4' }}>${withdrawStatus.net != null ? withdrawStatus.net.toFixed(2) : '0.00'}</span>
+                        </div>
+                        {withdrawStatus.destinationAddress && (
+                          <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
+                            <span>Destination:</span>
+                            <span className="mono" style={{ fontSize: 10, color: 'var(--muted-foreground)' }}>
+                              {withdrawStatus.destinationAddress.slice(0, 10)}…{withdrawStatus.destinationAddress.slice(-8)}
+                            </span>
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
+                          <span>Current Status:</span>
+                          <span className="badge badge-amber" style={{ fontSize: 10 }}>{withdrawStatus.status || 'PENDING'}</span>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
                 <button 
                   type="submit" 
-                  disabled={numericWithdrawAmount <= 0 || numericWithdrawAmount > user.walletBalance}
+                  disabled={isWithdrawing || numericWithdrawAmount <= 0 || numericWithdrawAmount > user.walletBalance}
                   className="button button-solid" 
-                  style={{ width: '100%', justifyContent: 'center', padding: '11px 0' }}
+                  style={{ width: '100%', justifyContent: 'center', padding: '11px 0', opacity: isWithdrawing ? 0.7 : 1 }}
                 >
-                  Confirm Payout ({formatMoney(toMinor(withdrawalCalculation.netAmount))})
+                  {isWithdrawing ? 'Processing Payout...' : `Confirm Payout (${formatMoney(toMinor(withdrawalCalculation.netAmount))})`}
                 </button>
 
                 {userWithdrawals.length > 0 && (

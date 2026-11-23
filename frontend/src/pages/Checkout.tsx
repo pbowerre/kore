@@ -91,7 +91,9 @@ export function Checkout() {
           <div className="eyebrow mono" style={{ color: '#67d1a4', marginBottom: 6 }}>PAYMENT CONFIRMED</div>
           <h1 style={{ fontSize: 24, fontWeight: 800, margin: '0 0 10px' }}>{planInfo.name} Activated</h1>
           <p style={{ color: 'var(--muted-foreground)', fontSize: 13, lineHeight: 1.6, marginBottom: 24 }}>
-            Your transaction has been confirmed on-chain. Your account has been upgraded with full access to autonomous agent automation.
+            {paymentMethod === 'card'
+              ? 'Demo card checkout completed. No card was charged. Your account has been upgraded immediately for testing.'
+              : 'Your transaction has been submitted for on-chain verification. Your account has been upgraded with full access to autonomous agent automation.'}
           </p>
 
           <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: 16, textAlign: 'left', marginBottom: 24 }}>
@@ -242,7 +244,7 @@ export function Checkout() {
                 className={`button button-sm ${paymentMethod === 'card' ? 'button-solid' : 'button-outline'}`}
                 style={{ flex: 1, justifyContent: 'center', padding: '10px 0' }}
               >
-                <CreditCard size={15} style={{ marginRight: 6 }} /> Credit Card (Stripe)
+                <CreditCard size={15} style={{ marginRight: 6 }} /> Card (demo)
               </button>
             </div>
 
@@ -297,7 +299,7 @@ export function Checkout() {
                 </div>
 
                 <div style={{ fontSize: 11, color: 'var(--muted-foreground)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <ShieldCheck size={13} style={{ color: '#4ade80' }} /> Instant confirmation via decentralized non-custodial smart contracts
+                  <ShieldCheck size={13} style={{ color: '#4ade80' }} /> Verified on-chain via smart contract vaults on Polygon
                 </div>
 
                 <button
@@ -315,8 +317,12 @@ export function Checkout() {
                 </button>
               </div>
             ) : (
-              /* CARD PAYMENT OPTION */
+              /* CARD PAYMENT OPTION (DEMO) */
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div style={{ padding: '10px 14px', background: 'rgba(230,170,87,0.08)', border: '1px solid rgba(230,170,87,0.25)', borderRadius: 'var(--radius)', fontSize: 12, color: 'var(--accent)', lineHeight: 1.5 }}>
+                  <strong>Demo Mode:</strong> No real credit card is charged. Your subscription plan is granted immediately for testing.
+                </div>
+
                 <div>
                   <label className="field-label">Name on Card</label>
                   <input
@@ -363,7 +369,7 @@ export function Checkout() {
                 </div>
 
                 <div style={{ fontSize: 11, color: 'var(--muted-foreground)', display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                  <Lock size={12} style={{ color: 'var(--primary)' }} /> Encrypted card details processed via Stripe
+                  <Lock size={12} style={{ color: 'var(--accent)' }} /> Demo card gateway: Instant simulated activation (no charge)
                 </div>
 
                 <button
@@ -374,9 +380,9 @@ export function Checkout() {
                   style={{ width: '100%', justifyContent: 'center', padding: '12px 0', fontSize: 14, marginTop: 8 }}
                 >
                   {isProcessing ? (
-                    <><Loader2 size={16} className="animate-spin" style={{ marginRight: 8 }} /> Authorizing Card…</>
+                    <><Loader2 size={16} className="animate-spin" style={{ marginRight: 8 }} /> Activating Demo Plan…</>
                   ) : (
-                    <>Pay {formatMoney(toMinor(planInfo.price))} / Month <ArrowRight size={15} /></>
+                    <>Activate Plan (Demo) <ArrowRight size={15} /></>
                   )}
                 </button>
               </div>

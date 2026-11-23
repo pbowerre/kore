@@ -540,64 +540,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { success: false, message: 'Insufficient balance.', fee: 0, net: 0 };
     }
 
-    if (user.id) {
-      try {
-        const dest = destinationAddress || user.walletAddress || '0x0000000000000000000000000000000000000001';
-        const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now()}`;
-        const res = await withdrawFundsApi(
-          user.id,
-          {
-            amount,
-            mode: user.mode,
-            destinationAddress: dest,
-          },
-          idempotencyKey,
-        );
-
-        // Refetch fresh balance from /auth/me
-        try {
-          const fresh = await fetchMe();
-          if (fresh) {
-            setUser((prev) => ({
-              ...prev,
-              testBalance: fresh.testBalanceMinor ? fromMinor(fresh.testBalanceMinor) : prev.testBalance,
-              liveBalance: fresh.liveBalanceMinor ? fromMinor(fresh.liveBalanceMinor) : prev.liveBalance,
-              walletBalance: prev.mode === 'LIVE'
-                ? (fresh.liveBalanceMinor ? fromMinor(fresh.liveBalanceMinor) : prev.liveBalance)
-                : (fresh.testBalanceMinor ? fromMinor(fresh.testBalanceMinor) : prev.testBalance),
-            }));
-          }
-        } catch {}
-
-        return {
-          success: true,
-          message: `Withdrawal reserved. Status: PENDING on-chain broadcast.`,
-          fee: res.withdrawal?.feeMinor ? fromMinor(res.withdrawal.feeMinor) : 0,
-          net: res.withdrawal?.netMinor ? fromMinor(res.withdrawal.netMinor) : amount,
-        };
-      } catch (err: any) {
-        return { success: false, message: err.message || 'Withdrawal failed.', fee: 0, net: 0 };
-      }
+    if (!user.id) {
+      return { success: false, message: 'User not authenticated. Please log in to withdraw.', fee: 0, net: 0 };
     }
 
-    const { feeAmount, netAmount } = calculateWithdrawalFee(amount);
-    const amountMinor = toMinor(amount);
-    setUser(prev => {
-      if (prev.mode === 'LIVE') {
-        const nextLive = prev.liveBalance - amountMinor;
-        return { ...prev, liveBalance: nextLive, walletBalance: nextLive };
-      } else {
-        const nextTest = prev.testBalance - amountMinor;
-        return { ...prev, testBalance: nextTest, walletBalance: nextTest };
+    try {
+      const dest = destinationAddress || user.walletAddress;
+      if (!dest) {
+        return { success: false, message: 'A destination address is required for withdrawals.', fee: 0, net: 0 };
       }
-    });
+      const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now()}`;
+      const res = await withdrawFundsApi(
+        user.id,
+        {
+          amount,
+          mode: user.mode,
+          destinationAddress: dest,
+        },
+        idempotencyKey,
+      );
 
-    return {
-      success: true,
-      message: `Successfully withdrew ${formatMoney(toMinor(netAmount))} (Fee: ${formatMoney(toMinor(feeAmount))}).`,
-      fee: feeAmount,
-      net: netAmount,
-    };
+      // Refetch fresh balance from /auth/me after success
+      try {
+        const fresh = await fetchMe();
+        if (fresh) {
+          setUser((prev) => ({
+            ...prev,
+            testBalance: fresh.testBalanceMinor ? fromMinor(fresh.testBalanceMinor) : prev.testBalance,
+            liveBalance: fresh.liveBalanceMinor ? fromMinor(fresh.liveBalanceMinor) : prev.liveBalance,
+            walletBalance: prev.mode === 'LIVE'
+              ? (fresh.liveBalanceMinor ? fromMinor(fresh.liveBalanceMinor) : prev.liveBalance)
+              : (fresh.testBalanceMinor ? fromMinor(fresh.testBalanceMinor) : prev.testBalance),
+          }));
+        }
+      } catch (refetchErr) {
+        console.warn('Failed to refetch balance after withdrawal:', refetchErr);
+      }
+
+      const serverFee = res.withdrawal?.feeMinor != null ? fromMinor(res.withdrawal.feeMinor) : (res.feeMinor != null ? fromMinor(res.feeMinor) : 0);
+      const serverNet = res.withdrawal?.netMinor != null ? fromMinor(res.withdrawal.netMinor) : (res.netMinor != null ? fromMinor(res.netMinor) : amount);
+      const serverStatus = res.withdrawal?.status || 'PENDING';
+      const serverDest = res.withdrawal?.destinationAddress || dest;
+
+      return {
+        success: true,
+        status: serverStatus,
+        message: `Withdrawal submitted. Status: ${serverStatus} (Funds reserved in suspense).`,
+        fee: serverFee,
+        net: serverNet,
+        destinationAddress: serverDest,
+      };
+    } catch (err: any) {
+      return { success: false, message: err.message || 'Withdrawal failed.', fee: 0, net: 0 };
+    }
   };
 
   const rotateWallet = async () => {

@@ -798,10 +798,11 @@ function readDatabaseUrlFromEnvFile(filePath: string): string | undefined {
 }
 
 // Standalone CLI execution:
-// npx ts-node scripts/assert-ledger-invariants.ts [--db=local|atlas] [--seed] [--since ISO] [--until ISO]
-//   --db=local  (default) Connect to local compose Mongo (koremarkets_e2e from repo-root .env)
-//   --db=atlas            Explicitly connect to Atlas DATABASE_URL from backend/.env
-//   --seed                Acquire e2e:suite:lock (TTL 120s), seed buy/sell/mark scenario, verify, clean up
+// npx ts-node scripts/assert-ledger-invariants.ts [--db=memory|local|atlas] [--seed] [--since ISO] [--until ISO]
+//   --db=memory (default with --seed) Spin up isolated in-memory Mongo replica set
+//   --db=local  Connect to local compose Mongo (koremarkets_e2e)
+//   --db=atlas  Explicitly connect to Atlas DATABASE_URL from backend/.env
+//   --seed      Acquire e2e:suite:lock (TTL 120s), seed buy/sell/mark scenario, verify, clean up
 if (typeof require !== 'undefined' && require.main === module) {
   (async () => {
     const args = process.argv.slice(2);
@@ -814,22 +815,38 @@ if (typeof require !== 'undefined' && require.main === module) {
     };
     const sinceArg = getArg('--since');
     const untilArg = getArg('--until');
-    const dbTarget = (getArg('--db') ?? 'local').toLowerCase();
+    let dbTarget = (getArg('--db') ?? (hasSeed ? 'memory' : 'local')).toLowerCase();
 
-    if (dbTarget !== 'local' && dbTarget !== 'atlas') {
+    if (dbTarget !== 'local' && dbTarget !== 'atlas' && dbTarget !== 'memory') {
       console.error(
-        `[assert-ledger-invariants] Invalid --db value "${dbTarget}". Usage: npx ts-node scripts/assert-ledger-invariants.ts [--db=local|atlas] [--seed] [--since ISO] [--until ISO]`,
+        `[assert-ledger-invariants] Invalid --db value "${dbTarget}". Usage: npx ts-node scripts/assert-ledger-invariants.ts [--db=memory|local|atlas] [--seed] [--since ISO] [--until ISO]`,
       );
       process.exit(1);
     }
 
     const path = require('path');
     let dbUrl: string | undefined;
-    if (dbTarget === 'local') {
+    let memoryReplSet: any = null;
+
+    if (dbTarget === 'memory') {
       try {
-        dbUrl = readDatabaseUrlFromEnvFile(path.resolve(__dirname, '../../.env'));
+        const { MongoMemoryReplSet } = require('mongodb-memory-server');
+        memoryReplSet = await MongoMemoryReplSet.create({
+          replSet: { count: 1, name: 'rs0' },
+        });
+        const baseUri = memoryReplSet.getUri();
+        const [hostPart, queryPart] = baseUri.split('?');
+        const cleanHost = hostPart.endsWith('/') ? hostPart : `${hostPart}/`;
+        dbUrl = `${cleanHost}koremarkets_invariants?${queryPart || 'replicaSet=rs0'}`;
+      } catch (err: any) {
+        console.error('[assert-ledger-invariants] Failed to initialize MongoMemoryReplSet:', err);
+        process.exit(1);
+      }
+    } else if (dbTarget === 'local') {
+      try {
+        dbUrl = readDatabaseUrlFromEnvFile(path.resolve(__dirname, '../.env'));
       } catch {
-        // Fallback to local compose default if repo-root .env is absent
+        // Fallback to local compose default if backend/.env is absent
       }
       dbUrl =
         dbUrl ||
@@ -918,7 +935,7 @@ if (typeof require !== 'undefined' && require.main === module) {
 
       if (exitCode === 0) {
         const report = await checkLedgerInvariants(prisma, {
-          since,
+          since: dbTarget === 'memory' ? undefined : since,
           until: untilArg ? new Date(untilArg) : undefined,
         });
         console.log(formatInvariantReport(report));
@@ -947,6 +964,9 @@ if (typeof require !== 'undefined' && require.main === module) {
         await redis.quit().catch(() => {});
       }
       await prisma.$disconnect();
+      if (memoryReplSet) {
+        await memoryReplSet.stop().catch(() => {});
+      }
     }
     process.exit(exitCode);
   })().catch((err) => {

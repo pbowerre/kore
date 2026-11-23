@@ -9,12 +9,16 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'crypto';
 import { toMinor } from '../common/money';
+import { calculateWithdrawalFee, MIN_WITHDRAW_MINOR } from '../common/withdrawal-fee';
 import { isValidChecksumAddress } from '../common/address.util';
 import { LedgerService } from '../ledger/ledger.service';
 import { TokenService } from './token.service';
 import { WalletDerivationService } from '../wallet/wallet-derivation.service';
 import { validatePassword, hashPassword, verifyPassword } from './password.util';
 import { Role } from '@prisma/client';
+
+export const DEPOSIT_DAILY_CAP_MINOR = 10_000 * 100; // $10,000/day
+export const TEST_MODE_LIFETIME_CAP_MINOR = 50_000 * 100; // $50,000 lifetime in test mode
 
 @Injectable()
 export class AuthService {
@@ -276,6 +280,19 @@ export class AuthService {
       );
     }
 
+    // 1.6 WALLET VALIDATION: Reject an address owned by another user before writing
+    const addressInUse = await this.prisma.wallet.findFirst({
+      where: {
+        address,
+        userId: { not: userId },
+      },
+    });
+    if (addressInUse) {
+      throw new ConflictException(
+        'ADDRESS_ALREADY_BOUND: This wallet address is already associated with another account.',
+      );
+    }
+
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: { wallets: true },
@@ -286,19 +303,29 @@ export class AuthService {
 
     const existingWallet = user.wallets?.[0];
     let wallet;
-    if (existingWallet) {
-      wallet = await this.prisma.wallet.update({
-        where: { id: existingWallet.id },
-        data: { address },
-      });
-    } else {
-      wallet = await this.prisma.wallet.create({
-        data: {
-          userId,
-          address,
-          balanceMinor: 0,
-        },
-      });
+    try {
+      if (existingWallet) {
+        wallet = await this.prisma.wallet.update({
+          where: { id: existingWallet.id },
+          data: { address },
+        });
+      } else {
+        wallet = await this.prisma.wallet.create({
+          data: {
+            userId,
+            address,
+            balanceMinor: 0,
+          },
+        });
+      }
+    } catch (err: any) {
+      // 1.6 WALLET VALIDATION: catch Prisma P2002 -> 409 ADDRESS_ALREADY_BOUND
+      if (err?.code === 'P2002' || err?.message?.includes('P2002') || err?.message?.includes('Unique constraint')) {
+        throw new ConflictException(
+          'ADDRESS_ALREADY_BOUND: This wallet address is already associated with another account.',
+        );
+      }
+      throw err;
     }
 
     return {
@@ -309,6 +336,27 @@ export class AuthService {
   }
 
   async rotateWallet(userId: string) {
+    // 1.6 WALLET VALIDATION: refuse rotation while a PENDING withdrawal targets current address
+    const activeWallets = await this.prisma.wallet.findMany({
+      where: { userId, status: 'ACTIVE' },
+    });
+    const currentAddresses = activeWallets.map((w) => w.address);
+
+    if (currentAddresses.length > 0) {
+      const pendingWithdrawal = await this.prisma.withdrawal.findFirst({
+        where: {
+          userId,
+          status: 'PENDING',
+          destinationAddress: { in: currentAddresses },
+        },
+      });
+      if (pendingWithdrawal) {
+        throw new BadRequestException(
+          'Cannot rotate wallet while a PENDING withdrawal is targeting the current wallet address.',
+        );
+      }
+    }
+
     const wallet = await this.walletDerivation.rotateWallet(userId);
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -323,7 +371,13 @@ export class AuthService {
     };
   }
 
-  async deposit(userId: string, amount: number, mode: 'TEST' | 'LIVE' = 'TEST', txHash?: string) {
+  async deposit(
+    userId: string,
+    amount: number,
+    mode: 'TEST' | 'LIVE' = 'TEST',
+    txHash?: string,
+    idempotencyKey?: string,
+  ) {
     if (amount <= 0) {
       throw new BadRequestException('Deposit amount must be positive.');
     }
@@ -334,7 +388,66 @@ export class AuthService {
     }
 
     const amountMinor = toMinor(amount);
-    const { newBalanceMinor } = await this.ledger.deposit(userId, amountMinor);
+
+    // 1.5 DEPOSIT CAPS:
+    // (a) Daily cap enforced server-side by summing today's rows
+    const startOfToday = new Date();
+    startOfToday.setUTCHours(0, 0, 0, 0);
+
+    const todayDeposits = await this.prisma.deposit.aggregate({
+      where: {
+        userId,
+        createdAt: { gte: startOfToday },
+        status: { not: 'REORGED' },
+      },
+      _sum: {
+        amountMinor: true,
+      },
+    });
+    const todayTotal = todayDeposits._sum?.amountMinor || 0;
+    if (todayTotal + amountMinor > DEPOSIT_DAILY_CAP_MINOR) {
+      throw new BadRequestException(
+        `Daily deposit cap of $${(DEPOSIT_DAILY_CAP_MINOR / 100).toLocaleString()} exceeded. Today's total: $${(todayTotal / 100).toFixed(2)}.`,
+      );
+    }
+
+    // (b) Lifetime cap in test mode
+    if (mode === 'TEST') {
+      const lifetimeTest = await this.prisma.deposit.aggregate({
+        where: {
+          userId,
+          mode: 'TEST',
+          status: { not: 'REORGED' },
+        },
+        _sum: {
+          amountMinor: true,
+        },
+      });
+      const lifetimeTotal = lifetimeTest._sum?.amountMinor || 0;
+      if (lifetimeTotal + amountMinor > TEST_MODE_LIFETIME_CAP_MINOR) {
+        throw new BadRequestException(
+          `Test mode lifetime deposit cap of $${(TEST_MODE_LIFETIME_CAP_MINOR / 100).toLocaleString()} exceeded. Lifetime test deposits: $${(lifetimeTotal / 100).toFixed(2)}.`,
+        );
+      }
+    }
+
+    const key = idempotencyKey || `deposit:${userId}:${Date.now()}`;
+    const { newBalanceMinor } = await this.ledger.deposit(userId, amountMinor, key, txHash);
+
+    // Persist Deposit row with txHash
+    await this.prisma.deposit.upsert({
+      where: { idempotencyKey: key },
+      create: {
+        userId,
+        idempotencyKey: key,
+        amountMinor,
+        creditedMinor: amountMinor,
+        mode,
+        status: 'CONFIRMED',
+        txHash,
+      },
+      update: {},
+    });
 
     const reloaded = await this.prisma.user.findUnique({ where: { id: userId } });
 
@@ -391,11 +504,41 @@ export class AuthService {
       destinationAddress?: string;
       idempotencyKey?: string;
       mode?: 'TEST' | 'LIVE';
+      fee?: any;
+      feeMinor?: any;
+      net?: any;
+      netMinor?: any;
     },
   ) {
     const { amount, destinationAddress, idempotencyKey, mode = 'TEST' } = params;
+
+    // Client cannot supply fee or net
+    if (
+      (params as any).fee !== undefined ||
+      (params as any).feeMinor !== undefined ||
+      (params as any).net !== undefined ||
+      (params as any).netMinor !== undefined
+    ) {
+      throw new BadRequestException('Client cannot supply fee or net amounts.');
+    }
+
     if (amount <= 0) {
       throw new BadRequestException('Withdrawal amount must be positive.');
+    }
+
+    const amountMinor = toMinor(amount);
+    if (amountMinor < MIN_WITHDRAW_MINOR) {
+      throw new BadRequestException(
+        `Withdrawal amount must be at least $${(MIN_WITHDRAW_MINOR / 100).toFixed(2)} (${MIN_WITHDRAW_MINOR} cents).`,
+      );
+    }
+
+    const { feeMinor, netMinor } = calculateWithdrawalFee(amountMinor);
+    if (netMinor + feeMinor !== amountMinor) {
+      throw new Error(`Fee invariant violated: netMinor (${netMinor}) + feeMinor (${feeMinor}) !== amountMinor (${amountMinor})`);
+    }
+    if (netMinor <= 0) {
+      throw new BadRequestException('Net withdrawal must be greater than zero.');
     }
 
     const user = await this.prisma.user.findUnique({
@@ -415,15 +558,23 @@ export class AuthService {
       throw new BadRequestException('A destination address is required for withdrawals.');
     }
 
-    const amountMinor = toMinor(amount);
+    if (
+      dest === '0x0000000000000000000000000000000000000000' ||
+      !isValidChecksumAddress(dest)
+    ) {
+      throw new BadRequestException(
+        'Invalid destination address: must be non-zero and EIP-55 checksummed.',
+      );
+    }
+
     const key = idempotencyKey || `withdraw:${userId}:${Date.now()}`;
 
     // Delegate to ledgerService.createWithdrawal (gross debited, reserved to WITHDRAWAL_SUSPENSE)
     const { withdrawal } = await this.ledger.createWithdrawal({
       userId,
       grossAmountMinor: amountMinor,
-      feeMinor: 0,
-      netMinor: amountMinor,
+      feeMinor,
+      netMinor,
       destinationAddress: dest,
       idempotencyKey: key,
     });
@@ -437,6 +588,8 @@ export class AuthService {
       withdrawal,
       amount: amountMinor,
       amountMinor,
+      feeMinor,
+      netMinor,
       testBalance: currentBalanceMinor,
       liveBalance: currentBalanceMinor,
       walletBalance: currentBalanceMinor,

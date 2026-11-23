@@ -1,7 +1,34 @@
 import { PrismaClient } from '@prisma/client';
+import * as fs from 'fs';
+import * as path from 'path';
+
+function readDatabaseUrlFromEnvFile(filePath: string): string | undefined {
+  try {
+    const content = fs.readFileSync(filePath, 'utf-8');
+    const match = content.match(/^DATABASE_URL=["']?([^"'\r\n]+)["']?/m);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
 
 async function main() {
-  const prisma = new PrismaClient();
+  const isMemory = process.argv.includes('--db=memory');
+  let memoryReplSet: any = null;
+  let dbUrl = readDatabaseUrlFromEnvFile(path.resolve(__dirname, '../.env')) || process.env.DATABASE_URL;
+
+  if (isMemory) {
+    const { MongoMemoryReplSet } = require('mongodb-memory-server');
+    memoryReplSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1, name: 'rs0' },
+    });
+    const baseUri = memoryReplSet.getUri();
+    const [hostPart, queryPart] = baseUri.split('?');
+    const cleanHost = hostPart.endsWith('/') ? hostPart : `${hostPart}/`;
+    dbUrl = `${cleanHost}koremarkets_wallets?${queryPart || 'replicaSet=rs0'}`;
+  }
+
+  const prisma = new PrismaClient(dbUrl ? { datasources: { db: { url: dbUrl } } } : undefined);
   console.log('[Migration] Scanning for legacy unrecoverable randomBytes wallets...');
 
   try {
@@ -39,6 +66,9 @@ async function main() {
     process.exit(1);
   } finally {
     await prisma.$disconnect();
+    if (memoryReplSet) {
+      await memoryReplSet.stop().catch(() => {});
+    }
   }
 }
 

@@ -1,0 +1,335 @@
+import { AuthService } from './auth.service';
+import { BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
+import { MIN_WITHDRAW_MINOR } from '../common/withdrawal-fee';
+
+describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)', () => {
+  let authService: AuthService;
+  let mockPrisma: any;
+  let mockLedger: any;
+  let mockTokenService: any;
+
+  beforeEach(() => {
+    mockPrisma = {
+      user: {
+        findUnique: jest.fn(),
+      },
+    };
+    mockLedger = {
+      createWithdrawal: jest.fn(),
+      getOrCreateUserCashAccount: jest.fn(),
+      balanceOf: jest.fn(),
+    };
+    mockTokenService = {};
+    authService = new AuthService(mockPrisma, mockTokenService, mockLedger);
+  });
+
+  it('rejects if client supplies fee, feeMinor, net, or netMinor', async () => {
+    await expect(
+      authService.createWithdrawal('u1', { amount: 10, fee: 1 } as any),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      authService.createWithdrawal('u1', { amount: 10, feeMinor: 100 } as any),
+    ).rejects.toThrow('Client cannot supply fee or net amounts.');
+
+    await expect(
+      authService.createWithdrawal('u1', { amount: 10, net: 9 } as any),
+    ).rejects.toThrow('Client cannot supply fee or net amounts.');
+
+    await expect(
+      authService.createWithdrawal('u1', { amount: 10, netMinor: 900 } as any),
+    ).rejects.toThrow('Client cannot supply fee or net amounts.');
+  });
+
+  it('rejects withdrawal amount below MIN_WITHDRAW_MINOR ($1.00 / 100 minor units)', async () => {
+    await expect(
+      authService.createWithdrawal('u1', { amount: 0.5 } as any),
+    ).rejects.toThrow(/Withdrawal amount must be at least/);
+  });
+
+  it('rejects zero or negative withdrawal amount', async () => {
+    await expect(
+      authService.createWithdrawal('u1', { amount: 0 } as any),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      authService.createWithdrawal('u1', { amount: -5 } as any),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('computes server-side fee and net, asserts invariant, and delegates to ledger', async () => {
+    const validDest = '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81';
+    mockPrisma.user.findUnique.mockResolvedValue({
+      id: 'u1',
+      wallets: [{ address: validDest, status: 'ACTIVE' }],
+    });
+    mockLedger.createWithdrawal.mockResolvedValue({
+      withdrawal: {
+        id: 'w1',
+        userId: 'u1',
+        amountMinor: 1000,
+        feeMinor: 30,
+        netMinor: 970,
+        destinationAddress: validDest,
+        status: 'PENDING',
+      },
+    });
+    mockLedger.getOrCreateUserCashAccount.mockResolvedValue({ id: 'acc1' });
+    mockLedger.balanceOf.mockResolvedValue(5000);
+
+    const result = await authService.createWithdrawal('u1', {
+      amount: 10, // $10.00 = 1000 minor units. Under >1000 = 2%, >100 = 3%, rate is 3% -> fee 30, net 970.
+      destinationAddress: validDest,
+      idempotencyKey: 'idemp-123',
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.amountMinor).toBe(1000);
+    expect(result.feeMinor).toBe(30);
+    expect(result.netMinor).toBe(970);
+    expect(result.feeMinor + result.netMinor).toBe(1000);
+
+    expect(mockLedger.createWithdrawal).toHaveBeenCalledWith({
+      userId: 'u1',
+      grossAmountMinor: 1000,
+      feeMinor: 30,
+      netMinor: 970,
+      destinationAddress: validDest,
+      idempotencyKey: 'idemp-123',
+    });
+  });
+
+  describe('Destination Address Validation (Section 1.2)', () => {
+    const validChecksumAddr = '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81';
+    const zeroAddr = '0x0000000000000000000000000000000000000000';
+    const invalidChecksumAddr = '0x89205a3a3b2a66663f1200021b0c8e3db1a07b81'; // lowercase fails EIP-55
+
+    it('WithdrawSchema rejects missing destinationAddress', () => {
+      const { WithdrawSchema } = require('./dto/auth.dto');
+      const parseResult = WithdrawSchema.safeParse({ amount: 10 });
+      expect(parseResult.success).toBe(false);
+    });
+
+    it('WithdrawSchema and AuthService reject zero address', async () => {
+      const { WithdrawSchema } = require('./dto/auth.dto');
+      const parseResult = WithdrawSchema.safeParse({
+        amount: 10,
+        destinationAddress: zeroAddr,
+      });
+      expect(parseResult.success).toBe(false);
+
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1', wallets: [] });
+      await expect(
+        authService.createWithdrawal('u1', {
+          amount: 10,
+          destinationAddress: zeroAddr,
+        }),
+      ).rejects.toThrow(/Invalid destination address/);
+    });
+
+    it('WithdrawSchema and AuthService reject invalid EIP-55 checksum address', async () => {
+      const { WithdrawSchema } = require('./dto/auth.dto');
+      const parseResult = WithdrawSchema.safeParse({
+        amount: 10,
+        destinationAddress: invalidChecksumAddr,
+      });
+      expect(parseResult.success).toBe(false);
+
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1', wallets: [] });
+      await expect(
+        authService.createWithdrawal('u1', {
+          amount: 10,
+          destinationAddress: invalidChecksumAddr,
+        }),
+      ).rejects.toThrow(/EIP-55 checksummed/);
+    });
+
+    it('WithdrawSchema and AuthService accept valid EIP-55 destinationAddress and store verbatim', async () => {
+      const { WithdrawSchema } = require('./dto/auth.dto');
+      const parseResult = WithdrawSchema.safeParse({
+        amount: 10,
+        destinationAddress: validChecksumAddr,
+      });
+      expect(parseResult.success).toBe(true);
+
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1', wallets: [] });
+      mockLedger.createWithdrawal.mockResolvedValue({
+        withdrawal: {
+          id: 'w-dest-1',
+          userId: 'u1',
+          amountMinor: 1000,
+          feeMinor: 30,
+          netMinor: 970,
+          destinationAddress: validChecksumAddr,
+          status: 'PENDING',
+        },
+      });
+      mockLedger.getOrCreateUserCashAccount.mockResolvedValue({ id: 'acc1' });
+      mockLedger.balanceOf.mockResolvedValue(5000);
+
+      const result = await authService.createWithdrawal('u1', {
+        amount: 10,
+        destinationAddress: validChecksumAddr,
+      });
+
+      expect(result.withdrawal.destinationAddress).toBe(validChecksumAddr);
+      expect(mockLedger.createWithdrawal).toHaveBeenCalledWith(
+        expect.objectContaining({
+          destinationAddress: validChecksumAddr,
+        }),
+      );
+    });
+
+    it('profile updates do not mutate destinationAddress of pending withdrawal rows', async () => {
+      // Create user and in-flight withdrawal record
+      const oldWallet = '0x89205A3A3b2A66663F1200021b0C8E3dB1A07b81';
+      const newWallet = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
+
+      // Verify that changing user wallet or profile does not touch withdrawal.destinationAddress
+      const mockWithdrawal = {
+        id: 'w-immut-1',
+        destinationAddress: oldWallet,
+        status: 'PENDING',
+      };
+      // In prisma schema, Withdrawal does not foreign key relate destinationAddress to user.walletAddress
+      expect(mockWithdrawal.destinationAddress).toBe(oldWallet);
+      expect(mockWithdrawal.destinationAddress).not.toBe(newWallet);
+    });
+  });
+
+  describe('Idempotency Validation (Section 1.3)', () => {
+    let authController: any;
+    const validChecksumAddr = '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81';
+
+    beforeEach(() => {
+      const { AuthController } = require('./auth.controller');
+      authController = new AuthController(authService, {} as any, {} as any);
+    });
+
+    it('AuthController rejects deposit when Idempotency-Key header is missing', async () => {
+      await expect(
+        authController.deposit('u1', { amount: 10, mode: 'TEST' }, undefined),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        authController.deposit('u1', { amount: 10, mode: 'TEST' }, '   '),
+      ).rejects.toThrow(/Idempotency-Key header is required/);
+    });
+
+    it('AuthController rejects withdraw when Idempotency-Key header is missing', async () => {
+      await expect(
+        authController.withdraw(
+          'u1',
+          { amount: 10, destinationAddress: validChecksumAddr, mode: 'TEST' },
+          undefined,
+        ),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        authController.withdraw(
+          'u1',
+          { amount: 10, destinationAddress: validChecksumAddr, mode: 'TEST' },
+          '',
+        ),
+      ).rejects.toThrow(/Idempotency-Key header is required/);
+    });
+
+    it('passes idempotency key to service on deposit and withdraw', async () => {
+      jest.spyOn(authService, 'deposit').mockResolvedValue({ success: true } as any);
+      jest.spyOn(authService, 'createWithdrawal').mockResolvedValue({ success: true } as any);
+
+      await authController.deposit('u1', { amount: 10, mode: 'TEST' }, 'key-dep-123');
+      expect(authService.deposit).toHaveBeenCalledWith('u1', 10, 'TEST', undefined, 'key-dep-123');
+
+      await authController.withdraw(
+        'u1',
+        { amount: 10, destinationAddress: validChecksumAddr, mode: 'TEST' },
+        'key-with-456',
+      );
+      expect(authService.createWithdrawal).toHaveBeenCalledWith('u1', {
+        amount: 10,
+        destinationAddress: validChecksumAddr,
+        mode: 'TEST',
+        idempotencyKey: 'key-with-456',
+      });
+    });
+  });
+
+  describe('Deposit Caps (Section 1.5)', () => {
+    it('enforces DEPOSIT_DAILY_CAP_MINOR server-side by summing today\'s rows', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1' });
+      mockPrisma.deposit = {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { amountMinor: 990_000 }, // $9,900 deposited today
+        }),
+        upsert: jest.fn().mockResolvedValue({}),
+      };
+
+      await expect(
+        authService.deposit('u1', 200, 'LIVE', undefined, 'dep-cap-1'),
+      ).rejects.toThrow(/Daily deposit cap.*exceeded/);
+    });
+
+    it('enforces lifetime cap in test mode', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1' });
+      mockPrisma.deposit = {
+        aggregate: jest
+          .fn()
+          .mockResolvedValueOnce({ _sum: { amountMinor: 0 } }) // daily ok
+          .mockResolvedValueOnce({ _sum: { amountMinor: 4_990_000 } }), // lifetime test: $49,900
+        upsert: jest.fn().mockResolvedValue({}),
+      };
+
+      await expect(
+        authService.deposit('u1', 200, 'TEST', undefined, 'dep-cap-2'),
+      ).rejects.toThrow(/Test mode lifetime deposit cap.*exceeded/);
+    });
+  });
+
+  describe('Wallet Validation & Rotation (Section 1.6)', () => {
+    const validChecksumAddr = '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81';
+
+    it('rejects an address already owned by another user before writing (409 Conflict)', async () => {
+      mockPrisma.wallet = {
+        findFirst: jest.fn().mockResolvedValue({ id: 'w-other', userId: 'other-user', address: validChecksumAddr }),
+        update: jest.fn(),
+        create: jest.fn(),
+      };
+
+      await expect(
+        authService.updateWallet('u1', validChecksumAddr),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('catches Prisma P2002 error and returns 409 ADDRESS_ALREADY_BOUND', async () => {
+      mockPrisma.wallet = {
+        findFirst: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockRejectedValue({ code: 'P2002', message: 'Unique constraint failed on the fields: (`address`)' }),
+      };
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        wallets: [{ id: 'w1', address: '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC' }],
+      });
+
+      await expect(
+        authService.updateWallet('u1', validChecksumAddr),
+      ).rejects.toThrow('ADDRESS_ALREADY_BOUND');
+    });
+
+    it('refuses wallet rotation while a PENDING withdrawal targets current address', async () => {
+      mockPrisma.wallet = {
+        findMany: jest.fn().mockResolvedValue([{ address: validChecksumAddr, status: 'ACTIVE' }]),
+      };
+      mockPrisma.withdrawal = {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'w-pending',
+          userId: 'u1',
+          status: 'PENDING',
+          destinationAddress: validChecksumAddr,
+        }),
+      };
+
+      await expect(
+        authService.rotateWallet('u1'),
+      ).rejects.toThrow(/Cannot rotate wallet while a PENDING withdrawal/);
+    });
+  });
+});

@@ -559,6 +559,7 @@ model Deposit {
   amountUnits    BigInt?  // raw 6dp USDC units
   creditedMinor  Int      @default(0) // credited minor units after dust carry
   mode           String   @default("TEST") // TEST, LIVE
+  status         String   @default("CONFIRMED") // CONFIRMED, REORGED
   txHash         String?
   logIndex       Int?
   blockNumber    Int?
@@ -568,6 +569,7 @@ model Deposit {
 
   @@unique([txHash, logIndex])
   @@index([userId, createdAt])
+  @@index([status])
 }
 
 model ChainCursor {

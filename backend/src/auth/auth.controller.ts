@@ -11,6 +11,7 @@ import {
   HttpStatus,
   UseGuards,
   Headers,
+  BadRequestException,
   UnauthorizedException,
   ForbiddenException,
 } from '@nestjs/common';
@@ -184,6 +185,15 @@ export class AuthController {
     return this.authService.updateMode(id, body.mode);
   }
 
+  @UseGuards(JwtAuthGuard)
+  @Patch('auth/wallet')
+  async patchAuthWallet(
+    @Req() req: any,
+    @Body(new ZodValidationPipe(ConnectWalletSchema)) body: ConnectWalletDto,
+  ) {
+    return this.authService.updateWallet(req.user.id, body.address);
+  }
+
   @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Patch(['users/:id/wallet', 'users/:id/connect-wallet'])
   async updateWallet(
@@ -217,9 +227,12 @@ export class AuthController {
   async deposit(
     @Param('id', ParseObjectIdPipe) id: string,
     @Body(new ZodValidationPipe(DepositSchema)) body: DepositDto,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
   ) {
-    // FAKE: real chain verification in Phase 6
-    return this.authService.deposit(id, body.amount, body.mode, body.txHash);
+    if (!idempotencyKeyHeader || !idempotencyKeyHeader.trim()) {
+      throw new BadRequestException('Idempotency-Key header is required.');
+    }
+    return this.authService.deposit(id, body.amount, body.mode, body.txHash, idempotencyKeyHeader.trim());
   }
 
   @UseGuards(JwtAuthGuard, OwnershipGuard)
@@ -229,11 +242,14 @@ export class AuthController {
     @Body(new ZodValidationPipe(WithdrawSchema)) body: WithdrawDto,
     @Headers('idempotency-key') idempotencyKeyHeader?: string,
   ) {
+    if (!idempotencyKeyHeader || !idempotencyKeyHeader.trim()) {
+      throw new BadRequestException('Idempotency-Key header is required.');
+    }
     return this.authService.createWithdrawal(id, {
       amount: body.amount,
-      destinationAddress: (body as any).destinationAddress,
+      destinationAddress: body.destinationAddress,
       mode: body.mode,
-      idempotencyKey: idempotencyKeyHeader || (body as any).idempotencyKey,
+      idempotencyKey: idempotencyKeyHeader.trim(),
     });
   }
 

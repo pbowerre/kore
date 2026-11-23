@@ -34,7 +34,7 @@ export interface ReconcileMismatch {
   cachedBalanceMinor: number;
   ledgerBalanceMinor: number;
   deltaMinor: number;
-  type?: 'USER_CACHE' | 'WALLET_MIRROR';
+  type?: 'USER_CACHE' | 'USER_LIVE_CACHE' | 'WALLET_MIRROR';
 }
 
 export interface PositionCostMismatch {
@@ -1293,7 +1293,7 @@ export class LedgerService implements OnModuleInit {
     const tEnum = performance.now();
     const qEnum = getCount();
     const users = await this.prisma.user.findMany({
-      select: { id: true, testBalanceMinor: true },
+      select: { id: true, testBalanceMinor: true, liveBalanceMinor: true, mode: true },
     });
     metrics.push({
       phase: 'account enumeration',
@@ -1342,15 +1342,30 @@ export class LedgerService implements OnModuleInit {
       const ledgerBalanceMinor = balanceMap.get(userAccount.id) || 0;
       const deltaMinor = ledgerBalanceMinor - u.testBalanceMinor;
 
-      if (deltaMinor !== 0) {
-        mismatches.push({
-          userId: u.id,
-          accountId: userAccount.id,
-          cachedBalanceMinor: u.testBalanceMinor,
-          ledgerBalanceMinor,
-          deltaMinor,
-          type: 'USER_CACHE',
-        });
+      if (u.mode === 'LIVE') {
+        const liveDeltaMinor = ledgerBalanceMinor - (u.liveBalanceMinor ?? 0);
+        if (liveDeltaMinor !== 0) {
+          mismatches.push({
+            userId: u.id,
+            accountId: userAccount.id,
+            cachedBalanceMinor: u.liveBalanceMinor ?? 0,
+            ledgerBalanceMinor,
+            deltaMinor: liveDeltaMinor,
+            type: 'USER_LIVE_CACHE',
+          });
+        }
+      } else {
+        const deltaMinor = ledgerBalanceMinor - u.testBalanceMinor;
+        if (deltaMinor !== 0) {
+          mismatches.push({
+            userId: u.id,
+            accountId: userAccount.id,
+            cachedBalanceMinor: u.testBalanceMinor,
+            ledgerBalanceMinor,
+            deltaMinor,
+            type: 'USER_CACHE',
+          });
+        }
       }
 
       // Reconcile Wallet.balanceMinor vs balanceOf(userCash)

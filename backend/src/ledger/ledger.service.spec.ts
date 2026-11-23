@@ -163,6 +163,8 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
         mode: 'TEST',
         testBalance: 1000.0,
         testBalanceMinor: 100000, // 100,000 cents
+        liveBalance: 1000.0,
+        liveBalanceMinor: 100000,
       },
     });
 
@@ -249,6 +251,8 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
         mode: 'TEST',
         testBalance: 1000.0,
         testBalanceMinor: 100000, // 100,000 cents
+        liveBalance: 1000.0,
+        liveBalanceMinor: 100000,
       },
     });
 
@@ -659,7 +663,7 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
       const preFee = await ledger.balanceOf(fee.id);
       const preSuspense = await ledger.balanceOf(suspense.id);
 
-      const { withdrawal: settled } = await ledger.settleWithdrawal(withdrawal.id);
+      const { withdrawal: settled, transaction: settleTx } = await ledger.settleWithdrawal(withdrawal.id);
       expect(settled.status).toBe('SETTLED');
       expect(settled.settledAt).toBeDefined();
 
@@ -671,8 +675,12 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
       expect(postSuspense).toBe(preSuspense - 20000);
       // Treasury credited net (balance reduced by net payout)
       expect(postTreasury).toBe(preTreasury - 19500);
-      // Fee credited fee (balance increased by fee)
+      // Fee credited fee (balance increased by fee) - non-zero FEE posting asserted
       expect(postFee).toBe(preFee + 500);
+      const feePosting = settleTx.entries.find((e) => e.accountId === fee.id);
+      expect(feePosting).toBeDefined();
+      expect(feePosting?.amountMinor).toBe(500);
+      expect(feePosting?.direction).toBe('CREDIT');
 
       // Double settle is idempotent
       const doubleSettle = await ledger.settleWithdrawal(withdrawal.id);
@@ -762,6 +770,71 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
       expect(report.checks.b_accountBalancesMatchPostings).toBe(true);
       expect(report.checks.c_noForbiddenNegativeBalances).toBe(true);
       expect(report.violations.length).toBe(0);
+    });
+
+    it('createWithdrawal is idempotent: double submit with same idempotencyKey produces only one posting and returns original record', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `withdraw-idemp-${Date.now()}@kore.test`,
+          name: 'Idemp User',
+          plan: 'FREE',
+          testBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+      const userAccount = await ledger.getOrCreateUserCashAccount(user.id);
+      const initialBalance = await ledger.balanceOf(userAccount.id);
+
+      const idempKey = `w-idemp-test-${Date.now()}`;
+      const first = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        idempotencyKey: idempKey,
+      });
+
+      const midBalance = await ledger.balanceOf(userAccount.id);
+      expect(midBalance).toBe(initialBalance - 10000);
+
+      // Duplicate submission
+      const second = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        idempotencyKey: idempKey,
+      });
+
+      expect(second.withdrawal.id).toBe(first.withdrawal.id);
+      expect(second.transaction.id).toBe(first.transaction.id);
+
+      const finalBalance = await ledger.balanceOf(userAccount.id);
+      expect(finalBalance).toBe(midBalance); // No second debit!
+    });
+
+    it('deposit is idempotent: double submit with same idempotencyKey produces only one posting', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `dep-idemp-${Date.now()}@kore.test`,
+          name: 'Dep Idemp User',
+          plan: 'FREE',
+          testBalanceMinor: 0,
+        },
+      });
+      const userAccount = await ledger.getOrCreateUserCashAccount(user.id);
+      const idempKey = `dep-idemp-test-${Date.now()}`;
+
+      const first = await ledger.deposit(user.id, 10000, idempKey);
+      expect(first.newBalanceMinor).toBe(10000);
+
+      const second = await ledger.deposit(user.id, 10000, idempKey);
+      expect(second.transaction.id).toBe(first.transaction.id);
+
+      const finalBalance = await ledger.balanceOf(userAccount.id);
+      expect(finalBalance).toBe(10000); // Only one 10000 deposit credited!
     });
   });
 });
