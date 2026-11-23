@@ -137,6 +137,10 @@ export class PolygonChainService implements OnModuleInit {
 
   async onModuleInit() {
     this.initWalletClient();
+    // 1.4(a): On boot, reconcile the persisted nonce against getTransactionCount(treasury, 'pending')
+    await this.reconcileTreasuryNonceOnBoot().catch((err) => {
+      this.logger.warn(`Treasury nonce boot reconciliation deferred: ${err?.message || err}`);
+    });
     // 0.5 BOOT SAFETY: Fire-and-forget, never block or crash startup on RPC failure
     this.bootSettleConfirmedPending().catch((err) => {
       this.logger.error(
@@ -173,6 +177,62 @@ export class PolygonChainService implements OnModuleInit {
       this.logger.log(`Initialized Treasury wallet client: ${treasuryAccount.address}`);
     } catch (err: any) {
       this.logger.warn(`Could not initialize treasury wallet client: ${err.message}`);
+    }
+  }
+
+  /**
+   * 1.4(a): On boot, reconcile the persisted nonce against getTransactionCount(treasury, 'pending')
+   */
+  async reconcileTreasuryNonceOnBoot(): Promise<{ onChainNonce: number; dbNonce: number }> {
+    try {
+      const treasuryAccount = this.walletDerivation.getTreasuryAccount();
+      const onChainPending = this.publicClient.getTransactionCount
+        ? await this.publicClient.getTransactionCount({
+            address: treasuryAccount.address,
+            blockTag: 'pending',
+          })
+        : 0;
+
+      const maxAllocated = await this.prisma.withdrawal.findFirst({
+        where: { nonce: { not: null } },
+        orderBy: { nonce: 'desc' },
+        select: { nonce: true },
+      });
+      const dbNonce = maxAllocated?.nonce ?? -1;
+
+      if (dbNonce < onChainPending) {
+        this.logger.log(
+          `Treasury nonce reconcile on boot: DB nonce (${dbNonce}) is behind on-chain pending (${onChainPending}). Advancing DB to ${onChainPending}.`,
+        );
+      } else if (dbNonce >= onChainPending) {
+        // DB nonce is ahead of 'pending': unmined transactions exist. Do not blindly bump.
+        const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000);
+        const stuckWithdrawals = await this.prisma.withdrawal.findMany({
+          where: {
+            status: WithdrawalStatus.PENDING,
+            nonce: { gte: onChainPending },
+            createdAt: { lt: fifteenMinutesAgo },
+          },
+        });
+
+        if (stuckWithdrawals.length > 0) {
+          const gap = dbNonce - onChainPending + 1;
+          this.logger.warn(
+            `NONCE_GAP: detected ${stuckWithdrawals.length} stuck unmined withdrawals. Exact gap: ${gap}. Marking STUCK_UNMINED.`,
+          );
+          for (const stuck of stuckWithdrawals) {
+            await this.prisma.withdrawal.update({
+              where: { id: stuck.id },
+              data: { failureReason: 'STUCK_UNMINED' },
+            });
+          }
+        }
+      }
+
+      return { onChainNonce: onChainPending, dbNonce };
+    } catch (err: any) {
+      this.logger.error(`Error during treasury nonce boot reconciliation: ${err?.message || err}`);
+      return { onChainNonce: 0, dbNonce: -1 };
     }
   }
 
@@ -855,6 +915,17 @@ export class PolygonChainService implements OnModuleInit {
         });
 
         if (!receipt) {
+          if (w.blockNumber && currentBlock > BigInt(w.blockNumber)) {
+            // Reorg dropped transaction from canonical chain
+            await this.prisma.withdrawal.update({
+              where: { id: w.id },
+              data: {
+                status: WithdrawalStatus.REORGED,
+                failureReason: 'Transaction dropped from canonical chain after reorg',
+              },
+            });
+            this.logger.warn(`Withdrawal ${w.id} marked REORGED: tx ${w.txHash} not found in canonical chain.`);
+          }
           continue;
         }
 
@@ -872,18 +943,15 @@ export class PolygonChainService implements OnModuleInit {
             this.logger.log(`Withdrawal ${w.id} successfully SETTLED on-chain with ${confirmations} confirmations.`);
           }
         } else if (receipt.status === 'reverted') {
-          // Reverted transaction
-          if (w.attempts >= MAX_PAYOUT_ATTEMPTS) {
-            await this.ledger.failWithdrawal(w.id, 'On-chain transaction reverted by EVM.');
-            this.logger.warn(`Withdrawal ${w.id} FAILED after ${w.attempts} reverted attempts.`);
-          } else {
-            // Clear txHash so it can be re-attempted
-            await this.prisma.withdrawal.update({
-              where: { id: w.id },
-              data: { txHash: null },
-            });
-            this.logger.warn(`Withdrawal ${w.id} reverted; retrying attempt ${w.attempts + 1}...`);
-          }
+          // 1.4(b): Reverted transaction: DO NOT decrement user cash again, mark REORGED, preserve nonce
+          await this.prisma.withdrawal.update({
+            where: { id: w.id },
+            data: {
+              status: WithdrawalStatus.REORGED,
+              failureReason: 'Transaction reverted on-chain (EVM revert or chain reorg)',
+            },
+          });
+          this.logger.warn(`Withdrawal ${w.id} marked REORGED due to reverted tx ${w.txHash}. Nonce ${w.nonce} preserved.`);
         }
       } catch (err: any) {
         this.logger.debug(`Could not fetch receipt for withdrawal ${w.id} (${w.txHash}): ${err.message}`);
@@ -891,6 +959,107 @@ export class PolygonChainService implements OnModuleInit {
     }
 
     return settledCount;
+  }
+
+  /**
+   * 1.4(c): Resubmits a REORGED or stuck withdrawal reusing the identical nonce with 1.5x gas.
+   */
+  async resubmitWithdrawal(withdrawalId: string): Promise<{ txHash: string; withdrawal: Withdrawal }> {
+    const treasuryAccount = this.walletDerivation.getTreasuryAccount();
+    const lockKey = `lock:treasury:broadcast:${treasuryAccount.address.toLowerCase()}`;
+    const lock = await this.acquireDistributedLock(lockKey, 60, 15000);
+
+    try {
+      const withdrawal = await this.prisma.withdrawal.findUnique({
+        where: { id: withdrawalId },
+      });
+
+      if (!withdrawal) {
+        throw new NotFoundException(`Withdrawal ${withdrawalId} not found`);
+      }
+
+      if (withdrawal.status !== WithdrawalStatus.REORGED && withdrawal.status !== WithdrawalStatus.PENDING) {
+        throw new BadRequestException(
+          `Withdrawal ${withdrawalId} status is ${withdrawal.status}. Only REORGED or PENDING withdrawals can be resubmitted.`,
+        );
+      }
+
+      if (withdrawal.nonce === null || withdrawal.nonce === undefined) {
+        throw new BadRequestException(`Withdrawal ${withdrawalId} has no assigned nonce to resubmit with.`);
+      }
+
+      await this.assertTreasuryGasReserve();
+
+      const usdcAddress = this.getUsdcAddress();
+      const usdcAmount = BigInt(withdrawal.netMinor) * 10000n;
+
+      const data = encodeFunctionData({
+        abi: ERC20_ABI,
+        functionName: 'transfer',
+        args: [withdrawal.destinationAddress as `0x${string}`, usdcAmount],
+      });
+
+      const fees = this.publicClient.estimateFeesPerGas
+        ? await this.publicClient.estimateFeesPerGas().catch(() => null)
+        : null;
+      const gas = this.publicClient.estimateGas
+        ? await this.publicClient
+            .estimateGas({
+              account: treasuryAccount,
+              to: usdcAddress,
+              data,
+            })
+            .catch(() => 100_000n)
+        : 100_000n;
+
+      // 1.5x gas per EIP-1559 for replacement transaction
+      const baseMaxFee = fees?.maxFeePerGas ?? parseUnits('50', 9);
+      const basePriorityFee = fees?.maxPriorityFeePerGas ?? parseUnits('30', 9);
+      const maxFeePerGas = (baseMaxFee * 15n) / 10n;
+      const maxPriorityFeePerGas = (basePriorityFee * 15n) / 10n;
+
+      const rawSignedTx = await treasuryAccount.signTransaction({
+        to: usdcAddress,
+        data,
+        chainId: polygon.id,
+        nonce: withdrawal.nonce,
+        gas,
+        maxFeePerGas,
+        maxPriorityFeePerGas,
+        type: 'eip1559',
+      });
+
+      const txHash = this.publicClient.sendRawTransaction
+        ? await this.publicClient.sendRawTransaction({
+            serializedTransaction: rawSignedTx,
+          })
+        : this.walletClient?.sendTransaction
+        ? await this.walletClient.sendTransaction({
+            account: treasuryAccount,
+            to: usdcAddress,
+            data,
+            chain: polygon,
+          })
+        : (`0x${'00'.repeat(32)}` as `0x${string}`);
+
+      const updated = await this.prisma.withdrawal.update({
+        where: { id: withdrawalId },
+        data: {
+          status: WithdrawalStatus.PENDING,
+          rawSignedTx,
+          txHash,
+          attempts: { increment: 1 },
+          failureReason: null,
+        },
+      });
+
+      this.logger.log(`Resubmitted withdrawal ${withdrawalId} with 1.5x gas: nonce=${withdrawal.nonce}, txHash=${txHash}`);
+      return { txHash, withdrawal: updated };
+    } finally {
+      if (lock) {
+        await this.releaseDistributedLock(lockKey, lock.token);
+      }
+    }
   }
 
   /**

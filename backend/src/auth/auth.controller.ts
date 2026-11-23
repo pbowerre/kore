@@ -321,6 +321,13 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN')
+  @Post('admin/withdrawals/:id/resubmit')
+  async resubmitWithdrawal(@Param('id', ParseObjectIdPipe) id: string) {
+    return this.polygonChainService.resubmitWithdrawal(id);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
   @Get('admin/reconciliation/withdrawals')
   async reconcileWithdrawals() {
     return this.polygonChainService.reconcileSettledWithdrawals();

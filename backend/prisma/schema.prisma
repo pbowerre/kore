@@ -525,6 +525,7 @@ enum WithdrawalStatus {
   PENDING
   SETTLED
   FAILED
+  REORGED
 }
 
 model Withdrawal {

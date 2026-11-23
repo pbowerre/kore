@@ -237,7 +237,7 @@ describe('PolygonChainService (Phase B On-Chain Integration)', () => {
       expect(settledWithdrawal!.settledAt).toBeDefined();
     });
 
-    it('fails withdrawal and restores user balance after repeated reverts', async () => {
+    it('marks withdrawal REORGED on reverted receipt without premature cash refund', async () => {
       const user = await prisma.user.create({
         data: {
           email: `revert-monitor-${Date.now()}@kore.test`,
@@ -249,7 +249,7 @@ describe('PolygonChainService (Phase B On-Chain Integration)', () => {
       await ledger.deposit(user.id, 50000);
 
       const userAccount = await ledger.getOrCreateUserCashAccount(user.id);
-      const preBalance = await ledger.balanceOf(userAccount.id);
+      const preBalance = await ledger.balanceOf(userAccount.id); // 50000
 
       const { withdrawal } = await ledger.createWithdrawal({
         userId: user.id,
@@ -279,14 +279,15 @@ describe('PolygonChainService (Phase B On-Chain Integration)', () => {
 
       await service.monitorPendingPayouts();
 
-      const failedWithdrawal = await prisma.withdrawal.findUnique({
+      const reorgedWithdrawal = await prisma.withdrawal.findUnique({
         where: { id: withdrawal.id },
       });
-      expect(failedWithdrawal!.status).toBe(WithdrawalStatus.FAILED);
+      // 1.4: Status must be REORGED, not FAILED
+      expect(reorgedWithdrawal!.status).toBe(WithdrawalStatus.REORGED);
 
-      // User cash restored
+      // Funds remain reserved in suspense; user cash account is not refunded prematurely
       const postBalance = await ledger.balanceOf(userAccount.id);
-      expect(postBalance).toBe(preBalance);
+      expect(postBalance).toBe(preBalance - 10000);
     });
   });
 
@@ -713,6 +714,92 @@ describe('PolygonChainService (Phase B On-Chain Integration)', () => {
       expect(depA).toBeDefined();
       expect(depB).toBeDefined();
       expect(depA!.creditedMinor + depB!.creditedMinor).toBe(1);
+    });
+
+    it('1.4 DoD: simulating a reverted receipt produces REORGED status, preserves the nonce, does not re-debit user cash, and can be resubmitted', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `reorg-test-${Date.now()}@kore.test`,
+          name: 'Reorg Test User',
+          plan: 'FREE',
+          liveBalanceMinor: 0,
+        },
+      });
+      await ledger.deposit(user.id, 10000); // $100
+
+      const { withdrawal } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 5000,
+        feeMinor: 100,
+        netMinor: 4900,
+        destinationAddress: '0x1111111111111111111111111111111111111111',
+        idempotencyKey: `idemp-reorg-${Date.now()}`,
+      });
+
+      // User cash account debited 5000, suspense credited 5000
+      const userCash = await ledger.getOrCreateUserCashAccount(user.id, 'USD');
+      expect(await ledger.balanceOf(userCash.id)).toBe(5000);
+
+      const mockTxHash = `0x${'77'.repeat(32)}`;
+      const assignedNonce = 42;
+      await prisma.withdrawal.update({
+        where: { id: withdrawal.id },
+        data: {
+          txHash: mockTxHash,
+          nonce: assignedNonce,
+          attempts: 1,
+          status: WithdrawalStatus.PENDING,
+        },
+      });
+
+      // Mock client returns reverted receipt
+      const mockRevertedClient = {
+        getBlockNumber: jest.fn().mockResolvedValue(100n),
+        getTransactionReceipt: jest.fn().mockResolvedValue({
+          status: 'reverted',
+          blockNumber: 95n,
+        }),
+      } as unknown as PublicClient;
+
+      service.setClients(mockRevertedClient);
+
+      // Run monitorPendingPayouts
+      await service.monitorPendingPayouts();
+
+      // Check withdrawal status and nonce
+      const wAfterReorg = await prisma.withdrawal.findUnique({ where: { id: withdrawal.id } });
+      expect(wAfterReorg!.status).toBe(WithdrawalStatus.REORGED);
+      expect(wAfterReorg!.nonce).toBe(assignedNonce);
+      expect(wAfterReorg!.failureReason).toContain('reverted');
+
+      // User cash must NOT be debited again and NOT refunded (funds are still in suspense)
+      expect(await ledger.balanceOf(userCash.id)).toBe(5000);
+
+      // Now test resubmission:
+      const resubmitTxHash = `0x${'88'.repeat(32)}`;
+      const mockResubmitClient = {
+        getBalance: jest.fn().mockResolvedValue(parseUnits('1.0', 18)),
+        estimateFeesPerGas: jest.fn().mockResolvedValue({
+          maxFeePerGas: parseUnits('50', 9),
+          maxPriorityFeePerGas: parseUnits('30', 9),
+        }),
+        estimateGas: jest.fn().mockResolvedValue(100000n),
+        sendRawTransaction: jest.fn().mockResolvedValue(resubmitTxHash),
+      } as unknown as PublicClient;
+
+      service.setClients(mockResubmitClient);
+
+      const resubmitResult = await service.resubmitWithdrawal(withdrawal.id);
+      expect(resubmitResult.txHash).toBe(resubmitTxHash);
+
+      const wAfterResubmit = await prisma.withdrawal.findUnique({ where: { id: withdrawal.id } });
+      expect(wAfterResubmit!.status).toBe(WithdrawalStatus.PENDING);
+      expect(wAfterResubmit!.nonce).toBe(assignedNonce); // Preserves identical nonce
+      expect(wAfterResubmit!.txHash).toBe(resubmitTxHash);
+      expect(wAfterResubmit!.attempts).toBe(2);
+
+      // User cash remains intact
+      expect(await ledger.balanceOf(userCash.id)).toBe(5000);
     });
   });
 });
