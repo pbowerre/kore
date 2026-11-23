@@ -111,7 +111,11 @@ export interface AuthContextType {
   setPlan: (plan: PlanType) => void;
   calculateWithdrawalFee: (amount: number) => FeeCalculation;
   calculateTransactionFee: (amount: number) => FeeCalculation;
-  executeWithdrawal: (amount: number, destinationAddress?: string) => Promise<{ success: boolean; message: string; fee?: number; net?: number }>;
+  executeWithdrawal: (
+    amount: number,
+    destinationAddress?: string,
+    idempotencyKey?: string,
+  ) => Promise<{ success: boolean; message: string; fee?: number; net?: number; status?: string; txHash?: string }>;
   recordTrade: () => { allowed: boolean; message?: string };
   resetTestBalance: (amount?: number) => void;
   fundModalOpen: boolean;
@@ -531,7 +535,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }));
   };
 
-  const executeWithdrawal = async (amount: number, destinationAddress?: string) => {
+  const executeWithdrawal = async (amount: number, destinationAddress?: string, idempotencyKey?: string) => {
     if (amount <= 0) {
       return { success: false, message: 'Invalid withdrawal amount.', fee: 0, net: 0 };
     }
@@ -549,7 +553,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!dest) {
         return { success: false, message: 'A destination address is required for withdrawals.', fee: 0, net: 0 };
       }
-      const idempotencyKey = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now()}`;
+      const effectiveKey =
+        idempotencyKey ||
+        (typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `w-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`);
       const res = await withdrawFundsApi(
         user.id,
         {
@@ -557,7 +565,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           mode: user.mode,
           destinationAddress: dest,
         },
-        idempotencyKey,
+        effectiveKey,
       );
 
       // Refetch fresh balance from /auth/me after success

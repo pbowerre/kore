@@ -1,4 +1,5 @@
 import { AuthService } from './auth.service';
+import { LedgerService } from '../ledger/ledger.service';
 import { BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
 import { MIN_WITHDRAW_MINOR } from '../common/withdrawal-fee';
 
@@ -250,6 +251,91 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
         mode: 'TEST',
         idempotencyKey: 'key-with-456',
       });
+    });
+
+    it('1.1 DoD: two calls with the same key produce one ledger posting and one Withdrawal row', async () => {
+      const mockPrismaTx = {
+        withdrawal: {
+          findUnique: jest.fn(),
+          create: jest.fn(),
+        },
+        ledgerTransaction: {
+          findUnique: jest.fn(),
+          create: jest.fn(),
+        },
+        ledgerAccount: {
+          findUnique: jest.fn(),
+        },
+        ledgerEntry: {
+          groupBy: jest.fn().mockResolvedValue([{ _sum: { amountMinor: 10000 } }]),
+        },
+        user: {
+          update: jest.fn(),
+        },
+        wallet: {
+          updateMany: jest.fn(),
+        },
+      };
+
+      const existingWithdrawal = {
+        id: 'w-row-1',
+        userId: 'u1',
+        idempotencyKey: 'retry-key-999',
+        amountMinor: 1000,
+        feeMinor: 30,
+        netMinor: 970,
+        destinationAddress: validChecksumAddr,
+        status: 'PENDING',
+      };
+      const existingLedgerTx = {
+        id: 'ltx-1',
+        idempotencyKey: 'withdraw:reserve:retry-key-999',
+        refId: 'w-row-1',
+        refType: 'WITHDRAW_RESERVE',
+        entries: [],
+      };
+
+      // Call 1: key is not present, creates row & ledger tx
+      mockPrismaTx.withdrawal.findUnique.mockResolvedValueOnce(null);
+      mockPrismaTx.withdrawal.create.mockResolvedValueOnce(existingWithdrawal);
+      mockPrismaTx.ledgerTransaction.create.mockResolvedValueOnce(existingLedgerTx);
+
+      const realLedgerService = new LedgerService(mockPrisma as any);
+      mockPrisma.$transaction = jest.fn().mockImplementation(async (cb: any) => cb(mockPrismaTx));
+      jest.spyOn(realLedgerService, 'ensurePlatformAccounts').mockResolvedValue({ suspense: { id: 'suspense-acc' } } as any);
+      jest.spyOn(realLedgerService, 'getOrCreateUserCashAccount').mockResolvedValue({ id: 'user-cash-acc' } as any);
+      jest.spyOn(realLedgerService, 'balanceOf').mockResolvedValue(10000);
+
+      const call1 = await realLedgerService.createWithdrawal({
+        userId: 'u1',
+        grossAmountMinor: 1000,
+        feeMinor: 30,
+        netMinor: 970,
+        destinationAddress: validChecksumAddr,
+        idempotencyKey: 'retry-key-999',
+      });
+
+      expect(mockPrismaTx.withdrawal.create).toHaveBeenCalledTimes(1);
+      expect(mockPrismaTx.ledgerTransaction.create).toHaveBeenCalledTimes(1);
+      expect(call1.withdrawal.id).toBe('w-row-1');
+
+      // Call 2 (retry with same key): finds existing, does NOT create new row or ledger tx
+      mockPrismaTx.withdrawal.findUnique.mockResolvedValueOnce(existingWithdrawal);
+      mockPrismaTx.ledgerTransaction.findUnique.mockResolvedValueOnce(existingLedgerTx);
+
+      const call2 = await realLedgerService.createWithdrawal({
+        userId: 'u1',
+        grossAmountMinor: 1000,
+        feeMinor: 30,
+        netMinor: 970,
+        destinationAddress: validChecksumAddr,
+        idempotencyKey: 'retry-key-999',
+      });
+
+      expect(mockPrismaTx.withdrawal.create).toHaveBeenCalledTimes(1); // Still 1!
+      expect(mockPrismaTx.ledgerTransaction.create).toHaveBeenCalledTimes(1); // Still 1!
+      expect(call2.withdrawal.id).toBe('w-row-1');
+      expect(call2.transaction.id).toBe('ltx-1');
     });
   });
 

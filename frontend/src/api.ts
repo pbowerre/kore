@@ -305,14 +305,14 @@ export async function getUserDepositsApi() {
 export async function withdrawFundsApi(
   userId: string,
   data: { amount: number; mode: 'TEST' | 'LIVE'; destinationAddress?: string },
-  idempotencyKey?: string,
+  idempotencyKey: string,
 ) {
-  const key =
-    idempotencyKey ||
-    (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `w-${Date.now()}-${Math.random()}`);
+  if (!idempotencyKey || typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {
+    throw new Error('Idempotency-Key is required for withdrawFundsApi');
+  }
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'Idempotency-Key': key,
+    'Idempotency-Key': idempotencyKey.trim(),
   };
   const response = await authFetch(`${API_URL}/users/${userId}/withdraw`, {
     method: 'POST',

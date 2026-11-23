@@ -1,5 +1,5 @@
 // Dashboard page — KoreAI Operator Environment
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { 
@@ -61,8 +61,17 @@ export function Dashboard() {
   // Withdrawal modal state
   const [withdrawAmount, setWithdrawAmount] = useState<string>('500');
   const [withdrawModalOpen, setWithdrawModalOpen] = useState(false);
-  const [withdrawStatus, setWithdrawStatus] = useState<{ success?: boolean; message?: string } | null>(null);
+  const [withdrawStatus, setWithdrawStatus] = useState<{
+    success?: boolean;
+    message?: string;
+    fee?: number;
+    net?: number;
+    destinationAddress?: string;
+    status?: string;
+    txHash?: string;
+  } | null>(null);
   const [userWithdrawals, setUserWithdrawals] = useState<any[]>([]);
+  const withdrawIdempotencyKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (withdrawModalOpen) {
@@ -114,9 +123,20 @@ export function Dashboard() {
     if (numericWithdrawAmount <= 0 || isWithdrawing) return;
     setIsWithdrawing(true);
     try {
-      const res = await executeWithdrawal(numericWithdrawAmount, user.walletAddress);
+      if (!withdrawIdempotencyKeyRef.current) {
+        withdrawIdempotencyKeyRef.current =
+          typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `w-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+      }
+      const res = await executeWithdrawal(
+        numericWithdrawAmount,
+        user.walletAddress,
+        withdrawIdempotencyKeyRef.current,
+      );
       setWithdrawStatus(res);
       if (res.success) {
+        withdrawIdempotencyKeyRef.current = null; // Clear key on success
         getUserWithdrawalsApi()
           .then((wRes) => {
             if (wRes.withdrawals) setUserWithdrawals(wRes.withdrawals);
@@ -877,7 +897,10 @@ export function Dashboard() {
                     max={user.walletBalance}
                     className="field-input mono"
                     value={withdrawAmount}
-                    onChange={e => setWithdrawAmount(e.target.value)}
+                    onChange={e => {
+                      setWithdrawAmount(e.target.value);
+                      withdrawIdempotencyKeyRef.current = null;
+                    }}
                     placeholder="500"
                   />
                 </div>
@@ -888,7 +911,10 @@ export function Dashboard() {
                     <button
                       key={amt}
                       type="button"
-                      onClick={() => setWithdrawAmount(String(amt))}
+                      onClick={() => {
+                        setWithdrawAmount(String(amt));
+                        withdrawIdempotencyKeyRef.current = null;
+                      }}
                       className="button button-ghost button-sm"
                       style={{ fontSize: 11, flex: 1, padding: '4px 0', justifyContent: 'center' }}
                     >
