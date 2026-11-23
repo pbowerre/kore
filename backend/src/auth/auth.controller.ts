@@ -242,6 +242,7 @@ export class AuthController {
     return this.authService.upgradePlan(id, body.plan, body.txHash);
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Post('users/:id/deposit')
   async deposit(
@@ -260,6 +261,7 @@ export class AuthController {
     return this.authService.deposit(id, body.amount, body.mode, body.txHash, scopedKey);
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @UseGuards(JwtAuthGuard, OwnershipGuard)
   @Post('users/:id/withdraw')
   async withdraw(
@@ -307,6 +309,7 @@ export class AuthController {
     return this.authService.updateUser(id, body);
   }
 
+  @Throttle({ default: { limit: 3, ttl: 3600000 } })
   @UseGuards(JwtAuthGuard)
   @Post('auth/wallet/rotate')
   async rotateWallet(@Req() req: any) {

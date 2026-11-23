@@ -19,9 +19,10 @@ export class CustomThrottlerGuard extends ThrottlerGuard {
       return `${ip}`;
     }
 
-    // Key authenticated requests per user
-    if (req.user && req.user.sub) {
-      return `user:${req.user.sub}`;
+    // 1.7: Key authenticated requests per user (user.sub, user.id, or params.id)
+    const userId = req.user?.sub || req.user?.id || req.params?.id;
+    if (userId) {
+      return `user:${userId}`;
     }
 
     return ip;

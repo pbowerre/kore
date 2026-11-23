@@ -3,6 +3,9 @@ import { AuthController } from './auth.controller';
 import { LedgerService } from '../ledger/ledger.service';
 import { BadRequestException, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { MIN_WITHDRAW_MINOR } from '../common/withdrawal-fee';
+import { ThrottlerStorageService } from '@nestjs/throttler';
+import { Reflector } from '@nestjs/core';
+import { CustomThrottlerGuard } from './guards/custom-throttler.guard';
 
 describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)', () => {
   let authService: AuthService;
@@ -611,6 +614,63 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
           destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
         }),
       ).rejects.toThrow(/TREASURY_LOW_GAS/);
+    });
+  });
+
+  describe('1.7 Per-User Rate Limits', () => {
+    it('1.7 DoD: firing 11 deposits in a minute for user A gets 429 on 11th; user B first deposit succeeds', async () => {
+      const storageService = new ThrottlerStorageService();
+      const reflector = new Reflector();
+      const guard = new CustomThrottlerGuard(
+        [{ name: 'default', limit: 10, ttl: 60000 }],
+        storageService,
+        reflector,
+      );
+      await guard.onModuleInit();
+
+      const userA = '6b0425f8ef410bd699f024a1';
+      const userB = '6b0425f8ef410bd699f024b2';
+
+      const createReq = (userId: string) => ({
+        user: { sub: userId, id: userId, role: 'USER' },
+        params: { id: userId },
+        originalUrl: `/users/${userId}/deposit`,
+        headers: {},
+      });
+
+      const handler = () => {};
+      Reflect.defineMetadata('THROTTLER:THROTTLER_OPTIONS', [{ limit: 10, ttl: 60000 }], handler);
+
+      const ctxA = {
+        switchToHttp: () => ({
+          getRequest: () => createReq(userA),
+          getResponse: () => ({ header: jest.fn() }),
+        }),
+        getHandler: () => handler,
+        getClass: () => AuthController,
+      } as any;
+
+      // 10 deposits for User A pass
+      for (let i = 1; i <= 10; i++) {
+        const allowed = await guard.canActivate(ctxA);
+        expect(allowed).toBe(true);
+      }
+
+      // 11th deposit for User A gets 429 (throws ThrottlerException)
+      await expect(guard.canActivate(ctxA)).rejects.toThrow();
+
+      // User B first deposit succeeds
+      const ctxB = {
+        switchToHttp: () => ({
+          getRequest: () => createReq(userB),
+          getResponse: () => ({ header: jest.fn() }),
+        }),
+        getHandler: () => handler,
+        getClass: () => AuthController,
+      } as any;
+
+      const allowedB = await guard.canActivate(ctxB);
+      expect(allowedB).toBe(true);
     });
   });
 });
