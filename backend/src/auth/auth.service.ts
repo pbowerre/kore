@@ -5,6 +5,7 @@ import {
   UnauthorizedException,
   BadRequestException,
   Optional,
+  Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'crypto';
@@ -23,6 +24,7 @@ export const TEST_MODE_LIFETIME_CAP_MINOR = 50_000 * 100; // $50,000 lifetime in
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   private static depositMutexMap = new Map<string, Promise<any>>();
   private ledger: LedgerService;
   private tokenService: TokenService;
@@ -653,6 +655,21 @@ export class AuthService {
       destinationAddress: dest,
       idempotencyKey: key,
     });
+
+    // 2.2 Withdrawal notify: emit structured log line on submit
+    this.logger.log(
+      JSON.stringify({
+        event: 'WITHDRAWAL_SUBMITTED',
+        withdrawalId: withdrawal.id,
+        userId,
+        grossAmountMinor: amountMinor,
+        feeMinor,
+        netMinor,
+        destinationAddress: dest,
+        mode,
+        timestamp: new Date().toISOString(),
+      }),
+    );
 
     const userAccount = await this.ledger.getOrCreateUserCashAccount(userId);
     const currentBalanceMinor = await this.ledger.balanceOf(userAccount.id);

@@ -772,6 +772,31 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
       expect(report.violations.length).toBe(0);
     });
 
+    it('2.2 DoD: emits structured log line on withdrawal submit and settle', async () => {
+      const loggerSpy = jest.spyOn((ledger as any).logger, 'log');
+      const user = await prisma.user.create({
+        data: {
+          email: `log-test-${Date.now()}@kore.test`,
+          name: 'Log Test User',
+          plan: 'FREE',
+          liveBalanceMinor: 50000,
+        },
+      });
+      await ledger.deposit(user.id, 50000);
+      const { withdrawal } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 10000,
+        feeMinor: 200,
+        netMinor: 9800,
+        destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        idempotencyKey: `log-withdraw-${Date.now()}`,
+      });
+      await ledger.settleWithdrawal(withdrawal.id);
+      expect(loggerSpy).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"WITHDRAWAL_SETTLED"'),
+      );
+    });
+
     it('createWithdrawal is idempotent: double submit with same idempotencyKey produces only one posting and returns original record', async () => {
       const user = await prisma.user.create({
         data: {

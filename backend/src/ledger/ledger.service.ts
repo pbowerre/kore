@@ -1,4 +1,4 @@
-import { Injectable, OnModuleInit, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Injectable, OnModuleInit, BadRequestException, NotFoundException, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -72,6 +72,7 @@ export const LedgerAccountType = LedgerOwnerType;
 
 @Injectable()
 export class LedgerService implements OnModuleInit {
+  private readonly logger = new Logger(LedgerService.name);
   private static platformAccountsCache = new Map<string, { treasury: LedgerAccount; fee: LedgerAccount; pnl: LedgerAccount }>();
   private static userAccountsCache = new Map<string, LedgerAccount>();
   private static agentAccountsCache = new Map<string, LedgerAccount>();
@@ -1050,6 +1051,21 @@ export class LedgerService implements OnModuleInit {
         include: { entries: true },
       });
 
+      // 2.2 Withdrawal notify: emit structured log line on settle
+      this.logger.log(
+        JSON.stringify({
+          event: 'WITHDRAWAL_SETTLED',
+          withdrawalId: updated.id,
+          userId: updated.userId,
+          grossAmountMinor: updated.amountMinor,
+          feeMinor: updated.feeMinor,
+          netMinor: updated.netMinor,
+          destinationAddress: updated.destinationAddress,
+          txHash: updated.txHash,
+          timestamp: new Date().toISOString(),
+        }),
+      );
+
       return { withdrawal: updated, transaction: ledgerTx };
     }, TRANSACTION_OPTIONS);
   }
@@ -1133,6 +1149,18 @@ export class LedgerService implements OnModuleInit {
           balanceMinor: { increment: withdrawal.amountMinor },
         },
       });
+
+      // 2.2 Withdrawal notify: emit structured log line on failure
+      this.logger.log(
+        JSON.stringify({
+          event: 'WITHDRAWAL_FAILED',
+          withdrawalId: updated.id,
+          userId: updated.userId,
+          grossAmountMinor: updated.amountMinor,
+          failureReason: updated.failureReason,
+          timestamp: new Date().toISOString(),
+        }),
+      );
 
       return { withdrawal: updated, transaction: ledgerTx };
     }, TRANSACTION_OPTIONS);
