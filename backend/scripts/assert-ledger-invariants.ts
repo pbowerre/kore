@@ -12,7 +12,9 @@ export type InvariantViolationCode =
   | 'C_NEGATIVE_BALANCE'
   | 'D_FILL_POSTING_MISMATCH'
   | 'E_POSITION_QTY_MISMATCH'
-  | 'F_PORTFOLIO_CONSERVATION';
+  | 'F_PORTFOLIO_CONSERVATION'
+  | 'G_WITHDRAWAL_STATE_INCONSISTENT'
+  | 'H_DEPOSIT_STATUS_INCONSISTENT';
 
 export interface InvariantViolation {
   code: InvariantViolationCode;
@@ -38,6 +40,8 @@ export interface InvariantReport {
     fills: number;
     fillTransactions: number;
     openPositions: number;
+    withdrawals: number;
+    deposits: number;
   };
   portfolio: {
     treasuryBalanceMinor: number;
@@ -56,6 +60,8 @@ export interface InvariantReport {
     d_fillPostingBijection: boolean;
     e_openPositionQtyMatchesFills: boolean;
     f_portfolioConservation: boolean;
+    g_withdrawalStateConsistency: boolean;
+    h_depositStatusConsistency: boolean;
   };
   violations: InvariantViolation[];
 }
@@ -100,8 +106,8 @@ export async function checkLedgerInvariants(
   if (options.until) createdAtFilter.lte = options.until;
   const hasWindow = Object.keys(createdAtFilter).length > 0;
 
-  // Fetch accounts, windowed transactions, all entries (for exact account balances), fills, and positions
-  const [accounts, transactions, allEntries, fills, openPositions, allUserPositions] =
+  // Fetch accounts, windowed transactions, all entries (for exact account balances), fills, positions, withdrawals, deposits
+  const [accounts, transactions, allEntries, fills, openPositions, allUserPositions, withdrawals, deposits] =
     await Promise.all([
       prisma.ledgerAccount.findMany(),
       prisma.ledgerTransaction.findMany({
@@ -132,6 +138,12 @@ export async function checkLedgerInvariants(
           ...(options.agentId ? { agentId: options.agentId } : {}),
         },
         select: { status: true, costMinor: true, realizedPnLMinor: true },
+      }),
+      prisma.withdrawal.findMany({
+        where: hasWindow ? { createdAt: createdAtFilter } : undefined,
+      }),
+      prisma.deposit.findMany({
+        where: hasWindow ? { createdAt: createdAtFilter } : undefined,
       }),
     ]);
 
@@ -435,6 +447,40 @@ export async function checkLedgerInvariants(
     });
   }
 
+  // ── (g) Withdrawal state consistency ─────────────────────────────────────
+  let gPassed = true;
+  for (const w of withdrawals) {
+    if (w.amountMinor !== w.feeMinor + w.netMinor) {
+      gPassed = false;
+      violations.push({
+        code: 'G_WITHDRAWAL_STATE_INCONSISTENT',
+        message: `Withdrawal ${w.id} math invalid: amountMinor (${w.amountMinor}) != feeMinor (${w.feeMinor}) + netMinor (${w.netMinor}).`,
+        details: { withdrawalId: w.id, amountMinor: w.amountMinor, feeMinor: w.feeMinor, netMinor: w.netMinor },
+      });
+    }
+    if (w.amountMinor <= 0 || w.netMinor < 0 || w.feeMinor < 0) {
+      gPassed = false;
+      violations.push({
+        code: 'G_WITHDRAWAL_STATE_INCONSISTENT',
+        message: `Withdrawal ${w.id} has invalid negative or zero components.`,
+        details: { withdrawalId: w.id, amountMinor: w.amountMinor, feeMinor: w.feeMinor, netMinor: w.netMinor },
+      });
+    }
+  }
+
+  // ── (h) Deposit status consistency ───────────────────────────────────────
+  let hPassed = true;
+  for (const d of deposits) {
+    if (d.creditedMinor < 0) {
+      hPassed = false;
+      violations.push({
+        code: 'H_DEPOSIT_STATUS_INCONSISTENT',
+        message: `Deposit ${d.id} has negative creditedMinor: ${d.creditedMinor}.`,
+        details: { depositId: d.id, creditedMinor: d.creditedMinor },
+      });
+    }
+  }
+
   return {
     passed: violations.length === 0,
     checkedAt: new Date().toISOString(),
@@ -449,6 +495,8 @@ export async function checkLedgerInvariants(
       fills: executedFills.length,
       fillTransactions: fillTransactions.length,
       openPositions: openPositions.length,
+      withdrawals: withdrawals.length,
+      deposits: deposits.length,
     },
     portfolio: {
       treasuryBalanceMinor,
@@ -467,6 +515,8 @@ export async function checkLedgerInvariants(
       d_fillPostingBijection: dPassed,
       e_openPositionQtyMatchesFills: ePassed,
       f_portfolioConservation: fPassed,
+      g_withdrawalStateConsistency: gPassed,
+      h_depositStatusConsistency: hPassed,
     },
     violations,
   };
@@ -478,13 +528,15 @@ export function formatInvariantReport(report: InvariantReport): string {
   const lines = [
     `=== LEDGER INVARIANT CHECK: ${report.passed ? 'PASS' : 'FAIL'} ===`,
     `Window: since=${report.window.since ?? 'ALL'}, until=${report.window.until ?? 'ALL'}`,
-    `Counts: transactions=${report.counts.transactions}, entries=${report.counts.entries}, accounts=${report.counts.accounts}, fills=${report.counts.fills}, fillTxs=${report.counts.fillTransactions}, openPositions=${report.counts.openPositions}`,
+    `Counts: transactions=${report.counts.transactions}, entries=${report.counts.entries}, accounts=${report.counts.accounts}, fills=${report.counts.fills}, fillTxs=${report.counts.fillTransactions}, openPositions=${report.counts.openPositions}, withdrawals=${report.counts.withdrawals}, deposits=${report.counts.deposits}`,
     `  [a] Every transaction postings sum to zero:                   ${status(report.checks.a_txSumZero)}`,
     `  [b] Every account balance equals sum of its postings:         ${status(report.checks.b_accountBalancesMatchPostings)}`,
     `  [c] No forbidden negative account balances:                   ${status(report.checks.c_noForbiddenNegativeBalances)}`,
     `  [d] Bijection between fills and posting pairs:                ${status(report.checks.d_fillPostingBijection)}`,
     `  [e] Every open position qty equals sum of fills qty:          ${status(report.checks.e_openPositionQtyMatchesFills)}`,
     `  [f] Portfolio conservation (netCash=${p.netCashChangeMinor} == ledgerPnL=${p.realizedPnlLedgerMinor} == posPnL=${p.positionsRealizedPnlMinor}, escrow=${p.agentEscrowBalanceMinor} == openCost=${p.openPositionsCostBasisMinor}): ${status(report.checks.f_portfolioConservation)}`,
+    `  [g] Withdrawal state consistency:                             ${status(report.checks.g_withdrawalStateConsistency)}`,
+    `  [h] Deposit status consistency:                               ${status(report.checks.h_depositStatusConsistency)}`,
   ];
   if (report.violations.length > 0) {
     lines.push(`Violations (${report.violations.length}):`);
@@ -798,10 +850,12 @@ function readDatabaseUrlFromEnvFile(filePath: string): string | undefined {
 }
 
 // Standalone CLI execution:
-// npx ts-node scripts/assert-ledger-invariants.ts [--db=memory|local|atlas] [--seed] [--since ISO] [--until ISO]
+// npx ts-node scripts/assert-ledger-invariants.ts [--db=memory|local|atlas|live|<url>] [--seed] [--since ISO] [--until ISO]
 //   --db=memory (default with --seed) Spin up isolated in-memory Mongo replica set
 //   --db=local  Connect to local compose Mongo (koremarkets_e2e)
+//   --db=live   Connect to live/atlas Mongo (DATABASE_URL from backend/.env)
 //   --db=atlas  Explicitly connect to Atlas DATABASE_URL from backend/.env
+//   --db=<url>  Connect directly to custom MongoDB connection string
 //   --seed      Acquire e2e:suite:lock (TTL 120s), seed buy/sell/mark scenario, verify, clean up
 if (typeof require !== 'undefined' && require.main === module) {
   (async () => {
@@ -815,11 +869,13 @@ if (typeof require !== 'undefined' && require.main === module) {
     };
     const sinceArg = getArg('--since');
     const untilArg = getArg('--until');
-    let dbTarget = (getArg('--db') ?? (hasSeed ? 'memory' : 'local')).toLowerCase();
+    const rawDbArg = getArg('--db');
+    let dbTarget = (rawDbArg ?? (hasSeed ? 'memory' : 'local')).toLowerCase();
+    const isCustomUrl = rawDbArg ? (rawDbArg.startsWith('mongodb://') || rawDbArg.startsWith('mongodb+srv://')) : false;
 
-    if (dbTarget !== 'local' && dbTarget !== 'atlas' && dbTarget !== 'memory') {
+    if (!isCustomUrl && dbTarget !== 'local' && dbTarget !== 'atlas' && dbTarget !== 'live' && dbTarget !== 'memory') {
       console.error(
-        `[assert-ledger-invariants] Invalid --db value "${dbTarget}". Usage: npx ts-node scripts/assert-ledger-invariants.ts [--db=memory|local|atlas] [--seed] [--since ISO] [--until ISO]`,
+        `[assert-ledger-invariants] Invalid --db value "${rawDbArg}". Usage: npx ts-node scripts/assert-ledger-invariants.ts [--db=memory|local|atlas|live|<url>] [--seed] [--since ISO] [--until ISO]`,
       );
       process.exit(1);
     }
@@ -828,7 +884,9 @@ if (typeof require !== 'undefined' && require.main === module) {
     let dbUrl: string | undefined;
     let memoryReplSet: any = null;
 
-    if (dbTarget === 'memory') {
+    if (isCustomUrl) {
+      dbUrl = rawDbArg;
+    } else if (dbTarget === 'memory') {
       try {
         const { MongoMemoryReplSet } = require('mongodb-memory-server');
         memoryReplSet = await MongoMemoryReplSet.create({
@@ -844,9 +902,9 @@ if (typeof require !== 'undefined' && require.main === module) {
       }
     } else if (dbTarget === 'local') {
       try {
-        dbUrl = readDatabaseUrlFromEnvFile(path.resolve(__dirname, '../.env'));
+        dbUrl = readDatabaseUrlFromEnvFile(path.resolve(__dirname, '../../.env'));
       } catch {
-        // Fallback to local compose default if backend/.env is absent
+        // Fallback to local compose default if root .env is absent
       }
       dbUrl =
         dbUrl ||
@@ -858,7 +916,7 @@ if (typeof require !== 'undefined' && require.main === module) {
         dbUrl = process.env.DATABASE_URL;
       }
       if (!dbUrl) {
-        console.error('[assert-ledger-invariants] --db=atlas requested but no DATABASE_URL found in backend/.env');
+        console.error('[assert-ledger-invariants] --db=live requested but no DATABASE_URL found in backend/.env');
         process.exit(1);
       }
     }
