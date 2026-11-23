@@ -233,12 +233,12 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
       ).rejects.toThrow(/Idempotency-Key header is required/);
     });
 
-    it('passes idempotency key to service on deposit and withdraw', async () => {
+    it('passes scoped idempotency key to service on deposit and withdraw', async () => {
       jest.spyOn(authService, 'deposit').mockResolvedValue({ success: true } as any);
       jest.spyOn(authService, 'createWithdrawal').mockResolvedValue({ success: true } as any);
 
       await authController.deposit('u1', { amount: 10, mode: 'TEST' }, 'key-dep-123');
-      expect(authService.deposit).toHaveBeenCalledWith('u1', 10, 'TEST', undefined, 'key-dep-123');
+      expect(authService.deposit).toHaveBeenCalledWith('u1', 10, 'TEST', undefined, 'user:u1:idemp:key-dep-123');
 
       await authController.withdraw(
         'u1',
@@ -249,8 +249,31 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
         amount: 10,
         destinationAddress: validChecksumAddr,
         mode: 'TEST',
-        idempotencyKey: 'key-with-456',
+        idempotencyKey: 'user:u1:idemp:key-with-456',
       });
+    });
+
+    it('1.2 DoD: cross-user key collision does not dedupe', async () => {
+      jest.spyOn(authService, 'createWithdrawal').mockResolvedValue({ success: true } as any);
+
+      await authController.withdraw(
+        'user-A',
+        { amount: 10, destinationAddress: validChecksumAddr, mode: 'TEST' },
+        'identical-key',
+      );
+      await authController.withdraw(
+        'user-B',
+        { amount: 10, destinationAddress: validChecksumAddr, mode: 'TEST' },
+        'identical-key',
+      );
+
+      expect(authService.createWithdrawal).toHaveBeenNthCalledWith(1, 'user-A', expect.objectContaining({
+        idempotencyKey: 'user:user-A:idemp:identical-key',
+      }));
+      expect(authService.createWithdrawal).toHaveBeenNthCalledWith(2, 'user-B', expect.objectContaining({
+        idempotencyKey: 'user:user-B:idemp:identical-key',
+      }));
+      expect('user:user-A:idemp:identical-key').not.toBe('user:user-B:idemp:identical-key');
     });
 
     it('1.1 DoD: two calls with the same key produce one ledger posting and one Withdrawal row', async () => {
@@ -336,6 +359,33 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
       expect(mockPrismaTx.ledgerTransaction.create).toHaveBeenCalledTimes(1); // Still 1!
       expect(call2.withdrawal.id).toBe('w-row-1');
       expect(call2.transaction.id).toBe('ltx-1');
+    });
+
+    it('rejects expired idempotency key (> 7 days)', async () => {
+      const expiredWithdrawal = {
+        id: 'w-row-old',
+        userId: 'u1',
+        idempotencyKey: 'old-key',
+        createdAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000), // 8 days ago
+      };
+      const mockPrismaTx = {
+        withdrawal: { findUnique: jest.fn().mockResolvedValue(expiredWithdrawal) },
+      };
+      const realLedgerService = new LedgerService(mockPrisma as any);
+      mockPrisma.$transaction = jest.fn().mockImplementation(async (cb: any) => cb(mockPrismaTx));
+      jest.spyOn(realLedgerService, 'ensurePlatformAccounts').mockResolvedValue({ suspense: { id: 'suspense-acc' } } as any);
+      jest.spyOn(realLedgerService, 'getOrCreateUserCashAccount').mockResolvedValue({ id: 'user-cash-acc' } as any);
+
+      await expect(
+        realLedgerService.createWithdrawal({
+          userId: 'u1',
+          grossAmountMinor: 1000,
+          feeMinor: 30,
+          netMinor: 970,
+          destinationAddress: validChecksumAddr,
+          idempotencyKey: 'old-key',
+        }),
+      ).rejects.toThrow(/Idempotency key has expired \(TTL 7 days\)/);
     });
   });
 

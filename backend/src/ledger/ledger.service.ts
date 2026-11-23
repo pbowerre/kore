@@ -891,6 +891,11 @@ export class LedgerService implements OnModuleInit {
         where: { idempotencyKey },
       });
       if (existing) {
+        const ageMs = Date.now() - new Date(existing.createdAt).getTime();
+        const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+        if (ageMs > SEVEN_DAYS_MS) {
+          throw new BadRequestException('Idempotency key has expired (TTL 7 days).');
+        }
         const existingTx = await tx.ledgerTransaction.findUnique({
           where: { idempotencyKey: `withdraw:reserve:${idempotencyKey}` },
           include: { entries: true },
@@ -1479,5 +1484,27 @@ export class LedgerService implements OnModuleInit {
         refId: userId,
       });
     }
+  }
+
+  async cleanupExpiredIdempotencyKeys(olderThanDays = 7): Promise<{ expiredCount: number }> {
+    const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000);
+    const expired = await this.prisma.withdrawal.findMany({
+      where: {
+        createdAt: { lt: cutoff },
+        status: { in: [WithdrawalStatus.SETTLED, WithdrawalStatus.FAILED] },
+      },
+      select: { id: true, idempotencyKey: true },
+    });
+    let count = 0;
+    for (const w of expired) {
+      if (!w.idempotencyKey.includes(':expired:')) {
+        await this.prisma.withdrawal.update({
+          where: { id: w.id },
+          data: { idempotencyKey: `${w.idempotencyKey}:expired:${Date.now()}` },
+        });
+        count++;
+      }
+    }
+    return { expiredCount: count };
   }
 }

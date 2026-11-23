@@ -232,7 +232,8 @@ export class AuthController {
     if (!idempotencyKeyHeader || !idempotencyKeyHeader.trim()) {
       throw new BadRequestException('Idempotency-Key header is required.');
     }
-    return this.authService.deposit(id, body.amount, body.mode, body.txHash, idempotencyKeyHeader.trim());
+    const scopedKey = `user:${id}:idemp:${idempotencyKeyHeader.trim()}`;
+    return this.authService.deposit(id, body.amount, body.mode, body.txHash, scopedKey);
   }
 
   @UseGuards(JwtAuthGuard, OwnershipGuard)
@@ -245,11 +246,12 @@ export class AuthController {
     if (!idempotencyKeyHeader || !idempotencyKeyHeader.trim()) {
       throw new BadRequestException('Idempotency-Key header is required.');
     }
+    const scopedKey = `user:${id}:idemp:${idempotencyKeyHeader.trim()}`;
     return this.authService.createWithdrawal(id, {
       amount: body.amount,
       destinationAddress: body.destinationAddress,
       mode: body.mode,
-      idempotencyKey: idempotencyKeyHeader.trim(),
+      idempotencyKey: scopedKey,
     });
   }
 
