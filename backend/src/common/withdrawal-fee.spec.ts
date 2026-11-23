@@ -67,4 +67,25 @@ describe('calculateWithdrawalFee', () => {
       expect(res.feeMinor).toBeGreaterThanOrEqual(0);
     }
   });
+
+  it('1.8 DoD: property test over amounts 100..100,000 checking net(a+1) >= net(a), net + fee === amount, and net > 0', () => {
+    let prevNet = -1;
+    for (let a = 100; a <= 100000; a++) {
+      const res = calculateWithdrawalFee(a);
+      // Invariant 1: net > 0
+      if (res.netMinor <= 0) {
+        throw new Error(`Invariant failed: netMinor <= 0 at amount ${a}`);
+      }
+      // Invariant 2: net + fee === amount
+      if (res.netMinor + res.feeMinor !== a) {
+        throw new Error(`Invariant failed: net + fee !== amount at amount ${a}`);
+      }
+      // Invariant 3: net(a+1) >= net(a)
+      if (prevNet !== -1 && res.netMinor < prevNet) {
+        throw new Error(`Monotonicity cliff violated: net(${a})=${res.netMinor} < net(${a - 1})=${prevNet}`);
+      }
+      prevNet = res.netMinor;
+    }
+    expect(prevNet).toBeGreaterThan(0);
+  });
 });
