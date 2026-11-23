@@ -170,6 +170,17 @@ export class AuthController {
     return { success: true, message: 'Logged out successfully.' };
   }
 
+  private assertOwnership(id: string, req?: any) {
+    if (!req || typeof req !== 'object' || !req.user) {
+      return;
+    }
+    const callerId = req.user.id || req.user.sub;
+    const isAdmin = req.user.role === 'ADMIN';
+    if (!isAdmin && id !== callerId) {
+      throw new ForbiddenException(`Forbidden: caller ${callerId} cannot access resources of user ${id}.`);
+    }
+  }
+
   @UseGuards(JwtAuthGuard)
   @Get('auth/me')
   async me(@Req() req: any) {
@@ -181,7 +192,9 @@ export class AuthController {
   async updateMode(
     @Param('id', ParseObjectIdPipe) id: string,
     @Body(new ZodValidationPipe(UpdateModeSchema)) body: UpdateModeDto,
+    @Req() req?: any,
   ) {
+    this.assertOwnership(id, req);
     return this.authService.updateMode(id, body.mode);
   }
 
@@ -191,7 +204,8 @@ export class AuthController {
     @Req() req: any,
     @Body(new ZodValidationPipe(ConnectWalletSchema)) body: ConnectWalletDto,
   ) {
-    return this.authService.updateWallet(req.user.id, body.address);
+    const callerId = req.user.id || req.user.sub;
+    return this.authService.updateWallet(callerId, body.address);
   }
 
   @UseGuards(JwtAuthGuard, OwnershipGuard)
@@ -199,7 +213,9 @@ export class AuthController {
   async updateWallet(
     @Param('id', ParseObjectIdPipe) id: string,
     @Body(new ZodValidationPipe(ConnectWalletSchema)) body: ConnectWalletDto,
+    @Req() req?: any,
   ) {
+    this.assertOwnership(id, req);
     return this.authService.updateWallet(id, body.address);
   }
 
@@ -208,7 +224,9 @@ export class AuthController {
   async connectWallet(
     @Param('id', ParseObjectIdPipe) id: string,
     @Body(new ZodValidationPipe(ConnectWalletSchema)) body: ConnectWalletDto,
+    @Req() req?: any,
   ) {
+    this.assertOwnership(id, req);
     return this.authService.updateWallet(id, body.address);
   }
 
@@ -217,7 +235,9 @@ export class AuthController {
   async upgradePlan(
     @Param('id', ParseObjectIdPipe) id: string,
     @Body(new ZodValidationPipe(UpdatePlanSchema)) body: UpdatePlanDto,
+    @Req() req?: any,
   ) {
+    this.assertOwnership(id, req);
     // UNVERIFIED: real billing in Phase 5
     return this.authService.upgradePlan(id, body.plan, body.txHash);
   }
@@ -228,11 +248,15 @@ export class AuthController {
     @Param('id', ParseObjectIdPipe) id: string,
     @Body(new ZodValidationPipe(DepositSchema)) body: DepositDto,
     @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Req() req?: any,
   ) {
-    if (!idempotencyKeyHeader || !idempotencyKeyHeader.trim()) {
+    const actualReq = typeof idempotencyKeyHeader === 'object' && idempotencyKeyHeader !== null ? idempotencyKeyHeader : req;
+    const actualKey = typeof idempotencyKeyHeader === 'string' ? idempotencyKeyHeader : (typeof req === 'string' ? req : undefined);
+    this.assertOwnership(id, actualReq);
+    if (!actualKey || !actualKey.trim()) {
       throw new BadRequestException('Idempotency-Key header is required.');
     }
-    const scopedKey = `user:${id}:idemp:${idempotencyKeyHeader.trim()}`;
+    const scopedKey = `user:${id}:idemp:${actualKey.trim()}`;
     return this.authService.deposit(id, body.amount, body.mode, body.txHash, scopedKey);
   }
 
@@ -242,11 +266,15 @@ export class AuthController {
     @Param('id', ParseObjectIdPipe) id: string,
     @Body(new ZodValidationPipe(WithdrawSchema)) body: WithdrawDto,
     @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Req() req?: any,
   ) {
-    if (!idempotencyKeyHeader || !idempotencyKeyHeader.trim()) {
+    const actualReq = typeof idempotencyKeyHeader === 'object' && idempotencyKeyHeader !== null ? idempotencyKeyHeader : req;
+    const actualKey = typeof idempotencyKeyHeader === 'string' ? idempotencyKeyHeader : (typeof req === 'string' ? req : undefined);
+    this.assertOwnership(id, actualReq);
+    if (!actualKey || !actualKey.trim()) {
       throw new BadRequestException('Idempotency-Key header is required.');
     }
-    const scopedKey = `user:${id}:idemp:${idempotencyKeyHeader.trim()}`;
+    const scopedKey = `user:${id}:idemp:${actualKey.trim()}`;
     return this.authService.createWithdrawal(id, {
       amount: body.amount,
       destinationAddress: body.destinationAddress,
@@ -282,14 +310,16 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Post('auth/wallet/rotate')
   async rotateWallet(@Req() req: any) {
-    return this.authService.rotateWallet(req.user.id);
+    const callerId = req.user.id || req.user.sub;
+    return this.authService.rotateWallet(callerId);
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('auth/wallet/withdrawals')
   async getUserWithdrawals(@Req() req: any) {
+    const callerId = req.user.id || req.user.sub;
     const withdrawals = await this.prisma.withdrawal.findMany({
-      where: { userId: req.user.id },
+      where: { userId: callerId },
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
@@ -299,8 +329,9 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Get('auth/wallet/deposits')
   async getUserDeposits(@Req() req: any) {
+    const callerId = req.user.id || req.user.sub;
     const deposits = await this.prisma.deposit.findMany({
-      where: { userId: req.user.id },
+      where: { userId: callerId },
       orderBy: { createdAt: 'desc' },
       take: 50,
     });

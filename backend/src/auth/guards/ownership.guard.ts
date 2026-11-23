@@ -21,6 +21,10 @@ export class OwnershipGuard implements CanActivate {
       throw new UnauthorizedException('Authentication token required.');
     }
 
+    if (user.role === 'ADMIN') {
+      return true;
+    }
+
     const { id } = request.params;
     if (!id) {
       return true;

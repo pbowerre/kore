@@ -23,7 +23,7 @@ export class JwtAuthGuard implements CanActivate {
 
     try {
       const payload: JwtPayload = verifyAccessToken(token);
-      request.user = payload;
+      request.user = { ...payload, id: payload.sub };
       return true;
     } catch (err: any) {
       throw new UnauthorizedException(err.message || 'Invalid or expired token.');

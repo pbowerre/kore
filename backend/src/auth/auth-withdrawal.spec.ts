@@ -1,6 +1,7 @@
 import { AuthService } from './auth.service';
+import { AuthController } from './auth.controller';
 import { LedgerService } from '../ledger/ledger.service';
-import { BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { MIN_WITHDRAW_MINOR } from '../common/withdrawal-fee';
 
 describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)', () => {
@@ -504,6 +505,56 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
       await expect(
         authService.rotateWallet('u1'),
       ).rejects.toThrow(/Cannot rotate wallet while a PENDING withdrawal/);
+    });
+  });
+
+  describe('1.5 IDOR on Money Endpoints', () => {
+    let controller: AuthController;
+    let mockPolygonChainService: any;
+
+    beforeEach(() => {
+      mockPolygonChainService = {
+        getTreasuryGasBalance: jest.fn(),
+        broadcastPayout: jest.fn(),
+        resubmitWithdrawal: jest.fn(),
+        reconcileSettledWithdrawals: jest.fn(),
+      };
+      controller = new AuthController(authService, mockPolygonChainService, mockPrisma);
+    });
+
+    it('1.5 DoD: User A calling deposit, withdraw, or wallet PATCH for User B receives 403 Forbidden', async () => {
+      const userA = { id: '6b0425f8ef410bd699f024a1', role: 'USER' };
+      const userB = { id: '6b0425f8ef410bd699f024b2', role: 'USER' };
+      const reqUserA = { user: { id: userA.id, sub: userA.id, role: userA.role } };
+
+      // 1. POST /users/:b/deposit by User A throws 403
+      await expect(
+        controller.deposit(
+          userB.id,
+          { amount: 50, mode: 'LIVE' },
+          reqUserA,
+          'idemp-deposit-idor',
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      // 2. POST /users/:b/withdraw by User A throws 403
+      await expect(
+        controller.withdraw(
+          userB.id,
+          { amount: 50, destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81', mode: 'LIVE' },
+          reqUserA,
+          'idemp-withdraw-idor',
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      // 3. PATCH /users/:b/wallet by User A throws 403
+      await expect(
+        controller.updateWallet(
+          userB.id,
+          { address: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81' },
+          reqUserA,
+        ),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });
