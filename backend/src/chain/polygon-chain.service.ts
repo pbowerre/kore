@@ -320,7 +320,7 @@ export class PolygonChainService implements OnModuleInit {
     if (minStr !== undefined) {
       return BigInt(minStr);
     }
-    return process.env.NODE_ENV === 'test' ? 0n : MIN_DEPOSIT_UNITS;
+    return 0n;
   }
 
   /**
@@ -595,12 +595,8 @@ export class PolygonChainService implements OnModuleInit {
         const logIndex = log.logIndex;
         const valueRaw = log.args.value || 0n;
 
-        // 1.5 Enforce MIN_DEPOSIT_UNITS (1 USDC = 1000000) so dust always clears
-        const minDepositUnits = this.getMinDepositUnits();
-        if (minDepositUnits > 0n && valueRaw < minDepositUnits) {
-          this.logger.warn(
-            `Skipping inbound deposit of ${valueRaw} units: below MIN_DEPOSIT_UNITS (${minDepositUnits})`,
-          );
+        // 1.9 ACCRUE DUST: Sub-1 USDC transfers accrue dust, do not drop
+        if (valueRaw <= 0n) {
           continue;
         }
 

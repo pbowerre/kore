@@ -716,6 +716,51 @@ describe('PolygonChainService (Phase B On-Chain Integration)', () => {
       expect(depA!.creditedMinor + depB!.creditedMinor).toBe(1);
     });
 
+    it('1.9 DoD: landed 400,000-unit transfer (0.40 USDC) lands, does not drop, and accrues without error', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `dust-400k-${Date.now()}@kore.test`,
+          name: 'Dust 400k User',
+          plan: 'FREE',
+          liveBalanceMinor: 0,
+          dustUnits: 0n,
+        },
+      });
+
+      const wallet = await walletDerivation.createDerivedWallet(user.id);
+      await prisma.chainCursor.deleteMany();
+
+      const txHash = '0x4004004004004004004004004004004004004004004004004004004004004004';
+      const mockPublicClient = {
+        getBlockNumber: jest.fn().mockResolvedValue(200n),
+        getLogs: jest.fn().mockResolvedValue([
+          {
+            address: USDC_POLYGON_MAINNET,
+            blockNumber: 190n,
+            transactionHash: txHash,
+            logIndex: 0,
+            args: {
+              to: wallet.address,
+              value: 400_000n, // 0.40 USDC = 40 cents
+            },
+          },
+        ]),
+      } as unknown as PublicClient;
+
+      service.setClients(mockPublicClient);
+      await service.pollInboundDeposits();
+
+      // 400,000 units = 40 cents (400,000 / 10,000 = 40 cents, 0 dust remaining)
+      const userAfter = await prisma.user.findUnique({ where: { id: user.id } });
+      expect(userAfter!.dustUnits.toString()).toBe('0');
+      expect(userAfter!.liveBalanceMinor).toBe(40);
+
+      const deposit = await prisma.deposit.findFirst({ where: { txHash } });
+      expect(deposit).toBeDefined();
+      expect(deposit!.creditedMinor).toBe(40);
+      expect(deposit!.amountUnits?.toString()).toBe('400000');
+    });
+
     it('1.4 DoD: simulating a reverted receipt produces REORGED status, preserves the nonce, does not re-debit user cash, and can be resubmitted', async () => {
       const user = await prisma.user.create({
         data: {
