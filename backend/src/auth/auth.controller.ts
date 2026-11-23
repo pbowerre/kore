@@ -282,6 +282,7 @@ export class AuthController {
       destinationAddress: body.destinationAddress,
       mode: body.mode,
       idempotencyKey: scopedKey,
+      password: body.password,
     });
   }
 

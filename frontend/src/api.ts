@@ -304,7 +304,7 @@ export async function getUserDepositsApi() {
 
 export async function withdrawFundsApi(
   userId: string,
-  data: { amount: number; mode: 'TEST' | 'LIVE'; destinationAddress?: string },
+  data: { amount: number; mode: 'TEST' | 'LIVE'; destinationAddress?: string; password?: string },
   idempotencyKey: string,
 ) {
   if (!idempotencyKey || typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {

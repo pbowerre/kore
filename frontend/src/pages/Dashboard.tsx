@@ -71,6 +71,7 @@ export function Dashboard() {
     txHash?: string;
   } | null>(null);
   const [userWithdrawals, setUserWithdrawals] = useState<any[]>([]);
+  const [withdrawPassword, setWithdrawPassword] = useState('');
   const withdrawIdempotencyKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -133,9 +134,11 @@ export function Dashboard() {
         numericWithdrawAmount,
         user.walletAddress,
         withdrawIdempotencyKeyRef.current,
+        withdrawPassword,
       );
       setWithdrawStatus(res);
       if (res.success) {
+        setWithdrawPassword('');
         withdrawIdempotencyKeyRef.current = null; // Clear key on success
         getUserWithdrawalsApi()
           .then((wRes) => {
@@ -984,6 +987,24 @@ export function Dashboard() {
                     )}
                   </div>
                 )}
+
+                <div style={{ marginBottom: 14 }}>
+                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+                    Confirm Password (Re-authentication)
+                  </label>
+                  <input
+                    type="password"
+                    value={withdrawPassword}
+                    onChange={(e) => setWithdrawPassword(e.target.value)}
+                    placeholder="Enter account password to verify"
+                    className="input"
+                    style={{ width: '100%' }}
+                    autoComplete="current-password"
+                  />
+                  <div style={{ fontSize: 11, color: 'var(--muted-foreground)', marginTop: 4 }}>
+                    Security verification required before funds are reserved and broadcast.
+                  </div>
+                </div>
 
                 <button 
                   type="submit" 

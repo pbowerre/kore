@@ -115,6 +115,7 @@ export interface AuthContextType {
     amount: number,
     destinationAddress?: string,
     idempotencyKey?: string,
+    password?: string,
   ) => Promise<{ success: boolean; message: string; fee?: number; net?: number; status?: string; txHash?: string }>;
   recordTrade: () => { allowed: boolean; message?: string };
   resetTestBalance: (amount?: number) => void;
@@ -535,7 +536,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }));
   };
 
-  const executeWithdrawal = async (amount: number, destinationAddress?: string, idempotencyKey?: string) => {
+  const executeWithdrawal = async (amount: number, destinationAddress?: string, idempotencyKey?: string, password?: string) => {
     if (amount <= 0) {
       return { success: false, message: 'Invalid withdrawal amount.', fee: 0, net: 0 };
     }
@@ -564,6 +565,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           amount,
           mode: user.mode,
           destinationAddress: dest,
+          password,
         },
         effectiveKey,
       );

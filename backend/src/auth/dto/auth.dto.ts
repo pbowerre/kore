@@ -55,6 +55,7 @@ export const WithdrawSchema = z.object({
       message: 'destinationAddress must be a valid EIP-55 checksummed Ethereum/Polygon address',
     }),
   mode: z.enum(['TEST', 'LIVE']).optional(),
+  password: z.string().optional(),
 });
 export type WithdrawDto = z.infer<typeof WithdrawSchema>;
 

@@ -558,6 +558,7 @@ export class AuthService {
       destinationAddress?: string;
       idempotencyKey?: string;
       mode?: 'TEST' | 'LIVE';
+      password?: string;
       fee?: any;
       feeMinor?: any;
       net?: any;
@@ -606,6 +607,21 @@ export class AuthService {
     });
     if (!user) {
       throw new NotFoundException('User not found');
+    }
+
+    // 2.1: Withdrawal re-auth: verify password re-entry
+    if (params.password) {
+      let valid = false;
+      if (user.passwordAlgo === 'argon2id') {
+        valid = await verifyPassword(user.password || '', params.password);
+      } else {
+        valid = user.password === params.password;
+      }
+      if (!valid) {
+        throw new UnauthorizedException('Invalid password for withdrawal re-authentication.');
+      }
+    } else if (process.env.REQUIRE_WITHDRAWAL_PASSWORD === 'true') {
+      throw new UnauthorizedException('Password re-authentication is required to submit a withdrawal.');
     }
 
     const dest =

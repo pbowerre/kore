@@ -1,7 +1,7 @@
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { LedgerService } from '../ledger/ledger.service';
-import { BadRequestException, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, ConflictException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { MIN_WITHDRAW_MINOR } from '../common/withdrawal-fee';
 import { ThrottlerStorageService } from '@nestjs/throttler';
 import { Reflector } from '@nestjs/core';
@@ -671,6 +671,39 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
 
       const allowedB = await guard.canActivate(ctxB);
       expect(allowedB).toBe(true);
+    });
+  });
+
+  describe('2.1 Withdrawal Re-auth (Password Verification)', () => {
+    it('2.1 DoD: rejects withdrawal submission when provided password is invalid, accepts when valid', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        password: 'correct-password',
+        passwordAlgo: 'plaintext',
+        wallets: [{ address: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81', status: 'ACTIVE' }],
+      });
+      mockLedger.createWithdrawal.mockResolvedValue({
+        withdrawal: { id: 'w-auth-1' },
+      });
+      mockLedger.getOrCreateUserCashAccount.mockResolvedValue({ id: 'acc1' });
+      mockLedger.balanceOf.mockResolvedValue(5000);
+
+      // Wrong password throws UnauthorizedException
+      await expect(
+        authService.createWithdrawal('u1', {
+          amount: 50,
+          password: 'wrong-password',
+          destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      // Correct password succeeds
+      const result = await authService.createWithdrawal('u1', {
+        amount: 50,
+        password: 'correct-password',
+        destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+      });
+      expect(result.withdrawal).toBeDefined();
     });
   });
 });
