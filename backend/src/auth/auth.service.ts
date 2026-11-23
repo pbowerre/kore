@@ -14,6 +14,7 @@ import { isValidChecksumAddress } from '../common/address.util';
 import { LedgerService } from '../ledger/ledger.service';
 import { TokenService } from './token.service';
 import { WalletDerivationService } from '../wallet/wallet-derivation.service';
+import { PolygonChainService } from '../chain/polygon-chain.service';
 import { validatePassword, hashPassword, verifyPassword } from './password.util';
 import { Role } from '@prisma/client';
 
@@ -26,16 +27,19 @@ export class AuthService {
   private ledger: LedgerService;
   private tokenService: TokenService;
   private walletDerivation: WalletDerivationService;
+  private polygonChainService?: PolygonChainService;
 
   constructor(
     private prisma: PrismaService,
     @Optional() tokenService?: TokenService,
     @Optional() ledgerService?: LedgerService,
     @Optional() walletDerivation?: WalletDerivationService,
+    @Optional() polygonChainService?: PolygonChainService,
   ) {
     this.tokenService = tokenService || new TokenService(this.prisma);
     this.ledger = ledgerService || new LedgerService(this.prisma);
     this.walletDerivation = walletDerivation || new WalletDerivationService(this.prisma);
+    this.polygonChainService = polygonChainService;
   }
 
   sanitizeUser(user: any) {
@@ -589,6 +593,11 @@ export class AuthService {
     }
     if (netMinor <= 0) {
       throw new BadRequestException('Net withdrawal must be greater than zero.');
+    }
+
+    // 1.6: Pre-flight treasury check for LIVE withdrawals
+    if (this.polygonChainService) {
+      await this.polygonChainService.assertTreasuryPreflight(netMinor, mode);
     }
 
     const user = await this.prisma.user.findUnique({

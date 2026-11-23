@@ -4,6 +4,7 @@ import {
   OnModuleInit,
   BadRequestException,
   NotFoundException,
+  ConflictException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
@@ -348,6 +349,52 @@ export class PolygonChainService implements OnModuleInit {
       const minReserve = process.env.MIN_MATIC_GAS_RESERVE || DEFAULT_MIN_MATIC_RESERVE;
       throw new BadRequestException(
         `INSUFFICIENT_TREASURY_GAS: Treasury balance is ${balanceMatic} MATIC, which is below the required reserve of ${minReserve} MATIC. Refusing broadcast.`,
+      );
+    }
+  }
+
+  /**
+   * 1.6 Pre-flight check: queries on-chain treasury USDC balance (in minor units / cents)
+   */
+  async getTreasuryUsdcBalanceMinor(): Promise<number> {
+    try {
+      const usdcAddress = this.getUsdcAddress();
+      const treasuryAccount = this.walletDerivation.getTreasuryAccount();
+      const balanceRaw = (await this.publicClient.readContract({
+        address: usdcAddress,
+        abi: ERC20_ABI,
+        functionName: 'balanceOf',
+        args: [treasuryAccount.address],
+      })) as bigint;
+      return Number(balanceRaw / 10000n);
+    } catch (err: any) {
+      this.logger.warn(`Could not read treasury USDC balance: ${err?.message || err}`);
+      return 0;
+    }
+  }
+
+  /**
+   * 1.6 Pre-flight check: asserts treasury has sufficient USDC and MATIC gas to service netMinor payout.
+   * In TEST mode or when env USE_MOCK_CHAIN=true, skips or stubs the on-chain read.
+   */
+  async assertTreasuryPreflight(netMinor: number, mode?: 'TEST' | 'LIVE'): Promise<void> {
+    if (mode === 'TEST' || process.env.USE_MOCK_CHAIN === 'true') {
+      return;
+    }
+
+    // 1. Query on-chain treasury USDC balance. If < netMinor, reject with 409 TREASURY_LOW_BALANCE
+    const treasuryUsdcMinor = await this.getTreasuryUsdcBalanceMinor();
+    if (treasuryUsdcMinor < netMinor) {
+      throw new ConflictException(
+        'TREASURY_LOW_BALANCE: Platform withdrawals temporarily paused for rebalancing',
+      );
+    }
+
+    // 2. Query on-chain treasury MATIC balance. If < MIN_MATIC_GAS_RESERVE, reject with 409 TREASURY_LOW_GAS
+    const gas = await this.getTreasuryGasBalance();
+    if (!gas.sufficient) {
+      throw new ConflictException(
+        'TREASURY_LOW_GAS: Platform withdrawals temporarily paused for rebalancing',
       );
     }
   }

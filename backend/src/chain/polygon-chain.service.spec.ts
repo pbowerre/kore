@@ -801,5 +801,37 @@ describe('PolygonChainService (Phase B On-Chain Integration)', () => {
       // User cash remains intact
       expect(await ledger.balanceOf(userCash.id)).toBe(5000);
     });
+
+    it('1.6 Treasury Pre-flight: rejects LIVE withdrawal when treasury USDC balance < netMinor (409 TREASURY_LOW_BALANCE)', async () => {
+      jest.spyOn(service, 'getTreasuryUsdcBalanceMinor').mockResolvedValue(100); // Only $1.00 in treasury
+      jest.spyOn(service, 'getTreasuryGasBalance').mockResolvedValue({
+        balanceWei: parseUnits('1.0', 18),
+        balanceMatic: '1.0',
+        sufficient: true,
+      });
+
+      // Requesting $50 (5000 cents) against $1 treasury
+      await expect(
+        service.assertTreasuryPreflight(5000, 'LIVE'),
+      ).rejects.toThrow(/TREASURY_LOW_BALANCE/);
+
+      // In TEST mode, skips check
+      await expect(
+        service.assertTreasuryPreflight(5000, 'TEST'),
+      ).resolves.toBeUndefined();
+    });
+
+    it('1.6 Treasury Pre-flight: rejects LIVE withdrawal when treasury MATIC < MIN_MATIC_GAS_RESERVE (409 TREASURY_LOW_GAS)', async () => {
+      jest.spyOn(service, 'getTreasuryUsdcBalanceMinor').mockResolvedValue(100000); // $1,000 in treasury
+      jest.spyOn(service, 'getTreasuryGasBalance').mockResolvedValue({
+        balanceWei: parseUnits('0.001', 18),
+        balanceMatic: '0.001',
+        sufficient: false,
+      });
+
+      await expect(
+        service.assertTreasuryPreflight(5000, 'LIVE'),
+      ).rejects.toThrow(/TREASURY_LOW_GAS/);
+    });
   });
 });

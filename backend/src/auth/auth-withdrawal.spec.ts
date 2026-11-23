@@ -557,4 +557,60 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
       ).rejects.toThrow(ForbiddenException);
     });
   });
+
+  describe('1.6 Treasury Pre-Flight Check', () => {
+    let mockChain: any;
+    let authServiceWithChain: AuthService;
+
+    beforeEach(() => {
+      mockChain = {
+        assertTreasuryPreflight: jest.fn(),
+      };
+      authServiceWithChain = new AuthService(
+        mockPrisma,
+        mockTokenService,
+        mockLedger,
+        undefined,
+        mockChain,
+      );
+    });
+
+    it('1.6 DoD: stubbed low-balance treasury returns 409 TREASURY_LOW_BALANCE', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        wallets: [{ address: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81', status: 'ACTIVE' }],
+      });
+
+      mockChain.assertTreasuryPreflight.mockRejectedValue(
+        new ConflictException('TREASURY_LOW_BALANCE: Platform withdrawals temporarily paused for rebalancing'),
+      );
+
+      await expect(
+        authServiceWithChain.createWithdrawal('u1', {
+          amount: 50,
+          mode: 'LIVE',
+          destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        }),
+      ).rejects.toThrow(/TREASURY_LOW_BALANCE/);
+    });
+
+    it('1.6 DoD: stubbed low-gas treasury returns 409 TREASURY_LOW_GAS', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        wallets: [{ address: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81', status: 'ACTIVE' }],
+      });
+
+      mockChain.assertTreasuryPreflight.mockRejectedValue(
+        new ConflictException('TREASURY_LOW_GAS: Platform withdrawals temporarily paused for gas rebalancing'),
+      );
+
+      await expect(
+        authServiceWithChain.createWithdrawal('u1', {
+          amount: 50,
+          mode: 'LIVE',
+          destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        }),
+      ).rejects.toThrow(/TREASURY_LOW_GAS/);
+    });
+  });
 });
