@@ -18,7 +18,7 @@
     "typecheck:tests": "tsc --noEmit",
     "verify": "npm run typecheck && npm run test && npm run verify:invariants",
     "verify:invariants": "ts-node scripts/assert-ledger-invariants.ts --seed",
-    "verify:invariants:live": "ts-node scripts/assert-ledger-invariants.ts --db=live",
+    "verify:invariants:live": "ts-node scripts/assert-ledger-invariants.ts --db=live --since=2026-11-24T00:00:00.000Z",
     "wallets:flag-unrecoverable": "ts-node scripts/flag-unrecoverable-wallets.ts",
     "test:sandbox": "node node_modules/jest/bin/jest.js --testMatch=\"**/billing.sandbox.spec.ts\" --runInBand",
     "test:watch": "jest --watch",

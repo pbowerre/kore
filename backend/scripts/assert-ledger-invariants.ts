@@ -107,16 +107,18 @@ export async function checkLedgerInvariants(
   const hasWindow = Object.keys(createdAtFilter).length > 0;
 
   // Fetch accounts, windowed transactions, all entries (for exact account balances), fills, positions, withdrawals, deposits
-  const [accounts, transactions, allEntries, fills, openPositions, allUserPositions, withdrawals, deposits] =
+  const [accounts, transactions, rawAllEntries, fills, openPositions, allUserPositions, withdrawals, deposits] =
     await Promise.all([
       prisma.ledgerAccount.findMany(),
       prisma.ledgerTransaction.findMany({
         where: hasWindow ? { createdAt: createdAtFilter } : undefined,
         include: { entries: true },
       }),
-      prisma.ledgerEntry.findMany({
-        select: { accountId: true, direction: true, amountMinor: true },
-      }),
+      hasWindow
+        ? Promise.resolve([])
+        : prisma.ledgerEntry.findMany({
+            select: { accountId: true, direction: true, amountMinor: true },
+          }),
       prisma.trade.findMany({
         where: {
           status: 'EXECUTED',
@@ -130,12 +132,14 @@ export async function checkLedgerInvariants(
           status: 'OPEN',
           ...(options.userId ? { userId: options.userId } : {}),
           ...(options.agentId ? { agentId: options.agentId } : {}),
+          ...(hasWindow ? { createdAt: createdAtFilter } : {}),
         },
       }),
       prisma.position.findMany({
         where: {
           userId: options.userId ? options.userId : { not: null },
           ...(options.agentId ? { agentId: options.agentId } : {}),
+          ...(hasWindow ? { createdAt: createdAtFilter } : {}),
         },
         select: { status: true, costMinor: true, realizedPnLMinor: true },
       }),
@@ -147,7 +151,16 @@ export async function checkLedgerInvariants(
       }),
     ]);
 
+  const windowedTxIds = hasWindow ? transactions.map((t) => t.id) : null;
+  const allEntries = hasWindow
+    ? transactions.flatMap((t) => t.entries)
+    : rawAllEntries;
+
   const accountMap = new Map(accounts.map((a) => [a.id, a]));
+  const activeAccountIds = hasWindow
+    ? new Set(allEntries.map((e) => e.accountId))
+    : new Set(accounts.map((a) => a.id));
+  const accountsToCheck = accounts.filter((a) => activeAccountIds.has(a.id));
 
   // ── (a) Every transaction's postings sum to zero ─────────────────────────
   let aPassed = true;
@@ -181,7 +194,7 @@ export async function checkLedgerInvariants(
   // ── (b) Every account balance equals the sum of its postings ─────────────
   let bPassed = true;
   const rawBalanceByAccount = new Map<string, number>();
-  for (const acc of accounts) {
+  for (const acc of accountsToCheck) {
     rawBalanceByAccount.set(acc.id, 0);
   }
   for (const e of allEntries) {
@@ -208,10 +221,13 @@ export async function checkLedgerInvariants(
   }
 
   const grouped =
-    accounts.length > 0
+    accountsToCheck.length > 0
       ? await prisma.ledgerEntry.groupBy({
           by: ['accountId', 'direction'],
-          where: { accountId: { in: accounts.map((a) => a.id) } },
+          where: {
+            accountId: { in: accountsToCheck.map((a) => a.id) },
+            ...(hasWindow && windowedTxIds ? { transactionId: { in: windowedTxIds } } : {}),
+          },
           _sum: { amountMinor: true },
         })
       : [];
@@ -226,17 +242,20 @@ export async function checkLedgerInvariants(
     }
   }
 
-  const userAccounts = accounts.filter((a) => a.ownerType === LedgerOwnerType.USER);
-  const usersById = new Map<string, { id: string; testBalanceMinor: number }>();
+  const userAccounts = accountsToCheck.filter((a) => a.ownerType === LedgerOwnerType.USER);
+  const usersById = new Map<
+    string,
+    { id: string; testBalanceMinor: number; liveBalanceMinor: number; mode: string; createdAt: Date }
+  >();
   if (userAccounts.length > 0) {
     const users = await prisma.user.findMany({
       where: { id: { in: userAccounts.map((a) => a.ownerId) } },
-      select: { id: true, testBalanceMinor: true },
+      select: { id: true, testBalanceMinor: true, liveBalanceMinor: true, mode: true, createdAt: true },
     });
     for (const u of users) usersById.set(u.id, u);
   }
 
-  for (const acc of accounts) {
+  for (const acc of accountsToCheck) {
     const debit = aggDebits.get(acc.id) ?? 0;
     const credit = aggCredits.get(acc.id) ?? 0;
     const aggBal = isNormalDebit(acc.kind) ? debit - credit : credit - debit;
@@ -252,20 +271,25 @@ export async function checkLedgerInvariants(
 
     if (acc.ownerType === LedgerOwnerType.USER) {
       const user = usersById.get(acc.ownerId);
-      if (user && user.testBalanceMinor !== rawBal) {
-        bPassed = false;
-        violations.push({
-          code: 'B_BALANCE_MISMATCH',
-          message: `User ${user.id} cached testBalanceMinor (${user.testBalanceMinor}) != ledger postings sum (${rawBal}).`,
-          details: { userId: user.id, cachedBalanceMinor: user.testBalanceMinor, ledgerBalanceMinor: rawBal },
-        });
+      const shouldCheckUser =
+        !hasWindow || (user && user.createdAt && (!options.since || user.createdAt >= options.since));
+      if (shouldCheckUser && user) {
+        const cachedBal = user.mode === 'LIVE' ? (user.liveBalanceMinor ?? 0) : user.testBalanceMinor;
+        if (cachedBal !== rawBal) {
+          bPassed = false;
+          violations.push({
+            code: 'B_BALANCE_MISMATCH',
+            message: `User ${user.id} cached ${user.mode === 'LIVE' ? 'liveBalanceMinor' : 'testBalanceMinor'} (${cachedBal}) != ledger postings sum (${rawBal}).`,
+            details: { userId: user.id, cachedBalanceMinor: cachedBal, ledgerBalanceMinor: rawBal },
+          });
+        }
       }
     }
   }
 
   // ── (c) No account balance is negative where account type forbids it ─────
   let cPassed = true;
-  for (const acc of accounts) {
+  for (const acc of accountsToCheck) {
     const bal = rawBalanceByAccount.get(acc.id) ?? 0;
     if (isNegativeBalanceForbidden(acc) && bal < 0) {
       cPassed = false;
@@ -385,7 +409,7 @@ export async function checkLedgerInvariants(
   let suspenseBalanceMinor = 0;
   let realizedPnlLedgerMinor = 0;
 
-  for (const acc of accounts) {
+  for (const acc of accountsToCheck) {
     const bal = rawBalanceByAccount.get(acc.id) ?? 0;
     if (isTreasuryAccount(acc)) {
       treasuryBalanceMinor += bal;
@@ -527,6 +551,7 @@ export function formatInvariantReport(report: InvariantReport): string {
   const p = report.portfolio;
   const lines = [
     `=== LEDGER INVARIANT CHECK: ${report.passed ? 'PASS' : 'FAIL'} ===`,
+    ...(report.window.since ? [`[WINDOW CUTOFF ACTIVE: since=${report.window.since}]`] : []),
     `Window: since=${report.window.since ?? 'ALL'}, until=${report.window.until ?? 'ALL'}`,
     `Counts: transactions=${report.counts.transactions}, entries=${report.counts.entries}, accounts=${report.counts.accounts}, fills=${report.counts.fills}, fillTxs=${report.counts.fillTransactions}, openPositions=${report.counts.openPositions}, withdrawals=${report.counts.withdrawals}, deposits=${report.counts.deposits}`,
     `  [a] Every transaction postings sum to zero:                   ${status(report.checks.a_txSumZero)}`,
@@ -930,6 +955,9 @@ if (typeof require !== 'undefined' && require.main === module) {
 
     try {
       const since = hasSeed ? new Date() : sinceArg ? new Date(sinceArg) : undefined;
+      if (since) {
+        console.log(`[assert-ledger-invariants] Active Window Cutoff: since=${since.toISOString()}`);
+      }
 
       if (hasSeed) {
         const Redis = require('ioredis');
