@@ -51,11 +51,21 @@ export interface PhaseMetric {
   dbQueries: number;
 }
 
+export interface FeeReconcileCheck {
+  feeAccountId: string;
+  treasuryAccountId: string;
+  feeBalanceMinor: number;
+  totalFeesCredited: number;
+  treasuryBalanceMinor: number;
+  deltaMinor: number;
+}
+
 export interface ReconcileReport {
   totalUsersChecked: number;
   mismatchCount: number;
   mismatches: ReconcileMismatch[];
   positionMismatches?: PositionCostMismatch[];
+  feeCheck?: FeeReconcileCheck;
   metrics?: PhaseMetric[];
 }
 
@@ -1484,11 +1494,42 @@ export class LedgerService implements OnModuleInit {
       dbQueries: getCount() - qPos,
     });
 
+    // Phase: FEE-vs-treasury check (Step 2.3)
+    const tFee = performance.now();
+    const qFee = getCount();
+    const { treasury, fee } = await this.ensurePlatformAccounts(DEFAULT_CURRENCY);
+    const [feeBalanceMinor, treasuryBalanceMinor] = await Promise.all([
+      this.balanceOf(fee.id),
+      this.balanceOf(treasury.id),
+    ]);
+
+    const feeAggregate = await this.prisma.ledgerEntry.aggregate({
+      where: { accountId: fee.id, direction: LedgerEntryDirection.CREDIT },
+      _sum: { amountMinor: true },
+    });
+    const totalFeesCredited = feeAggregate._sum.amountMinor || 0;
+
+    const feeCheck: FeeReconcileCheck = {
+      feeAccountId: fee.id,
+      treasuryAccountId: treasury.id,
+      feeBalanceMinor,
+      totalFeesCredited,
+      treasuryBalanceMinor,
+      deltaMinor: feeBalanceMinor - totalFeesCredited,
+    };
+
+    metrics.push({
+      phase: 'FEE-vs-treasury check',
+      durationMs: performance.now() - tFee,
+      dbQueries: getCount() - qFee,
+    });
+
     return {
       totalUsersChecked: users.length,
       mismatchCount: mismatches.length,
       mismatches,
       positionMismatches,
+      feeCheck,
       metrics,
     };
   }

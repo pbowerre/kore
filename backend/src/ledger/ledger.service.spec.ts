@@ -797,6 +797,16 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
       );
     });
 
+    it('2.3 DoD: reconcile() includes FEE-vs-treasury check and validates fee balance delta', async () => {
+      const report = await ledger.reconcile();
+      expect(report.feeCheck).toBeDefined();
+      expect(report.feeCheck?.feeAccountId).toBeDefined();
+      expect(report.feeCheck?.treasuryAccountId).toBeDefined();
+      expect(typeof report.feeCheck?.feeBalanceMinor).toBe('number');
+      expect(typeof report.feeCheck?.totalFeesCredited).toBe('number');
+      expect(report.feeCheck?.deltaMinor).toBe(0);
+    });
+
     it('createWithdrawal is idempotent: double submit with same idempotencyKey produces only one posting and returns original record', async () => {
       const user = await prisma.user.create({
         data: {
