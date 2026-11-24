@@ -85,10 +85,10 @@ export class PolygonChainService implements OnModuleInit {
     const primary = primaryRpc || 'https://polygon-rpc.com';
     const transports = fallbackRpc
       ? [
-          http(primary, { retryCount: 0, timeout: 5_000 }),
-          http(fallbackRpc, { retryCount: 0, timeout: 5_000 }),
+          http(primary, { retryCount: 0, timeout: 2_000 }),
+          http(fallbackRpc, { retryCount: 0, timeout: 2_000 }),
         ]
-      : [http(primary, { retryCount: 0, timeout: 5_000 })];
+      : [http(primary, { retryCount: 0, timeout: 2_000 })];
 
     this.publicClient = createPublicClient({
       chain: polygon,
@@ -202,10 +202,10 @@ export class PolygonChainService implements OnModuleInit {
       const primary = primaryRpc || 'https://polygon-rpc.com';
       const transports = fallbackRpc
         ? [
-            http(primary, { retryCount: 0, timeout: 5_000 }),
-            http(fallbackRpc, { retryCount: 0, timeout: 5_000 }),
+            http(primary, { retryCount: 0, timeout: 2_000 }),
+            http(fallbackRpc, { retryCount: 0, timeout: 2_000 }),
           ]
-        : [http(primary, { retryCount: 0, timeout: 5_000 })];
+        : [http(primary, { retryCount: 0, timeout: 2_000 })];
 
       this.walletClient = createWalletClient({
         account: treasuryAccount,
@@ -1287,3 +1287,4 @@ export class PolygonChainService implements OnModuleInit {
     };
   }
 }
+
