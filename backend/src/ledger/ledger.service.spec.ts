@@ -592,10 +592,11 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
       await ledger.deposit(user.id, 50000);
 
       const userAccount = await ledger.getOrCreateUserCashAccount(user.id);
-      const { suspense } = await ledger.ensurePlatformAccounts('USD');
+      const { fee, suspense } = await ledger.ensurePlatformAccounts('USD');
 
       const initialUserBal = await ledger.balanceOf(userAccount.id);
       const initialSuspenseBal = await ledger.balanceOf(suspense.id);
+      const initialFeeBal = await ledger.balanceOf(fee.id);
 
       const idempotencyKey = `w-key-${Date.now()}`;
       const { withdrawal, transaction } = await ledger.createWithdrawal({
@@ -616,9 +617,11 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
       const afterUserBal = await ledger.balanceOf(userAccount.id);
       expect(afterUserBal).toBe(initialUserBal - 10000);
 
-      // Suspense balance increased by gross (10000)
+      // Suspense balance increased by net (9800)
       const afterSuspenseBal = await ledger.balanceOf(suspense.id);
-      expect(afterSuspenseBal).toBe(initialSuspenseBal + 10000);
+      expect(afterSuspenseBal).toBe(initialSuspenseBal + 9800);
+      const afterFeeBal = await ledger.balanceOf(fee.id);
+      expect(afterFeeBal).toBe(initialFeeBal + 200);
 
       // User cached balance decremented
       const reloadedUser = await prisma.user.findUnique({ where: { id: user.id } });
@@ -671,13 +674,18 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
       const postTreasury = await ledger.balanceOf(treasury.id);
       const postFee = await ledger.balanceOf(fee.id);
 
-      // Suspense debited gross
-      expect(postSuspense).toBe(preSuspense - 20000);
+      // Suspense debited net
+      expect(postSuspense).toBe(preSuspense - 19500);
       // Treasury credited net (balance reduced by net payout)
       expect(postTreasury).toBe(preTreasury - 19500);
-      // Fee credited fee (balance increased by fee) - non-zero FEE posting asserted
-      expect(postFee).toBe(preFee + 500);
-      const feePosting = settleTx.entries.find((e) => e.accountId === fee.id);
+      // Fee retains credit from reserve (non-zero FEE account after settle)
+      expect(postFee).toBe(preFee);
+      expect(postFee).toBeGreaterThanOrEqual(500);
+      const reserveTx = await prisma.ledgerTransaction.findUnique({
+        where: { idempotencyKey: `withdraw:reserve:${withdrawal.idempotencyKey}` },
+        include: { entries: true },
+      });
+      const feePosting = reserveTx!.entries.find((e) => e.accountId === fee.id);
       expect(feePosting).toBeDefined();
       expect(feePosting?.amountMinor).toBe(500);
       expect(feePosting?.direction).toBe('CREDIT');
@@ -727,10 +735,10 @@ describe('Ledger Core (Step 1.4 — Invariants & Double-Entry Verification)', ()
 
       // User re-credited gross (15000)
       expect(postUser).toBe(preUser + 15000);
-      // Suspense debited gross (15000)
-      expect(postSuspense).toBe(preSuspense - 15000);
-      // Fee retains zero
-      expect(postFee).toBe(preFee);
+      // Suspense debited net (14600)
+      expect(postSuspense).toBe(preSuspense - 14600);
+      // Fee debited fee (400) back to pre-reserve level
+      expect(postFee).toBe(preFee - 400);
 
       // User cache restored
       const reloaded = await prisma.user.findUnique({ where: { id: user.id } });

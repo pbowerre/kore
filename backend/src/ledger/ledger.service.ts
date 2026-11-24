@@ -911,7 +911,7 @@ export class LedgerService implements OnModuleInit {
       throw new BadRequestException('Destination address is required.');
     }
 
-    const { suspense } = await this.ensurePlatformAccounts(currency);
+    const { fee, suspense } = await this.ensurePlatformAccounts(currency);
     const userAccount = await this.getOrCreateUserCashAccount(userId, currency);
 
     return await this.prisma.$transaction(async (tx) => {
@@ -953,7 +953,28 @@ export class LedgerService implements OnModuleInit {
         },
       });
 
-      // 4. Post reserve transaction: DEBIT user cash (gross), CREDIT suspense (gross)
+      // 4. Post reserve transaction: DEBIT user cash (gross), CREDIT suspense (net), [CREDIT fee (fee)]
+      const reserveEntries: Prisma.LedgerEntryUncheckedCreateWithoutTransactionInput[] = [
+        {
+          accountId: userAccount.id,
+          direction: LedgerEntryDirection.DEBIT,
+          amountMinor: grossAmountMinor,
+        },
+        {
+          accountId: suspense.id,
+          direction: LedgerEntryDirection.CREDIT,
+          amountMinor: netMinor,
+        },
+      ];
+
+      if (feeMinor > 0) {
+        reserveEntries.push({
+          accountId: fee?.id || 'fee',
+          direction: LedgerEntryDirection.CREDIT,
+          amountMinor: feeMinor,
+        });
+      }
+
       const ledgerTx = await tx.ledgerTransaction.create({
         data: {
           idempotencyKey: `withdraw:reserve:${idempotencyKey}`,
@@ -961,18 +982,7 @@ export class LedgerService implements OnModuleInit {
           refType: 'WITHDRAW_RESERVE',
           refId: withdrawal.id,
           entries: {
-            create: [
-              {
-                accountId: userAccount.id,
-                direction: LedgerEntryDirection.DEBIT,
-                amountMinor: grossAmountMinor,
-              },
-              {
-                accountId: suspense.id,
-                direction: LedgerEntryDirection.CREDIT,
-                amountMinor: grossAmountMinor,
-              },
-            ],
+            create: reserveEntries,
           },
         },
         include: { entries: true },
@@ -1034,12 +1044,12 @@ export class LedgerService implements OnModuleInit {
         },
       });
 
-      // Build settle entries: DEBIT suspense (gross), CREDIT treasury (net), [CREDIT fee (fee)]
+      // Build settle entries: DEBIT suspense (net), CREDIT treasury (net)
       const entries: Prisma.LedgerEntryUncheckedCreateWithoutTransactionInput[] = [
         {
           accountId: suspense.id,
           direction: LedgerEntryDirection.DEBIT,
-          amountMinor: withdrawal.amountMinor,
+          amountMinor: withdrawal.netMinor,
         },
         {
           accountId: treasury.id,
@@ -1047,14 +1057,6 @@ export class LedgerService implements OnModuleInit {
           amountMinor: withdrawal.netMinor,
         },
       ];
-
-      if (withdrawal.feeMinor > 0) {
-        entries.push({
-          accountId: fee.id,
-          direction: LedgerEntryDirection.CREDIT,
-          amountMinor: withdrawal.feeMinor,
-        });
-      }
 
       const ledgerTx = await tx.ledgerTransaction.create({
         data: {
@@ -1093,7 +1095,7 @@ export class LedgerService implements OnModuleInit {
     failureReason: string = 'Withdrawal failed',
     currency: string = DEFAULT_CURRENCY,
   ): Promise<{ withdrawal: Withdrawal; transaction: LedgerTransaction }> {
-    const { suspense } = await this.ensurePlatformAccounts(currency);
+    const { fee, suspense } = await this.ensurePlatformAccounts(currency);
 
     return await this.prisma.$transaction(async (tx) => {
       const withdrawal = await tx.withdrawal.findUnique({
@@ -1128,7 +1130,28 @@ export class LedgerService implements OnModuleInit {
         },
       });
 
-      // Post fail reversal: DEBIT suspense (gross), CREDIT user cash (gross)
+      // Post fail reversal: DEBIT suspense (net), [DEBIT fee (fee)], CREDIT user cash (gross)
+      const failEntries: Prisma.LedgerEntryUncheckedCreateWithoutTransactionInput[] = [
+        {
+          accountId: suspense.id,
+          direction: LedgerEntryDirection.DEBIT,
+          amountMinor: withdrawal.netMinor,
+        },
+        {
+          accountId: userAccount.id,
+          direction: LedgerEntryDirection.CREDIT,
+          amountMinor: withdrawal.amountMinor,
+        },
+      ];
+
+      if (withdrawal.feeMinor > 0) {
+        failEntries.push({
+          accountId: fee?.id || 'fee',
+          direction: LedgerEntryDirection.DEBIT,
+          amountMinor: withdrawal.feeMinor,
+        });
+      }
+
       const ledgerTx = await tx.ledgerTransaction.create({
         data: {
           idempotencyKey: `withdraw:fail:${withdrawal.idempotencyKey}`,
@@ -1136,18 +1159,7 @@ export class LedgerService implements OnModuleInit {
           refType: 'WITHDRAW_FAIL',
           refId: withdrawal.id,
           entries: {
-            create: [
-              {
-                accountId: suspense.id,
-                direction: LedgerEntryDirection.DEBIT,
-                amountMinor: withdrawal.amountMinor,
-              },
-              {
-                accountId: userAccount.id,
-                direction: LedgerEntryDirection.CREDIT,
-                amountMinor: withdrawal.amountMinor,
-              },
-            ],
+            create: failEntries,
           },
         },
         include: { entries: true },

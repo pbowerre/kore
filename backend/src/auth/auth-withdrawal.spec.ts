@@ -338,7 +338,7 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
 
       const realLedgerService = new LedgerService(mockPrisma as any);
       mockPrisma.$transaction = jest.fn().mockImplementation(async (cb: any) => cb(mockPrismaTx));
-      jest.spyOn(realLedgerService, 'ensurePlatformAccounts').mockResolvedValue({ suspense: { id: 'suspense-acc' } } as any);
+      jest.spyOn(realLedgerService, 'ensurePlatformAccounts').mockResolvedValue({ fee: { id: 'fee-acc' }, suspense: { id: 'suspense-acc' } } as any);
       jest.spyOn(realLedgerService, 'getOrCreateUserCashAccount').mockResolvedValue({ id: 'user-cash-acc' } as any);
       jest.spyOn(realLedgerService, 'balanceOf').mockResolvedValue(10000);
 
@@ -386,7 +386,7 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
       };
       const realLedgerService = new LedgerService(mockPrisma as any);
       mockPrisma.$transaction = jest.fn().mockImplementation(async (cb: any) => cb(mockPrismaTx));
-      jest.spyOn(realLedgerService, 'ensurePlatformAccounts').mockResolvedValue({ suspense: { id: 'suspense-acc' } } as any);
+      jest.spyOn(realLedgerService, 'ensurePlatformAccounts').mockResolvedValue({ fee: { id: 'fee-acc' }, suspense: { id: 'suspense-acc' } } as any);
       jest.spyOn(realLedgerService, 'getOrCreateUserCashAccount').mockResolvedValue({ id: 'user-cash-acc' } as any);
 
       await expect(
@@ -884,6 +884,152 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
           if (prevBypassOld !== undefined) process.env.BYPASS_WITHDRAWAL_PASSWORD = prevBypassOld;
           else delete process.env.BYPASS_WITHDRAWAL_PASSWORD;
         }
+      });
+    });
+
+    describe('5. Fee Path Through Real HTTP (1.1-1.3 DoD)', () => {
+      let testCtx: any;
+      let realApp: any;
+      let realPrisma: any;
+      let realLedger: LedgerService;
+      let testUser: any;
+      let jwtToken: string;
+      const testPassword = 'SecurePassword2026!';
+
+      beforeAll(async () => {
+        const { createTestDb } = require('../../test/test-db');
+        const { Test } = require('@nestjs/testing');
+        const { ValidationPipe } = require('@nestjs/common');
+        const { PrismaService } = require('../prisma/prisma.service');
+        const { TokenService } = require('./token.service');
+        const { hashPassword } = require('./password.util');
+        const { signAccessToken } = require('./jwt.util');
+        const { JwtAuthGuard } = require('./guards/jwt-auth.guard');
+        const { RolesGuard } = require('./guards/roles.guard');
+        const { OwnershipGuard } = require('./guards/ownership.guard');
+
+        testCtx = await createTestDb();
+        realPrisma = testCtx.prisma;
+        realLedger = new LedgerService(realPrisma);
+        const tokenService = new TokenService(realPrisma);
+        const realAuth = new AuthService(realPrisma, tokenService, realLedger);
+
+        const { PolygonChainService } = require('../chain/polygon-chain.service');
+        const moduleRef = await Test.createTestingModule({
+          controllers: [AuthController],
+          providers: [
+            { provide: AuthService, useValue: realAuth },
+            { provide: PolygonChainService, useValue: { assertTreasuryPreflight: jest.fn().mockResolvedValue(undefined) } },
+            { provide: PrismaService, useValue: realPrisma },
+            { provide: TokenService, useValue: tokenService },
+            { provide: LedgerService, useValue: realLedger },
+            JwtAuthGuard,
+            RolesGuard,
+            OwnershipGuard,
+          ],
+        }).compile();
+
+        realApp = moduleRef.createNestApplication();
+        realApp.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+        await realApp.init();
+
+        const email = `http-fee-test-${Date.now()}@koremarkets.internal`;
+        const hashed = await hashPassword(testPassword);
+        testUser = await realPrisma.user.create({
+          data: {
+            email,
+            password: hashed,
+            passwordAlgo: 'argon2id',
+            name: 'HTTP Fee User',
+            plan: 'FREE',
+            mode: 'TEST',
+          },
+        });
+
+        jwtToken = signAccessToken({
+          sub: testUser.id,
+          role: 'USER',
+        });
+
+        // Deposit $50.00 (5,000 cents)
+        await realLedger.deposit(testUser.id, 5000);
+      }, 30000);
+
+      afterAll(async () => {
+        if (realApp) await realApp.close();
+        if (testCtx) await testCtx.cleanup();
+      });
+
+      it('DoD: calls POST /users/:id/withdraw via supertest, asserts feeMinor=40, netMinor=1960, and non-zero FEE posting after settle', async () => {
+        const supertest = require('supertest');
+        const req = (supertest.default || supertest)(realApp.getHttpServer());
+
+        const idempKey = `http-withdraw-${Date.now()}`;
+        const destAddress = '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81';
+
+        // 1.1 Call POST /users/:id/withdraw via supertest for 2,000 cents ($20.00)
+        const res = await req
+          .post(`/users/${testUser.id}/withdraw`)
+          .set('Authorization', `Bearer ${jwtToken}`)
+          .set('Idempotency-Key', idempKey)
+          .send({
+            amount: 20,
+            destinationAddress: destAddress,
+            password: testPassword,
+            mode: 'TEST',
+          });
+
+        expect(res.status).toBe(201);
+        expect(res.body.success).toBe(true);
+
+        // 1.2 Assert response contains feeMinor=40 and netMinor=1960
+        expect(res.body.feeMinor).toBe(40);
+        expect(res.body.netMinor).toBe(1960);
+        expect(res.body.withdrawal.feeMinor).toBe(40);
+        expect(res.body.withdrawal.netMinor).toBe(1960);
+
+        // 1.3 Assert postings: USER_CASH -2000, WITHDRAWAL_SUSPENSE +1960, FEE +40
+        const withdrawalId = res.body.withdrawal.id;
+        const scopedKey = `user:${testUser.id}:idemp:${idempKey}`;
+        const reserveTx = await realPrisma.ledgerTransaction.findUnique({
+          where: { idempotencyKey: `withdraw:reserve:${scopedKey}` },
+          include: { entries: true },
+        });
+
+        expect(reserveTx).toBeDefined();
+        const userCashAcc = await realLedger.getOrCreateUserCashAccount(testUser.id);
+        const { fee: feeAcc, suspense: suspenseAcc } = await realLedger.ensurePlatformAccounts('USD');
+
+        const userEntry = reserveTx.entries.find((e: any) => e.accountId === userCashAcc.id);
+        const suspenseEntry = reserveTx.entries.find((e: any) => e.accountId === suspenseAcc.id);
+        const feeEntry = reserveTx.entries.find((e: any) => e.accountId === feeAcc.id);
+
+        expect(userEntry).toBeDefined();
+        expect(userEntry.amountMinor).toBe(2000);
+        expect(userEntry.direction).toBe('DEBIT');
+
+        expect(suspenseEntry).toBeDefined();
+        expect(suspenseEntry.amountMinor).toBe(1960);
+        expect(suspenseEntry.direction).toBe('CREDIT');
+
+        expect(feeEntry).toBeDefined();
+        expect(feeEntry.amountMinor).toBe(40);
+        expect(feeEntry.direction).toBe('CREDIT');
+
+        // Settle withdrawal
+        const settleRes = await realLedger.settleWithdrawal(withdrawalId);
+        expect(settleRes.withdrawal.status).toBe('SETTLED');
+
+        // FEE account must be non-zero after settle
+        const feeBalanceAfterSettle = await realLedger.balanceOf(feeAcc.id);
+        expect(feeBalanceAfterSettle).toBeGreaterThanOrEqual(40);
+
+        // Non-zero FEE posting exists on ledger
+        const feeEntries = await realPrisma.ledgerEntry.findMany({
+          where: { accountId: feeAcc.id },
+        });
+        expect(feeEntries.length).toBeGreaterThanOrEqual(1);
+        expect(feeEntries.some((e: any) => e.amountMinor === 40 && e.direction === 'CREDIT')).toBe(true);
       });
     });
   });
