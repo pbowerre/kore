@@ -974,15 +974,20 @@ describe('PolygonChainService (Phase B On-Chain Integration)', () => {
 
       const fallbackClient = createPublicClient({
         chain: polygon,
-        transport: fallback([t1, t2], { retryCount: 0 }),
+        transport: fallback([t1, t2], { rank: false, retryCount: 1, retryDelay: 50 }),
       }) as PublicClient;
 
       service.setClients(fallbackClient);
 
+      const start = Date.now();
       const blockNumber = await service.getPublicClient().getBlockNumber();
+      const elapsedMs = Date.now() - start;
+
       expect(blockNumber).toBe(1024n);
       expect(callCountPrimary).toBeGreaterThanOrEqual(1);
       expect(callCountFallback).toBe(1);
+      // 5.3: Extend failover test to assert failover completes in under ~2s
+      expect(elapsedMs).toBeLessThan(2000);
     });
   });
 });

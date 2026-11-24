@@ -84,12 +84,15 @@ export class PolygonChainService implements OnModuleInit {
 
     const primary = primaryRpc || 'https://polygon-rpc.com';
     const transports = fallbackRpc
-      ? [http(primary, { retryCount: 3, timeout: 10_000 }), http(fallbackRpc, { retryCount: 3, timeout: 10_000 })]
-      : [http(primary, { retryCount: 3, timeout: 10_000 })];
+      ? [
+          http(primary, { retryCount: 0, timeout: 5_000 }),
+          http(fallbackRpc, { retryCount: 0, timeout: 5_000 }),
+        ]
+      : [http(primary, { retryCount: 0, timeout: 5_000 })];
 
     this.publicClient = createPublicClient({
       chain: polygon,
-      transport: fallback(transports),
+      transport: fallback(transports, { rank: false, retryCount: 1, retryDelay: 50 }),
     }) as PublicClient;
   }
 
@@ -198,13 +201,16 @@ export class PolygonChainService implements OnModuleInit {
       const fallbackRpc = process.env.POLYGON_RPC_FALLBACK_URL;
       const primary = primaryRpc || 'https://polygon-rpc.com';
       const transports = fallbackRpc
-        ? [http(primary, { retryCount: 3, timeout: 10_000 }), http(fallbackRpc, { retryCount: 3, timeout: 10_000 })]
-        : [http(primary, { retryCount: 3, timeout: 10_000 })];
+        ? [
+            http(primary, { retryCount: 0, timeout: 5_000 }),
+            http(fallbackRpc, { retryCount: 0, timeout: 5_000 }),
+          ]
+        : [http(primary, { retryCount: 0, timeout: 5_000 })];
 
       this.walletClient = createWalletClient({
         account: treasuryAccount,
         chain: polygon,
-        transport: fallback(transports),
+        transport: fallback(transports, { rank: false, retryCount: 1, retryDelay: 50 }),
       });
       this.logger.log(`Initialized Treasury wallet client: ${treasuryAccount.address}`);
     } catch (err: any) {
