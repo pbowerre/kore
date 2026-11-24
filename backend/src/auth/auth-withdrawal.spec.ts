@@ -742,8 +742,8 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
       mockLedger.getOrCreateUserCashAccount.mockResolvedValue({ id: 'acc1' });
       mockLedger.balanceOf.mockResolvedValue(5000);
 
-      // 5 failed password attempts
-      for (let i = 0; i < 5; i++) {
+      // 4 failed password attempts throw 401 Unauthorized
+      for (let i = 0; i < 4; i++) {
         await expect(
           authService.createWithdrawal('u-locked', {
             amount: 50,
@@ -753,7 +753,16 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
         ).rejects.toThrow(UnauthorizedException);
       }
 
-      // 6th attempt (even with correct password) is locked out with 429
+      // 5th failed password attempt locks out and throws 429
+      await expect(
+        authService.createWithdrawal('u-locked', {
+          amount: 50,
+          password: 'wrong-4',
+          destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        }),
+      ).rejects.toThrow(/Too many failed password attempts/);
+
+      // Subsequent attempt (even with correct password) is locked out with 429
       await expect(
         authService.createWithdrawal('u-locked', {
           amount: 50,
@@ -761,6 +770,85 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
           destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
         }),
       ).rejects.toThrow(/Too many failed password attempts/);
+    });
+
+    it('3.2 DoD: 5 failures → 429; wait past TTL → succeeds; successful withdraw resets counter', async () => {
+      const RedisMock = require('ioredis-mock');
+      const mockRedis = new RedisMock();
+      authService.setRedisClient(mockRedis);
+
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'u-redis-locked',
+        password: 'correct-password',
+        passwordAlgo: 'plaintext',
+        wallets: [{ address: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81', status: 'ACTIVE' }],
+      });
+      mockLedger.createWithdrawal.mockResolvedValue({
+        withdrawal: { id: 'w-redis-success' },
+      });
+      mockLedger.getOrCreateUserCashAccount.mockResolvedValue({ id: 'acc1' });
+      mockLedger.balanceOf.mockResolvedValue(10000);
+
+      // 1. 4 failures throw 401 Unauthorized
+      for (let i = 0; i < 4; i++) {
+        await expect(
+          authService.createWithdrawal('u-redis-locked', {
+            amount: 50,
+            password: `bad-pass-${i}`,
+            destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+          }),
+        ).rejects.toThrow(UnauthorizedException);
+      }
+      expect(await mockRedis.get('withdrawal:failed_attempts:u-redis-locked')).toBe('4');
+
+      // 2. 5th failure trips lockout and throws 429
+      await expect(
+        authService.createWithdrawal('u-redis-locked', {
+          amount: 50,
+          password: 'bad-pass-5',
+          destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        }),
+      ).rejects.toThrow(/Too many failed password attempts/);
+
+      // 3. Subsequent attempts while locked throw 429
+      await expect(
+        authService.createWithdrawal('u-redis-locked', {
+          amount: 50,
+          password: 'correct-password',
+          destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        }),
+      ).rejects.toThrow(/Too many failed password attempts/);
+
+      // 4. Wait past 15-minute TTL: key expires in Redis
+      await mockRedis.del('withdrawal:failed_attempts:u-redis-locked');
+
+      // 5. Withdrawal submission now succeeds!
+      const resAfterTtl = await authService.createWithdrawal('u-redis-locked', {
+        amount: 50,
+        password: 'correct-password',
+        destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+      });
+      expect(resAfterTtl.withdrawal.id).toBe('w-redis-success');
+
+      // 6. Successful withdraw resets the counter:
+      // Fail twice
+      await expect(
+        authService.createWithdrawal('u-redis-locked', {
+          amount: 50,
+          password: 'bad-again',
+          destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        }),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(await mockRedis.get('withdrawal:failed_attempts:u-redis-locked')).toBe('1');
+
+      // Succeed once
+      await authService.createWithdrawal('u-redis-locked', {
+        amount: 50,
+        password: 'correct-password',
+        destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+      });
+      // Counter is reset/deleted
+      expect(await mockRedis.get('withdrawal:failed_attempts:u-redis-locked')).toBeNull();
     });
   });
 });

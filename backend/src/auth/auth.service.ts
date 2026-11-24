@@ -18,6 +18,7 @@ import { LedgerService } from '../ledger/ledger.service';
 import { TokenService } from './token.service';
 import { WalletDerivationService } from '../wallet/wallet-derivation.service';
 import { PolygonChainService } from '../chain/polygon-chain.service';
+import { RedisService } from '../redis/redis.service';
 import { validatePassword, hashPassword, verifyPassword } from './password.util';
 import { Role } from '@prisma/client';
 
@@ -28,7 +29,8 @@ export const TEST_MODE_LIFETIME_CAP_MINOR = 50_000 * 100; // $50,000 lifetime in
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private static depositMutexMap = new Map<string, Promise<any>>();
-  private readonly withdrawalLockouts = new Map<string, { failedAttempts: number; lockedUntil: number }>();
+  private redisClient: any = null;
+  private readonly fallbackLockouts = new Map<string, { count: number; expiresAt: number }>();
   private ledger: LedgerService;
   private tokenService: TokenService;
   private walletDerivation: WalletDerivationService;
@@ -40,11 +42,92 @@ export class AuthService {
     @Optional() ledgerService?: LedgerService,
     @Optional() walletDerivation?: WalletDerivationService,
     @Optional() polygonChainService?: PolygonChainService,
+    @Optional() private readonly redisService?: RedisService,
   ) {
     this.tokenService = tokenService || new TokenService(this.prisma);
     this.ledger = ledgerService || new LedgerService(this.prisma);
     this.walletDerivation = walletDerivation || new WalletDerivationService(this.prisma);
     this.polygonChainService = polygonChainService;
+  }
+
+  setRedisClient(client: any) {
+    this.redisClient = client;
+  }
+
+  private async getRedis(): Promise<any> {
+    if (this.redisClient) return this.redisClient;
+    if (this.redisService) {
+      try {
+        const client = this.redisService.getClient();
+        if (client) return client;
+      } catch {}
+    }
+    return null;
+  }
+
+  async getFailedWithdrawalAttempts(userId: string): Promise<number> {
+    const lockKey = `withdrawal:failed_attempts:${userId}`;
+    const redis = await this.getRedis();
+    if (redis) {
+      try {
+        const val = await redis.get(lockKey);
+        return Number(val || 0);
+      } catch {}
+    }
+    const mem = this.fallbackLockouts.get(userId);
+    if (mem && mem.expiresAt > Date.now()) {
+      return mem.count;
+    }
+    return 0;
+  }
+
+  async getLockoutRemainingTtlSec(userId: string): Promise<number> {
+    const lockKey = `withdrawal:failed_attempts:${userId}`;
+    const redis = await this.getRedis();
+    if (redis) {
+      try {
+        const ttl = await redis.ttl(lockKey);
+        if (ttl > 0) return ttl;
+      } catch {}
+    }
+    const mem = this.fallbackLockouts.get(userId);
+    if (mem && mem.expiresAt > Date.now()) {
+      return Math.max(1, Math.ceil((mem.expiresAt - Date.now()) / 1000));
+    }
+    return 900;
+  }
+
+  async recordFailedWithdrawalAttempt(userId: string): Promise<number> {
+    const lockKey = `withdrawal:failed_attempts:${userId}`;
+    const redis = await this.getRedis();
+    if (redis) {
+      try {
+        const count = await redis.incr(lockKey);
+        if (count === 1) {
+          await redis.expire(lockKey, 900); // 15-minute TTL
+        }
+        return count;
+      } catch {}
+    }
+    const now = Date.now();
+    const mem = this.fallbackLockouts.get(userId);
+    const count = (mem && mem.expiresAt > now ? mem.count : 0) + 1;
+    this.fallbackLockouts.set(userId, {
+      count,
+      expiresAt: now + 900 * 1000,
+    });
+    return count;
+  }
+
+  async resetFailedWithdrawalAttempts(userId: string): Promise<void> {
+    const lockKey = `withdrawal:failed_attempts:${userId}`;
+    const redis = await this.getRedis();
+    if (redis) {
+      try {
+        await redis.del(lockKey);
+      } catch {}
+    }
+    this.fallbackLockouts.delete(userId);
   }
 
   sanitizeUser(user: any) {
@@ -624,11 +707,10 @@ export class AuthService {
         throw new UnauthorizedException('Password re-authentication is required to submit a withdrawal.');
       }
 
-      // C.2: Check lockout from N failed attempts
-      const lockKey = userId;
-      const lockout = this.withdrawalLockouts.get(lockKey);
-      if (lockout && lockout.lockedUntil > Date.now()) {
-        const remainingSec = Math.ceil((lockout.lockedUntil - Date.now()) / 1000);
+      // 3.1: Check Redis-backed lockout from failed attempts (15-min TTL)
+      const failedAttempts = await this.getFailedWithdrawalAttempts(userId);
+      if (failedAttempts >= 5) {
+        const remainingSec = await this.getLockoutRemainingTtlSec(userId);
         throw new HttpException(
           `Too many failed password attempts. Withdrawal locked for ${remainingSec}s.`,
           HttpStatus.TOO_MANY_REQUESTS,
@@ -642,21 +724,17 @@ export class AuthService {
         valid = user.password === params.password;
       }
       if (!valid) {
-        const currentFails = (lockout?.failedAttempts || 0) + 1;
+        const currentFails = await this.recordFailedWithdrawalAttempt(userId);
         if (currentFails >= 5) {
-          this.withdrawalLockouts.set(lockKey, {
-            failedAttempts: currentFails,
-            lockedUntil: Date.now() + 15 * 60 * 1000,
-          });
-        } else {
-          this.withdrawalLockouts.set(lockKey, {
-            failedAttempts: currentFails,
-            lockedUntil: 0,
-          });
+          const remainingSec = await this.getLockoutRemainingTtlSec(userId);
+          throw new HttpException(
+            `Too many failed password attempts. Withdrawal locked for ${remainingSec}s.`,
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
         }
         throw new UnauthorizedException('Invalid password for withdrawal re-authentication.');
       }
-      this.withdrawalLockouts.delete(lockKey);
+      await this.resetFailedWithdrawalAttempts(userId);
     }
 
     const dest =
