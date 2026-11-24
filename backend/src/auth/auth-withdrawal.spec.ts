@@ -850,5 +850,41 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
       // Counter is reset/deleted
       expect(await mockRedis.get('withdrawal:failed_attempts:u-redis-locked')).toBeNull();
     });
+
+    describe('4. Bypass Flag Boot Enforcement & Logging', () => {
+      it('4.1 DoD: logs WITHDRAWAL_PASSWORD_BYPASS at boot, always', () => {
+        const logSpy = jest.spyOn((authService as any).logger, 'log').mockImplementation();
+        process.env.WITHDRAWAL_PASSWORD_BYPASS = 'false';
+        authService.checkWithdrawalPasswordBypassConfig();
+        expect(logSpy).toHaveBeenCalledWith('WITHDRAWAL_PASSWORD_BYPASS=false');
+
+        process.env.WITHDRAWAL_PASSWORD_BYPASS = 'true';
+        authService.checkWithdrawalPasswordBypassConfig();
+        expect(logSpy).toHaveBeenCalledWith('WITHDRAWAL_PASSWORD_BYPASS=true');
+        logSpy.mockRestore();
+      });
+
+      it('4.2 DoD: fails boot in NODE_ENV=production if WITHDRAWAL_PASSWORD_BYPASS is unset', () => {
+        const prevEnv = process.env.NODE_ENV;
+        const prevBypass = process.env.WITHDRAWAL_PASSWORD_BYPASS;
+        const prevBypassOld = process.env.BYPASS_WITHDRAWAL_PASSWORD;
+
+        try {
+          process.env.NODE_ENV = 'production';
+          delete process.env.WITHDRAWAL_PASSWORD_BYPASS;
+          delete process.env.BYPASS_WITHDRAWAL_PASSWORD;
+
+          expect(() => {
+            authService.checkWithdrawalPasswordBypassConfig();
+          }).toThrow(/FATAL: WITHDRAWAL_PASSWORD_BYPASS must be explicitly configured in production/);
+        } finally {
+          process.env.NODE_ENV = prevEnv;
+          if (prevBypass !== undefined) process.env.WITHDRAWAL_PASSWORD_BYPASS = prevBypass;
+          else delete process.env.WITHDRAWAL_PASSWORD_BYPASS;
+          if (prevBypassOld !== undefined) process.env.BYPASS_WITHDRAWAL_PASSWORD = prevBypassOld;
+          else delete process.env.BYPASS_WITHDRAWAL_PASSWORD;
+        }
+      });
+    });
   });
 });

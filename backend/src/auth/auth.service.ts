@@ -8,6 +8,7 @@ import {
   HttpStatus,
   Optional,
   Logger,
+  OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'crypto';
@@ -26,7 +27,7 @@ export const DEPOSIT_DAILY_CAP_MINOR = 10_000 * 100; // $10,000/day
 export const TEST_MODE_LIFETIME_CAP_MINOR = 50_000 * 100; // $50,000 lifetime in test mode
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   private readonly logger = new Logger(AuthService.name);
   private static depositMutexMap = new Map<string, Promise<any>>();
   private redisClient: any = null;
@@ -48,6 +49,29 @@ export class AuthService {
     this.ledger = ledgerService || new LedgerService(this.prisma);
     this.walletDerivation = walletDerivation || new WalletDerivationService(this.prisma);
     this.polygonChainService = polygonChainService;
+  }
+
+  onModuleInit() {
+    this.checkWithdrawalPasswordBypassConfig();
+  }
+
+  checkWithdrawalPasswordBypassConfig(): boolean {
+    const isProd = process.env.NODE_ENV === 'production';
+    const rawVal = process.env.WITHDRAWAL_PASSWORD_BYPASS ?? process.env.BYPASS_WITHDRAWAL_PASSWORD;
+
+    if (isProd && (rawVal === undefined || rawVal.trim() === '')) {
+      throw new Error(
+        'FATAL: WITHDRAWAL_PASSWORD_BYPASS must be explicitly configured in production (e.g. false).',
+      );
+    }
+
+    const isBypassed = rawVal === 'true';
+    this.logger.log(`WITHDRAWAL_PASSWORD_BYPASS=${isBypassed}`);
+    return isBypassed;
+  }
+
+  isWithdrawalPasswordBypassed(): boolean {
+    return this.checkWithdrawalPasswordBypassConfig();
   }
 
   setRedisClient(client: any) {
@@ -701,7 +725,7 @@ export class AuthService {
     }
 
     // 2.1: Withdrawal re-auth: verify password re-entry
-    const bypassPassword = process.env.BYPASS_WITHDRAWAL_PASSWORD === 'true';
+    const bypassPassword = this.isWithdrawalPasswordBypassed();
     if (!bypassPassword) {
       if (!params.password) {
         throw new UnauthorizedException('Password re-authentication is required to submit a withdrawal.');
