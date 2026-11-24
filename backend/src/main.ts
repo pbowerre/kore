@@ -7,6 +7,11 @@ import { configureAppMiddleware } from './common/middleware.config';
 import { AppModule } from './app.module';
 import { validateEnv } from './config/env.schema';
 
+// Ensure BigInt values (e.g. 6dp dustUnits or amountUnits) serialize as strings in Express JSON responses
+(BigInt.prototype as any).toJSON = function () {
+  return this.toString();
+};
+
 async function bootstrap() {
   const env = validateEnv();
 

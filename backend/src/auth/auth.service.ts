@@ -50,6 +50,9 @@ export class AuthService {
   sanitizeUser(user: any) {
     if (!user) return null;
     const { password, passwordAlgo, ...safe } = user;
+    if (typeof safe.dustUnits === 'bigint') {
+      safe.dustUnits = safe.dustUnits.toString();
+    }
     const wallet = user.wallets?.[0];
     if (wallet) {
       safe.walletAddress = wallet.address;
