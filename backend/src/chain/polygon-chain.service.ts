@@ -5,11 +5,13 @@ import {
   BadRequestException,
   NotFoundException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { WalletDerivationService } from '../wallet/wallet-derivation.service';
+import { MetricsService } from '../common/metrics.service';
 import {
   createPublicClient,
   createWalletClient,
@@ -68,12 +70,17 @@ export class PolygonChainService implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly ledger: LedgerService,
     private readonly walletDerivation: WalletDerivationService,
+    @Optional() private readonly metricsService?: MetricsService,
   ) {
     const rpcUrl = process.env.POLYGON_RPC_URL || 'https://polygon-rpc.com';
     this.publicClient = createPublicClient({
       chain: polygon,
       transport: http(rpcUrl, { retryCount: 3, timeout: 10_000 }),
     }) as PublicClient;
+  }
+
+  private get metrics(): MetricsService {
+    return this.metricsService || MetricsService.getInstance();
   }
 
   // Allow injecting custom/mock clients in unit and integration tests
@@ -221,6 +228,7 @@ export class PolygonChainService implements OnModuleInit {
           this.logger.warn(
             `NONCE_GAP: detected ${stuckWithdrawals.length} stuck unmined withdrawals. Exact gap: ${gap}. Marking STUCK_UNMINED.`,
           );
+          this.metrics.increment('NONCE_GAP');
           for (const stuck of stuckWithdrawals) {
             await this.prisma.withdrawal.update({
               where: { id: stuck.id },
@@ -385,6 +393,7 @@ export class PolygonChainService implements OnModuleInit {
     // 1. Query on-chain treasury USDC balance. If < netMinor, reject with 409 TREASURY_LOW_BALANCE
     const treasuryUsdcMinor = await this.getTreasuryUsdcBalanceMinor();
     if (treasuryUsdcMinor < netMinor) {
+      this.metrics.increment('TREASURY_LOW_BALANCE');
       throw new ConflictException(
         'TREASURY_LOW_BALANCE: Platform withdrawals temporarily paused for rebalancing',
       );
@@ -393,6 +402,7 @@ export class PolygonChainService implements OnModuleInit {
     // 2. Query on-chain treasury MATIC balance. If < MIN_MATIC_GAS_RESERVE, reject with 409 TREASURY_LOW_GAS
     const gas = await this.getTreasuryGasBalance();
     if (!gas.sufficient) {
+      this.metrics.increment('TREASURY_LOW_GAS');
       throw new ConflictException(
         'TREASURY_LOW_GAS: Platform withdrawals temporarily paused for rebalancing',
       );
@@ -856,6 +866,7 @@ export class PolygonChainService implements OnModuleInit {
             onChainNonce - (lastPersistedNonce + 1)
           })`,
         );
+        this.metrics.increment('NONCE_GAP');
         allocatedNonce = onChainNonce;
       }
 

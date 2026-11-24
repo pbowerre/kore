@@ -1,6 +1,7 @@
-import { Injectable, OnModuleInit, BadRequestException, NotFoundException, Logger } from '@nestjs/common';
+import { Injectable, OnModuleInit, BadRequestException, NotFoundException, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { MetricsService } from '../common/metrics.service';
 import {
   LedgerAccount,
   LedgerTransaction,
@@ -97,7 +98,14 @@ export class LedgerService implements OnModuleInit {
     LedgerService.clearCache();
   }
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly metricsService?: MetricsService,
+  ) {}
+
+  private get metrics(): MetricsService {
+    return this.metricsService || MetricsService.getInstance();
+  }
 
   async onModuleInit() {
     // Ensure compound unique index on LedgerAccount
@@ -1338,7 +1346,7 @@ export class LedgerService implements OnModuleInit {
     return { transaction: ledgerTx, newBalanceMinor };
   }
 
-  async reconcile(): Promise<ReconcileReport> {
+  async reconcile(options?: { autoFix?: boolean }): Promise<ReconcileReport> {
     const metrics: PhaseMetric[] = [];
     const getCount = () => (this.prisma as any).queryCount ?? 0;
 
@@ -1406,6 +1414,16 @@ export class LedgerService implements OnModuleInit {
             deltaMinor: liveDeltaMinor,
             type: 'USER_LIVE_CACHE',
           });
+          if (options?.autoFix) {
+            await this.prisma.user.update({
+              where: { id: u.id },
+              data: {
+                liveBalanceMinor: ledgerBalanceMinor,
+                liveBalance: ledgerBalanceMinor / 100,
+              },
+            });
+            this.metrics.increment('USER_LIVE_CACHE');
+          }
         }
       } else {
         const deltaMinor = ledgerBalanceMinor - u.testBalanceMinor;
@@ -1532,6 +1550,28 @@ export class LedgerService implements OnModuleInit {
       feeCheck,
       metrics,
     };
+  }
+
+  async correctUserLiveCache(userId: string): Promise<number> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, liveBalanceMinor: true },
+    });
+    if (!user) return 0;
+    const userAcc = await this.getOrCreateUserCashAccount(userId);
+    const ledgerBalanceMinor = await this.balanceOf(userAcc.id);
+    const deltaMinor = ledgerBalanceMinor - (user.liveBalanceMinor ?? 0);
+    if (deltaMinor !== 0) {
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          liveBalanceMinor: ledgerBalanceMinor,
+          liveBalance: ledgerBalanceMinor / 100,
+        },
+      });
+      this.metrics.increment('USER_LIVE_CACHE');
+    }
+    return ledgerBalanceMinor;
   }
 
   async postCorrection(
