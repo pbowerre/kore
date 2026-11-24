@@ -1,3 +1,41 @@
+/**
+ * ============================================================================
+ * ASSERT LEDGER INVARIANTS - VERIFICATION SPECIFICATION & WINDOW SEMANTICS
+ * ============================================================================
+ *
+ * 1. WINDOW SEMANTICS & CUTOFF BEHAVIOR:
+ *    - When --since=<ISO> (or --until=<ISO>) is provided:
+ *      * [a] Every transaction postings sum to zero: WINDOW-RELATIVE.
+ *            Evaluates only transactions created within the window [since, until].
+ *      * [b] Every account balance equals sum of its postings: WINDOW-RELATIVE.
+ *            Postings are aggregated exclusively from windowed transactions. Active
+ *            accounts in the window are evaluated. Cached balance checks for pre-window
+ *            entities (users created before `since`) are skipped as their total reflects
+ *            all-time history.
+ *      * [c] No forbidden negative balances: WINDOW-RELATIVE.
+ *            Evaluates the net accumulated balance of windowed postings for active accounts.
+ *      * [d] Fill-posting bijection: WINDOW-RELATIVE.
+ *            Evaluates executed trades in the window against fill transactions in the window.
+ *      * [e] Open position qty matches fills: WINDOW-RELATIVE.
+ *            Evaluates positions created in the window against trades executed in the window.
+ *      * [f] Portfolio conservation: WINDOW-RELATIVE.
+ *            Evaluates net cash change, realized PnL, escrow, and open cost basis within the window.
+ *      * [g] Withdrawal state consistency: WINDOW-RELATIVE.
+ *            Evaluates withdrawal records created within the window.
+ *      * [h] Deposit status consistency: WINDOW-RELATIVE.
+ *            Evaluates deposit records created within the window.
+ *
+ *    - When NO cutoff is provided (All-time mode - default for production genesis):
+ *      * ALL CHECKS [a] through [h] ARE ALL-TIME across all historical records from database inception.
+ *
+ * 2. POST-WIPE CUTOFF DECISION (Item 2.3):
+ *    - The --since cutoff was an interim quarantine mechanism to permit continuous CI while legacy
+ *      pre-ledger test fixtures existed in historical dev data.
+ *    - Following the database wipe/clean genesis, the cutoff is REMOVED from the default
+ *      `verify:invariants:live` script. Standard runs evaluate 100% all-time integrity from t=0.
+ *    - The --since and --until CLI flags remain supported for ad-hoc debugging and audit forensics.
+ * ============================================================================
+ */
 import {
   PrismaClient,
   LedgerAccountKind,
@@ -100,6 +138,9 @@ export async function checkLedgerInvariants(
   prisma: PrismaClient,
   options: InvariantCheckOptions = {},
 ): Promise<InvariantReport> {
+  console.log(
+    `[assert-ledger-invariants] Active Window Cutoff: since=${options.since ? options.since.toISOString() : 'ALL (no cutoff)'}, until=${options.until ? options.until.toISOString() : 'ALL (no cutoff)'}`,
+  );
   const violations: InvariantViolation[] = [];
   const createdAtFilter: { gte?: Date; lte?: Date } = {};
   if (options.since) createdAtFilter.gte = options.since;
