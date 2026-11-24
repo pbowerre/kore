@@ -6,7 +6,15 @@ import {
   USDC_POLYGON_MAINNET,
   DEFAULT_CONFIRMATIONS,
 } from './polygon-chain.service';
-import { parseUnits, PublicClient, WalletClient } from 'viem';
+import {
+  parseUnits,
+  PublicClient,
+  WalletClient,
+  createTransport,
+  fallback,
+  createPublicClient,
+} from 'viem';
+import { polygon } from 'viem/chains';
 import { WithdrawalStatus } from '@prisma/client';
 import { createTestDb, TestDbContext } from '../../test/test-db';
 
@@ -877,6 +885,104 @@ describe('PolygonChainService (Phase B On-Chain Integration)', () => {
       await expect(
         service.assertTreasuryPreflight(5000, 'LIVE'),
       ).rejects.toThrow(/TREASURY_LOW_GAS/);
+    });
+  });
+
+  describe('Step D: RPC Fallback & Production Boot Safety', () => {
+    it('fails loudly at boot in production if POLYGON_RPC_FALLBACK_URL is missing', () => {
+      const prevEnv = process.env.NODE_ENV;
+      const prevPrimary = process.env.POLYGON_RPC_URL;
+      const prevFallback = process.env.POLYGON_RPC_FALLBACK_URL;
+      try {
+        process.env.NODE_ENV = 'production';
+        process.env.POLYGON_RPC_URL = 'https://polygon-rpc.com';
+        delete process.env.POLYGON_RPC_FALLBACK_URL;
+
+        expect(() => {
+          new PolygonChainService(prisma, ledger, walletDerivation);
+        }).toThrow(
+          /FATAL: Both POLYGON_RPC_URL and POLYGON_RPC_FALLBACK_URL must be configured in production/,
+        );
+      } finally {
+        process.env.NODE_ENV = prevEnv;
+        process.env.POLYGON_RPC_URL = prevPrimary;
+        if (prevFallback !== undefined) {
+          process.env.POLYGON_RPC_FALLBACK_URL = prevFallback;
+        } else {
+          delete process.env.POLYGON_RPC_FALLBACK_URL;
+        }
+      }
+    });
+
+    it('fails loudly at boot in production if POLYGON_RPC_URL is missing', () => {
+      const prevEnv = process.env.NODE_ENV;
+      const prevPrimary = process.env.POLYGON_RPC_URL;
+      const prevFallback = process.env.POLYGON_RPC_FALLBACK_URL;
+      try {
+        process.env.NODE_ENV = 'production';
+        delete process.env.POLYGON_RPC_URL;
+        process.env.POLYGON_RPC_FALLBACK_URL = 'https://rpc.ankr.com/polygon';
+
+        expect(() => {
+          new PolygonChainService(prisma, ledger, walletDerivation);
+        }).toThrow(
+          /FATAL: Both POLYGON_RPC_URL and POLYGON_RPC_FALLBACK_URL must be configured in production/,
+        );
+      } finally {
+        process.env.NODE_ENV = prevEnv;
+        if (prevPrimary !== undefined) {
+          process.env.POLYGON_RPC_URL = prevPrimary;
+        } else {
+          delete process.env.POLYGON_RPC_URL;
+        }
+        if (prevFallback !== undefined) {
+          process.env.POLYGON_RPC_FALLBACK_URL = prevFallback;
+        } else {
+          delete process.env.POLYGON_RPC_FALLBACK_URL;
+        }
+      }
+    });
+
+    it('proves RPC failover to secondary fallback transport when primary returns 503', async () => {
+      let callCountPrimary = 0;
+      let callCountFallback = 0;
+
+      const t1 = () =>
+        createTransport({
+          name: 'Primary 503 RPC',
+          key: 'mock-primary-503',
+          type: 'mock',
+          request: async () => {
+            callCountPrimary++;
+            const err = new Error('HTTP 503 Service Unavailable');
+            (err as any).status = 503;
+            throw err;
+          },
+        });
+
+      const t2 = () =>
+        createTransport({
+          name: 'Secondary Fallback RPC',
+          key: 'mock-secondary-fallback',
+          type: 'mock',
+          request: async (args: any) => {
+            callCountFallback++;
+            if (args.method === 'eth_blockNumber') return '0x400'; // 1024n
+            return null;
+          },
+        });
+
+      const fallbackClient = createPublicClient({
+        chain: polygon,
+        transport: fallback([t1, t2], { retryCount: 0 }),
+      }) as PublicClient;
+
+      service.setClients(fallbackClient);
+
+      const blockNumber = await service.getPublicClient().getBlockNumber();
+      expect(blockNumber).toBe(1024n);
+      expect(callCountPrimary).toBeGreaterThanOrEqual(1);
+      expect(callCountFallback).toBe(1);
     });
   });
 });

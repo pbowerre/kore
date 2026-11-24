@@ -15,6 +15,7 @@ import { MetricsService } from '../common/metrics.service';
 import {
   createPublicClient,
   createWalletClient,
+  fallback,
   http,
   parseAbi,
   parseAbiItem,
@@ -72,15 +73,32 @@ export class PolygonChainService implements OnModuleInit {
     private readonly walletDerivation: WalletDerivationService,
     @Optional() private readonly metricsService?: MetricsService,
   ) {
-    const rpcUrl = process.env.POLYGON_RPC_URL || 'https://polygon-rpc.com';
+    const isProd = process.env.NODE_ENV === 'production';
+    const primaryRpc = process.env.POLYGON_RPC_URL;
+    const fallbackRpc = process.env.POLYGON_RPC_FALLBACK_URL;
+    if (isProd && (!primaryRpc || !fallbackRpc)) {
+      throw new Error(
+        'FATAL: Both POLYGON_RPC_URL and POLYGON_RPC_FALLBACK_URL must be configured in production.',
+      );
+    }
+
+    const primary = primaryRpc || 'https://polygon-rpc.com';
+    const transports = fallbackRpc
+      ? [http(primary, { retryCount: 3, timeout: 10_000 }), http(fallbackRpc, { retryCount: 3, timeout: 10_000 })]
+      : [http(primary, { retryCount: 3, timeout: 10_000 })];
+
     this.publicClient = createPublicClient({
       chain: polygon,
-      transport: http(rpcUrl, { retryCount: 3, timeout: 10_000 }),
+      transport: fallback(transports),
     }) as PublicClient;
   }
 
   private get metrics(): MetricsService {
     return this.metricsService || MetricsService.getInstance();
+  }
+
+  getPublicClient(): PublicClient {
+    return this.publicClient;
   }
 
   // Allow injecting custom/mock clients in unit and integration tests
@@ -176,11 +194,17 @@ export class PolygonChainService implements OnModuleInit {
   private initWalletClient() {
     try {
       const treasuryAccount = this.walletDerivation.getTreasuryAccount();
-      const rpcUrl = process.env.POLYGON_RPC_URL || 'https://polygon-rpc.com';
+      const primaryRpc = process.env.POLYGON_RPC_URL;
+      const fallbackRpc = process.env.POLYGON_RPC_FALLBACK_URL;
+      const primary = primaryRpc || 'https://polygon-rpc.com';
+      const transports = fallbackRpc
+        ? [http(primary, { retryCount: 3, timeout: 10_000 }), http(fallbackRpc, { retryCount: 3, timeout: 10_000 })]
+        : [http(primary, { retryCount: 3, timeout: 10_000 })];
+
       this.walletClient = createWalletClient({
         account: treasuryAccount,
         chain: polygon,
-        transport: http(rpcUrl, { retryCount: 3, timeout: 10_000 }),
+        transport: fallback(transports),
       });
       this.logger.log(`Initialized Treasury wallet client: ${treasuryAccount.address}`);
     } catch (err: any) {
