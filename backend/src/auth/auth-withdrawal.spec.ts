@@ -14,6 +14,7 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
   let mockTokenService: any;
 
   beforeEach(() => {
+    process.env.BYPASS_WITHDRAWAL_PASSWORD = 'true';
     mockPrisma = {
       $transaction: jest.fn().mockImplementation(async (cb: any) => cb(mockPrisma)),
       user: {
@@ -675,6 +676,10 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
   });
 
   describe('2.1 Withdrawal Re-auth (Password Verification)', () => {
+    beforeEach(() => {
+      delete process.env.BYPASS_WITHDRAWAL_PASSWORD;
+    });
+
     it('2.1 DoD: rejects withdrawal submission when provided password is invalid, accepts when valid', async () => {
       mockPrisma.user.findUnique.mockResolvedValue({
         id: 'u1',
@@ -688,6 +693,24 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
       mockLedger.getOrCreateUserCashAccount.mockResolvedValue({ id: 'acc1' });
       mockLedger.balanceOf.mockResolvedValue(5000);
 
+      // Missing password throws UnauthorizedException
+      await expect(
+        authService.createWithdrawal('u1', {
+          amount: 50,
+          destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        }),
+      ).rejects.toThrow(/Password re-authentication is required/);
+
+      // Bypass flag allows withdrawal without password
+      process.env.BYPASS_WITHDRAWAL_PASSWORD = 'true';
+      const bypassResult = await authService.createWithdrawal('u1', {
+        amount: 50,
+        destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+      });
+      expect(bypassResult.withdrawal).toBeDefined();
+
+      delete process.env.BYPASS_WITHDRAWAL_PASSWORD;
+
       // Wrong password throws UnauthorizedException
       await expect(
         authService.createWithdrawal('u1', {
@@ -695,7 +718,7 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
           password: 'wrong-password',
           destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
         }),
-      ).rejects.toThrow(UnauthorizedException);
+      ).rejects.toThrow(/Invalid password/);
 
       // Correct password succeeds
       const result = await authService.createWithdrawal('u1', {
@@ -704,6 +727,40 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
         destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
       });
       expect(result.withdrawal).toBeDefined();
+    });
+
+    it('C.2 DoD: 5 failed password attempts lock withdrawal submissions for the user with 429', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'u-locked',
+        password: 'secret-password',
+        passwordAlgo: 'plaintext',
+        wallets: [{ address: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81', status: 'ACTIVE' }],
+      });
+      mockLedger.createWithdrawal.mockResolvedValue({
+        withdrawal: { id: 'w-auth-lock' },
+      });
+      mockLedger.getOrCreateUserCashAccount.mockResolvedValue({ id: 'acc1' });
+      mockLedger.balanceOf.mockResolvedValue(5000);
+
+      // 5 failed password attempts
+      for (let i = 0; i < 5; i++) {
+        await expect(
+          authService.createWithdrawal('u-locked', {
+            amount: 50,
+            password: `wrong-${i}`,
+            destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+          }),
+        ).rejects.toThrow(UnauthorizedException);
+      }
+
+      // 6th attempt (even with correct password) is locked out with 429
+      await expect(
+        authService.createWithdrawal('u-locked', {
+          amount: 50,
+          password: 'secret-password',
+          destinationAddress: '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81',
+        }),
+      ).rejects.toThrow(/Too many failed password attempts/);
     });
   });
 });

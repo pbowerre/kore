@@ -4,6 +4,8 @@ import {
   NotFoundException,
   UnauthorizedException,
   BadRequestException,
+  HttpException,
+  HttpStatus,
   Optional,
   Logger,
 } from '@nestjs/common';
@@ -26,6 +28,7 @@ export const TEST_MODE_LIFETIME_CAP_MINOR = 50_000 * 100; // $50,000 lifetime in
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private static depositMutexMap = new Map<string, Promise<any>>();
+  private readonly withdrawalLockouts = new Map<string, { failedAttempts: number; lockedUntil: number }>();
   private ledger: LedgerService;
   private tokenService: TokenService;
   private walletDerivation: WalletDerivationService;
@@ -612,7 +615,23 @@ export class AuthService {
     }
 
     // 2.1: Withdrawal re-auth: verify password re-entry
-    if (params.password) {
+    const bypassPassword = process.env.BYPASS_WITHDRAWAL_PASSWORD === 'true';
+    if (!bypassPassword) {
+      if (!params.password) {
+        throw new UnauthorizedException('Password re-authentication is required to submit a withdrawal.');
+      }
+
+      // C.2: Check lockout from N failed attempts
+      const lockKey = userId;
+      const lockout = this.withdrawalLockouts.get(lockKey);
+      if (lockout && lockout.lockedUntil > Date.now()) {
+        const remainingSec = Math.ceil((lockout.lockedUntil - Date.now()) / 1000);
+        throw new HttpException(
+          `Too many failed password attempts. Withdrawal locked for ${remainingSec}s.`,
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+
       let valid = false;
       if (user.passwordAlgo === 'argon2id') {
         valid = await verifyPassword(user.password || '', params.password);
@@ -620,10 +639,21 @@ export class AuthService {
         valid = user.password === params.password;
       }
       if (!valid) {
+        const currentFails = (lockout?.failedAttempts || 0) + 1;
+        if (currentFails >= 5) {
+          this.withdrawalLockouts.set(lockKey, {
+            failedAttempts: currentFails,
+            lockedUntil: Date.now() + 15 * 60 * 1000,
+          });
+        } else {
+          this.withdrawalLockouts.set(lockKey, {
+            failedAttempts: currentFails,
+            lockedUntil: 0,
+          });
+        }
         throw new UnauthorizedException('Invalid password for withdrawal re-authentication.');
       }
-    } else if (process.env.REQUIRE_WITHDRAWAL_PASSWORD === 'true') {
-      throw new UnauthorizedException('Password re-authentication is required to submit a withdrawal.');
+      this.withdrawalLockouts.delete(lockKey);
     }
 
     const dest =
