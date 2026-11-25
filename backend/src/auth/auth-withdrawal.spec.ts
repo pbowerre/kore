@@ -1031,6 +1031,104 @@ describe('AuthService - Withdrawal Server-Side Fees and Validation (Section 1.1)
         expect(feeEntries.length).toBeGreaterThanOrEqual(1);
         expect(feeEntries.some((e: any) => e.amountMinor === 40 && e.direction === 'CREDIT')).toBe(true);
       });
+
+      it('1.1 fee reversal: withdraw $20 via HTTP, fail it, assert full reversal and zero net loss', async () => {
+        const supertest = require('supertest');
+        const req = (supertest.default || supertest)(realApp.getHttpServer());
+
+        const idempKey = `http-withdraw-reversal-${Date.now()}`;
+        const destAddress = '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81';
+
+        // Snapshot balances before withdrawal
+        const userCashAcc = await realLedger.getOrCreateUserCashAccount(testUser.id);
+        const { fee: feeAcc, suspense: suspenseAcc } = await realLedger.ensurePlatformAccounts('USD');
+        const preUserBal = await realLedger.balanceOf(userCashAcc.id);
+        const preFeeBal = await realLedger.balanceOf(feeAcc.id);
+
+        // 1. Create withdrawal via HTTP for 2,000 cents ($20.00)
+        const res = await req
+          .post(`/users/${testUser.id}/withdraw`)
+          .set('Authorization', `Bearer ${jwtToken}`)
+          .set('Idempotency-Key', idempKey)
+          .send({
+            amount: 20,
+            destinationAddress: destAddress,
+            password: testPassword,
+            mode: 'TEST',
+          });
+
+        expect(res.status).toBe(201);
+        expect(res.body.feeMinor).toBe(40);
+        expect(res.body.netMinor).toBe(1960);
+        const withdrawalId = res.body.withdrawal.id;
+
+        // Mid-state: user cash reduced by gross, fee credited
+        const midUserBal = await realLedger.balanceOf(userCashAcc.id);
+        const midFeeBal = await realLedger.balanceOf(feeAcc.id);
+        expect(midUserBal).toBe(preUserBal - 2000);
+        expect(midFeeBal).toBe(preFeeBal + 40);
+
+        // 2. Fail the withdrawal
+        const { withdrawal: failed, transaction: failTx } = await realLedger.failWithdrawal(withdrawalId, 'RPC failure');
+        expect(failed.status).toBe('FAILED');
+
+        // 3. Assert reversal postings: USER_CASH +2000, SUSPENSE -1960, FEE -40
+        const userEntry = failTx.entries.find((e: any) => e.accountId === userCashAcc.id);
+        const suspenseEntry = failTx.entries.find((e: any) => e.accountId === suspenseAcc.id);
+        const feeEntry = failTx.entries.find((e: any) => e.accountId === feeAcc.id);
+
+        expect(userEntry).toBeDefined();
+        expect(userEntry.amountMinor).toBe(2000);
+        expect(userEntry.direction).toBe('CREDIT');
+
+        expect(suspenseEntry).toBeDefined();
+        expect(suspenseEntry.amountMinor).toBe(1960);
+        expect(suspenseEntry.direction).toBe('DEBIT');
+
+        expect(feeEntry).toBeDefined();
+        expect(feeEntry.amountMinor).toBe(40);
+        expect(feeEntry.direction).toBe('DEBIT');
+
+        // 4. FEE returns to pre-withdrawal balance
+        const postFeeBal = await realLedger.balanceOf(feeAcc.id);
+        expect(postFeeBal).toBe(preFeeBal);
+
+        // 5. User's net loss is exactly 0
+        const postUserBal = await realLedger.balanceOf(userCashAcc.id);
+        expect(postUserBal).toBe(preUserBal);
+      });
+
+      it('1.4 no double-post: settle then fail throws, fail then settle throws', async () => {
+        const supertest = require('supertest');
+        const req = (supertest.default || supertest)(realApp.getHttpServer());
+
+        // Create two separate withdrawals for the two tests
+        const destAddress = '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81';
+
+        // A. Settle then fail
+        const resA = await req
+          .post(`/users/${testUser.id}/withdraw`)
+          .set('Authorization', `Bearer ${jwtToken}`)
+          .set('Idempotency-Key', `double-post-a-${Date.now()}`)
+          .send({ amount: 5, destinationAddress: destAddress, password: testPassword, mode: 'TEST' });
+        expect(resA.status).toBe(201);
+        const idA = resA.body.withdrawal.id;
+
+        await realLedger.settleWithdrawal(idA);
+        await expect(realLedger.failWithdrawal(idA)).rejects.toThrow(/Cannot fail withdrawal/);
+
+        // B. Fail then settle
+        const resB = await req
+          .post(`/users/${testUser.id}/withdraw`)
+          .set('Authorization', `Bearer ${jwtToken}`)
+          .set('Idempotency-Key', `double-post-b-${Date.now()}`)
+          .send({ amount: 5, destinationAddress: destAddress, password: testPassword, mode: 'TEST' });
+        expect(resB.status).toBe(201);
+        const idB = resB.body.withdrawal.id;
+
+        await realLedger.failWithdrawal(idB, 'test');
+        await expect(realLedger.settleWithdrawal(idB)).rejects.toThrow(/Cannot settle withdrawal/);
+      });
     });
   });
 });
