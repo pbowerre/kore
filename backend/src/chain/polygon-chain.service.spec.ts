@@ -990,4 +990,213 @@ describe('PolygonChainService (Phase B On-Chain Integration)', () => {
       expect(elapsedMs).toBeLessThan(2000);
     });
   });
+
+  describe('Launch Blocker 1: Stuck-Payout Exit, Gas Escalation Cap & Alerts', () => {
+    beforeEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('1.1 & 1.4: drives REORGED -> cap (6 attempts) -> FAILED, reverses fee, makes user whole, and unblocks queue for another user', async () => {
+      const userA = await prisma.user.create({
+        data: {
+          email: `stuck-a-${Date.now()}@kore.test`,
+          name: 'Stuck User A',
+          plan: 'FREE',
+          liveBalanceMinor: 0,
+        },
+      });
+      const userB = await prisma.user.create({
+        data: {
+          email: `stuck-b-${Date.now()}@kore.test`,
+          name: 'Unblocked User B',
+          plan: 'FREE',
+          liveBalanceMinor: 0,
+        },
+      });
+
+      await ledger.deposit(userA.id, 10000);
+      await ledger.deposit(userB.id, 10000);
+
+      const userACash = await ledger.getOrCreateUserCashAccount(userA.id, 'USD');
+      const userBCash = await ledger.getOrCreateUserCashAccount(userB.id, 'USD');
+      const { fee: feeAcc } = await ledger.ensurePlatformAccounts('USD');
+
+      const preUserA = await ledger.balanceOf(userACash.id);
+      const preFee = await ledger.balanceOf(feeAcc.id);
+
+      const { withdrawal: wA } = await ledger.createWithdrawal({
+        userId: userA.id,
+        grossAmountMinor: 2000,
+        feeMinor: 40,
+        netMinor: 1960,
+        destinationAddress: '0x1111111111111111111111111111111111111111',
+        idempotencyKey: `stuck-cap-${Date.now()}`,
+      });
+
+      // Confirm fee was reserved
+      expect(await ledger.balanceOf(feeAcc.id)).toBe(preFee + 40);
+      expect(await ledger.balanceOf(userACash.id)).toBe(preUserA - 2000);
+
+      // Drive wA to REORGED at the 6-attempt cap
+      await prisma.withdrawal.update({
+        where: { id: wA.id },
+        data: {
+          status: WithdrawalStatus.REORGED,
+          reorgedAt: new Date(),
+          nonce: 500,
+          attempts: 6,
+          txHash: `0x${'aa'.repeat(32)}`,
+        },
+      });
+
+      const mockClient = {
+        getBlockNumber: jest.fn().mockResolvedValue(200n),
+        getTransactionCount: jest.fn().mockResolvedValue(501),
+        getBalance: jest.fn().mockResolvedValue(parseUnits('1.0', 18)),
+        estimateFeesPerGas: jest.fn().mockResolvedValue({
+          maxFeePerGas: parseUnits('50', 9),
+          maxPriorityFeePerGas: parseUnits('30', 9),
+        }),
+        estimateGas: jest.fn().mockResolvedValue(100000n),
+        sendRawTransaction: jest.fn().mockResolvedValue(`0x${'bb'.repeat(32)}`),
+      } as unknown as PublicClient;
+      service.setClients(mockClient);
+
+      // Monitor cycle enforces cap -> transitions REORGED to FAILED & reverses fee
+      await service.monitorPendingPayouts();
+
+      const afterCap = await prisma.withdrawal.findUnique({ where: { id: wA.id } });
+      expect(afterCap!.status).toBe(WithdrawalStatus.FAILED);
+      expect(afterCap!.failureReason).toMatch(/STUCK_PAYOUT_CAP/);
+
+      // User A is made whole (zero net loss) and fee reversal fired
+      expect(await ledger.balanceOf(userACash.id)).toBe(preUserA);
+      expect(await ledger.balanceOf(feeAcc.id)).toBe(preFee);
+
+      // Queue is unblocked: a following withdrawal for User B succeeds
+      const { withdrawal: wB } = await ledger.createWithdrawal({
+        userId: userB.id,
+        grossAmountMinor: 1000,
+        feeMinor: 30,
+        netMinor: 970,
+        destinationAddress: '0x2222222222222222222222222222222222222222',
+        idempotencyKey: `unblocked-b-${Date.now()}`,
+      });
+      const broadcastRes = await service.broadcastPayout(wB.id);
+      expect(broadcastRes.txHash).toBe(`0x${'bb'.repeat(32)}`);
+      expect(broadcastRes.withdrawal.nonce).toBe(501);
+      expect(await ledger.balanceOf(userBCash.id)).toBe(9000);
+    });
+
+    it('1.2: caps gas escalation at 4x original estimate and logs + alerts when cap is hit', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `gas-cap-${Date.now()}@kore.test`,
+          name: 'Gas Cap User',
+          plan: 'FREE',
+        },
+      });
+      await ledger.deposit(user.id, 10000);
+
+      const origMaxFee = parseUnits('10', 9);
+      const origPriority = parseUnits('5', 9);
+
+      const { withdrawal } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 2000,
+        feeMinor: 40,
+        netMinor: 1960,
+        destinationAddress: '0x3333333333333333333333333333333333333333',
+        idempotencyKey: `gas-cap-${Date.now()}`,
+      });
+
+      // attempts=4 -> 1.5^4 = 5.0625x > 4x cap
+      await prisma.withdrawal.update({
+        where: { id: withdrawal.id },
+        data: {
+          status: WithdrawalStatus.REORGED,
+          reorgedAt: new Date(),
+          nonce: 200,
+          attempts: 4,
+          initialMaxFeePerGas: origMaxFee.toString(),
+          initialMaxPriorityFeePerGas: origPriority.toString(),
+        },
+      });
+
+      const sendRawMock = jest.fn().mockResolvedValue(`0x${'cc'.repeat(32)}`);
+      const mockClient = {
+        getBalance: jest.fn().mockResolvedValue(parseUnits('1.0', 18)),
+        estimateFeesPerGas: jest.fn().mockResolvedValue({
+          maxFeePerGas: parseUnits('50', 9),
+          maxPriorityFeePerGas: parseUnits('30', 9),
+        }),
+        estimateGas: jest.fn().mockResolvedValue(100000n),
+        sendRawTransaction: sendRawMock,
+      } as unknown as PublicClient;
+      service.setClients(mockClient);
+
+      const warnSpy = jest.spyOn((service as any).logger, 'warn');
+      const { parseTransaction } = require('viem');
+
+      await service.resubmitWithdrawal(withdrawal.id);
+
+      expect(sendRawMock).toHaveBeenCalledTimes(1);
+      const rawTx = sendRawMock.mock.calls[0][0].serializedTransaction;
+      const parsed = parseTransaction(rawTx);
+      expect(parsed.maxFeePerGas).toBe(origMaxFee * 4n);
+      expect(parsed.maxPriorityFeePerGas).toBe(origPriority * 4n);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('WITHDRAWAL_GAS_CAP_HIT'));
+    });
+
+    it('1.3: alerts on REORGED > 10 min, PENDING > 30 min, and suspense > 6 hours', async () => {
+      const user = await prisma.user.create({
+        data: {
+          email: `alerts-${Date.now()}@kore.test`,
+          name: 'Alerts User',
+          plan: 'FREE',
+        },
+      });
+      await ledger.deposit(user.id, 20000);
+
+      const { withdrawal: wReorg } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 1000,
+        feeMinor: 30,
+        netMinor: 970,
+        destinationAddress: '0x4444444444444444444444444444444444444444',
+        idempotencyKey: `alert-reorg-${Date.now()}`,
+      });
+      await prisma.withdrawal.update({
+        where: { id: wReorg.id },
+        data: {
+          status: WithdrawalStatus.REORGED,
+          reorgedAt: new Date(Date.now() - 12 * 60_000), // 12 min (> 10 min, < 30 min cap)
+          attempts: 1,
+        },
+      });
+
+      const { withdrawal: wPending } = await ledger.createWithdrawal({
+        userId: user.id,
+        grossAmountMinor: 1000,
+        feeMinor: 30,
+        netMinor: 970,
+        destinationAddress: '0x4444444444444444444444444444444444444444',
+        idempotencyKey: `alert-pending-${Date.now()}`,
+      });
+      await prisma.withdrawal.update({
+        where: { id: wPending.id },
+        data: {
+          createdAt: new Date(Date.now() - 7 * 60 * 60_000), // 7 hours (> 30 min PENDING & > 6h suspense)
+        },
+      });
+
+      const errorSpy = jest.spyOn((service as any).logger, 'error');
+      const res = await service.enforceStuckPayoutCapsAndAlerts();
+
+      expect(res.alertsCount).toBeGreaterThanOrEqual(3);
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ALERT_WITHDRAWAL_REORGED_STALE'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ALERT_WITHDRAWAL_PENDING_STALE'));
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ALERT_WITHDRAWAL_SUSPENSE_STALE'));
+    });
+  });
 });

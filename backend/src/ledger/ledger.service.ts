@@ -1113,9 +1113,12 @@ export class LedgerService implements OnModuleInit {
         return { withdrawal, transaction: existingTx! };
       }
 
-      if (withdrawal.status !== WithdrawalStatus.PENDING) {
+      if (
+        withdrawal.status !== WithdrawalStatus.PENDING &&
+        withdrawal.status !== WithdrawalStatus.REORGED
+      ) {
         throw new BadRequestException(
-          `Cannot fail withdrawal ${withdrawalId} with status ${withdrawal.status}. Only PENDING withdrawals can be failed.`,
+          `Cannot fail withdrawal ${withdrawalId} with status ${withdrawal.status}. Only PENDING or REORGED withdrawals can be failed.`,
         );
       }
 

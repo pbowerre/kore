@@ -543,6 +543,9 @@ model Withdrawal {
   nonce              Int?
   blockNumber        Int?
   attempts           Int              @default(0)
+  reorgedAt          DateTime?
+  initialMaxFeePerGas         String?
+  initialMaxPriorityFeePerGas String?
   createdAt          DateTime         @default(now())
   settledAt          DateTime?
 
@@ -550,6 +553,8 @@ model Withdrawal {
 
   @@index([userId, status])
   @@index([userId, createdAt])
+  @@index([status, reorgedAt])
+  @@index([status, createdAt])
 }
 
 model Deposit {

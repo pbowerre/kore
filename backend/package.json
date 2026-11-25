@@ -22,6 +22,7 @@
     "bootstrap": "ts-node scripts/bootstrap.ts",
     "rehearse:cold-start": "ts-node scripts/cold-start-rehearsal.ts",
     "wallets:flag-unrecoverable": "ts-node scripts/flag-unrecoverable-wallets.ts",
+    "withdraw:fail": "ts-node scripts/manual-fail-withdrawal.ts",
     "test:sandbox": "node node_modules/jest/bin/jest.js --testMatch=\"**/billing.sandbox.spec.ts\" --runInBand",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",

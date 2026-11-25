@@ -32,6 +32,12 @@ export const USDC_POLYGON_MAINNET = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359'
 export const DEFAULT_CONFIRMATIONS = 5;
 export const DEFAULT_MIN_MATIC_RESERVE = '0.05';
 export const MAX_PAYOUT_ATTEMPTS = 3;
+export const DEFAULT_MAX_RESUBMIT_ATTEMPTS = 6;
+export const DEFAULT_MAX_REORGED_MINUTES = 30;
+export const GAS_ESCALATION_CAP_MULTIPLIER = 4n;
+export const REORGED_ALERT_MINUTES = 10;
+export const PENDING_ALERT_MINUTES = 30;
+export const SUSPENSE_ALERT_HOURS = 6;
 export const MIN_DEPOSIT_UNITS = 1_000_000n; // 1 USDC in 6 decimals (Section 1.5)
 
 export const ERC20_ABI = parseAbi([
@@ -934,12 +940,14 @@ export class PolygonChainService implements OnModuleInit {
         type: 'eip1559',
       });
 
-      // Persist rawSignedTx
+      // Persist rawSignedTx and original gas baseline for 4x escalation cap
       await this.prisma.withdrawal.update({
         where: { id: withdrawalId },
         data: {
           rawSignedTx,
           nonce: allocatedNonce,
+          initialMaxFeePerGas: maxFeePerGas.toString(),
+          initialMaxPriorityFeePerGas: maxPriorityFeePerGas.toString(),
         },
       });
 
@@ -1005,6 +1013,7 @@ export class PolygonChainService implements OnModuleInit {
               where: { id: w.id },
               data: {
                 status: WithdrawalStatus.REORGED,
+                reorgedAt: w.reorgedAt ?? new Date(),
                 failureReason: 'Transaction dropped from canonical chain after reorg',
               },
             });
@@ -1032,6 +1041,7 @@ export class PolygonChainService implements OnModuleInit {
             where: { id: w.id },
             data: {
               status: WithdrawalStatus.REORGED,
+              reorgedAt: w.reorgedAt ?? new Date(),
               failureReason: 'Transaction reverted on-chain (EVM revert or chain reorg)',
             },
           });
@@ -1042,11 +1052,116 @@ export class PolygonChainService implements OnModuleInit {
       }
     }
 
+    await this.enforceStuckPayoutCapsAndAlerts();
+
     return settledCount;
   }
 
+  private getMaxResubmitAttempts(): number {
+    const raw = Number(process.env.MAX_WITHDRAWAL_RESUBMIT_ATTEMPTS);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_RESUBMIT_ATTEMPTS;
+  }
+
+  private getMaxReorgedMinutes(): number {
+    const raw = Number(process.env.MAX_WITHDRAWAL_REORGED_MINUTES);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_REORGED_MINUTES;
+  }
+
   /**
-   * 1.4(c): Resubmits a REORGED or stuck withdrawal reusing the identical nonce with 1.5x gas.
+   * 1.1 & 1.3: Enforces stuck-payout exit caps on REORGED withdrawals and emits stale alerts.
+   */
+  async enforceStuckPayoutCapsAndAlerts(): Promise<{ failedCount: number; alertsCount: number }> {
+    const now = Date.now();
+    const maxAttempts = this.getMaxResubmitAttempts();
+    const maxReorgedMs = this.getMaxReorgedMinutes() * 60_000;
+    const reorgAlertMs = REORGED_ALERT_MINUTES * 60_000;
+    const pendingAlertMs = PENDING_ALERT_MINUTES * 60_000;
+    const suspenseAlertMs = SUSPENSE_ALERT_HOURS * 60 * 60_000;
+
+    let failedCount = 0;
+    let alertsCount = 0;
+
+    const inFlight = await this.prisma.withdrawal.findMany({
+      where: {
+        status: { in: [WithdrawalStatus.PENDING, WithdrawalStatus.REORGED] },
+      },
+    });
+
+    for (const w of inFlight) {
+      if (w.status === WithdrawalStatus.REORGED) {
+        const reorgBase = w.reorgedAt ?? w.createdAt;
+        const reorgAgeMs = now - reorgBase.getTime();
+        if (w.attempts >= maxAttempts || reorgAgeMs >= maxReorgedMs) {
+          const reason =
+            w.attempts >= maxAttempts
+              ? `STUCK_PAYOUT_CAP: Exceeded ${maxAttempts} resubmit attempts (${w.attempts})`
+              : `STUCK_PAYOUT_CAP: Exceeded ${this.getMaxReorgedMinutes()} minutes in REORGED`;
+          await this.ledger.failWithdrawal(w.id, reason);
+          this.logger.warn(
+            JSON.stringify({
+              event: 'WITHDRAWAL_STUCK_CAP_FAILED',
+              withdrawalId: w.id,
+              userId: w.userId,
+              attempts: w.attempts,
+              reorgAgeMs,
+              reason,
+            }),
+          );
+          this.metrics.increment('WITHDRAWAL_STUCK_CAP_FAILED');
+          failedCount++;
+          continue;
+        }
+
+        if (reorgAgeMs > reorgAlertMs) {
+          this.logger.error(
+            JSON.stringify({
+              event: 'ALERT_WITHDRAWAL_REORGED_STALE',
+              withdrawalId: w.id,
+              userId: w.userId,
+              reorgAgeMinutes: Math.floor(reorgAgeMs / 60_000),
+            }),
+          );
+          this.metrics.increment('ALERT_WITHDRAWAL_REORGED_STALE');
+          alertsCount++;
+        }
+      } else if (w.status === WithdrawalStatus.PENDING) {
+        const pendingAgeMs = now - w.createdAt.getTime();
+        if (pendingAgeMs > pendingAlertMs) {
+          this.logger.error(
+            JSON.stringify({
+              event: 'ALERT_WITHDRAWAL_PENDING_STALE',
+              withdrawalId: w.id,
+              userId: w.userId,
+              pendingAgeMinutes: Math.floor(pendingAgeMs / 60_000),
+            }),
+          );
+          this.metrics.increment('ALERT_WITHDRAWAL_PENDING_STALE');
+          alertsCount++;
+        }
+      }
+
+      const suspenseAgeMs = now - w.createdAt.getTime();
+      if (suspenseAgeMs > suspenseAlertMs) {
+        this.logger.error(
+          JSON.stringify({
+            event: 'ALERT_WITHDRAWAL_SUSPENSE_STALE',
+            withdrawalId: w.id,
+            userId: w.userId,
+            status: w.status,
+            suspenseAgeHours: Number((suspenseAgeMs / 3_600_000).toFixed(2)),
+          }),
+        );
+        this.metrics.increment('ALERT_WITHDRAWAL_SUSPENSE_STALE');
+        alertsCount++;
+      }
+    }
+
+    return { failedCount, alertsCount };
+  }
+
+  /**
+   * 1.4(c): Resubmits a REORGED or stuck withdrawal reusing the identical nonce with 1.5x gas,
+   * capped at 4x the original gas estimate, and fails + refunds if resubmit cap is exceeded.
    */
   async resubmitWithdrawal(withdrawalId: string): Promise<{ txHash: string; withdrawal: Withdrawal }> {
     const treasuryAccount = this.walletDerivation.getTreasuryAccount();
@@ -1070,6 +1185,25 @@ export class PolygonChainService implements OnModuleInit {
 
       if (withdrawal.nonce === null || withdrawal.nonce === undefined) {
         throw new BadRequestException(`Withdrawal ${withdrawalId} has no assigned nonce to resubmit with.`);
+      }
+
+      const maxAttempts = this.getMaxResubmitAttempts();
+      const maxReorgedMs = this.getMaxReorgedMinutes() * 60_000;
+      const reorgAgeMs =
+        withdrawal.status === WithdrawalStatus.REORGED && withdrawal.reorgedAt
+          ? Date.now() - withdrawal.reorgedAt.getTime()
+          : 0;
+
+      if (withdrawal.attempts >= maxAttempts || reorgAgeMs >= maxReorgedMs) {
+        const reason =
+          withdrawal.attempts >= maxAttempts
+            ? `STUCK_PAYOUT_CAP: Exceeded ${maxAttempts} resubmit attempts (${withdrawal.attempts})`
+            : `STUCK_PAYOUT_CAP: Exceeded ${this.getMaxReorgedMinutes()} minutes in REORGED`;
+        await this.ledger.failWithdrawal(withdrawal.id, reason);
+        this.metrics.increment('WITHDRAWAL_STUCK_CAP_FAILED');
+        throw new ConflictException(
+          `WITHDRAWAL_RESUBMIT_CAP_EXCEEDED: Withdrawal ${withdrawalId} transitioned to FAILED and refunded (${reason}).`,
+        );
       }
 
       await this.assertTreasuryGasReserve();
@@ -1096,11 +1230,43 @@ export class PolygonChainService implements OnModuleInit {
             .catch(() => 100_000n)
         : 100_000n;
 
-      // 1.5x gas per EIP-1559 for replacement transaction
-      const baseMaxFee = fees?.maxFeePerGas ?? parseUnits('50', 9);
-      const basePriorityFee = fees?.maxPriorityFeePerGas ?? parseUnits('30', 9);
-      const maxFeePerGas = (baseMaxFee * 15n) / 10n;
-      const maxPriorityFeePerGas = (basePriorityFee * 15n) / 10n;
+      // 1.2: Escalate 1.5x per attempt from original estimate, capped at 4x original estimate
+      const origMaxFee = withdrawal.initialMaxFeePerGas
+        ? BigInt(withdrawal.initialMaxFeePerGas)
+        : fees?.maxFeePerGas ?? parseUnits('50', 9);
+      const origPriorityFee = withdrawal.initialMaxPriorityFeePerGas
+        ? BigInt(withdrawal.initialMaxPriorityFeePerGas)
+        : fees?.maxPriorityFeePerGas ?? parseUnits('30', 9);
+
+      const resubmitCount = BigInt(Math.max(1, withdrawal.attempts));
+      const num = 3n ** resubmitCount;
+      const den = 2n ** resubmitCount;
+
+      const escalatedMaxFee = (origMaxFee * num) / den;
+      const escalatedPriorityFee = (origPriorityFee * num) / den;
+
+      const capMaxFee = origMaxFee * GAS_ESCALATION_CAP_MULTIPLIER;
+      const capPriorityFee = origPriorityFee * GAS_ESCALATION_CAP_MULTIPLIER;
+
+      const maxFeeHit = escalatedMaxFee > capMaxFee;
+      const priorityHit = escalatedPriorityFee > capPriorityFee;
+
+      const maxFeePerGas = maxFeeHit ? capMaxFee : escalatedMaxFee;
+      const maxPriorityFeePerGas = priorityHit ? capPriorityFee : escalatedPriorityFee;
+
+      if (maxFeeHit || priorityHit) {
+        this.logger.warn(
+          JSON.stringify({
+            event: 'WITHDRAWAL_GAS_CAP_HIT',
+            withdrawalId,
+            attempts: withdrawal.attempts,
+            capMultiplier: Number(GAS_ESCALATION_CAP_MULTIPLIER),
+            cappedMaxFeePerGas: maxFeePerGas.toString(),
+            cappedMaxPriorityFeePerGas: maxPriorityFeePerGas.toString(),
+          }),
+        );
+        this.metrics.increment('WITHDRAWAL_GAS_CAP_HIT');
+      }
 
       const rawSignedTx = await treasuryAccount.signTransaction({
         to: usdcAddress,
@@ -1130,10 +1296,13 @@ export class PolygonChainService implements OnModuleInit {
         where: { id: withdrawalId },
         data: {
           status: WithdrawalStatus.PENDING,
+          reorgedAt: null,
           rawSignedTx,
           txHash,
           attempts: { increment: 1 },
           failureReason: null,
+          initialMaxFeePerGas: withdrawal.initialMaxFeePerGas ?? origMaxFee.toString(),
+          initialMaxPriorityFeePerGas: withdrawal.initialMaxPriorityFeePerGas ?? origPriorityFee.toString(),
         },
       });
 
