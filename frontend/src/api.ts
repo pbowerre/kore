@@ -71,25 +71,44 @@ export async function silentRefresh(): Promise<string | null> {
   return refreshPromise;
 }
 
-export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
-  const headers = new Headers(init.headers || {});
+export const TRADE_CLIENT_TIMEOUT_MS = 125_000;
+
+export async function authFetch(
+  input: RequestInfo | URL,
+  init: RequestInit & { timeoutMs?: number } = {},
+): Promise<Response> {
+  const { timeoutMs = TRADE_CLIENT_TIMEOUT_MS, ...fetchInit } = init;
+  const headers = new Headers(fetchInit.headers || {});
   if (inMemoryAccessToken && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${inMemoryAccessToken}`);
   }
-  init.credentials = 'include';
-  init.headers = headers;
+  fetchInit.credentials = 'include';
+  fetchInit.headers = headers;
 
-  let response = await fetch(input, init);
+  const fetchWithTimeout = async (reqInit: RequestInit): Promise<Response> => {
+    if (reqInit.signal || timeoutMs <= 0) {
+      return fetch(input, reqInit);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(input, { ...reqInit, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let response = await fetchWithTimeout(fetchInit);
 
   if (response.status === 401) {
     // Attempt one silent refresh
     const newToken = await silentRefresh();
     if (newToken) {
       // Replay the original request once
-      const retryHeaders = new Headers(init.headers || {});
+      const retryHeaders = new Headers(fetchInit.headers || {});
       retryHeaders.set('Authorization', `Bearer ${newToken}`);
-      init.headers = retryHeaders;
-      response = await fetch(input, init);
+      fetchInit.headers = retryHeaders;
+      response = await fetchWithTimeout(fetchInit);
     } else {
       // Redirect to login if silent refresh fails
       if (onAuthFailureCallback) {
