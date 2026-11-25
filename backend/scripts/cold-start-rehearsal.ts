@@ -4,11 +4,15 @@ import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from '../src/app.module';
 import { AuthService } from '../src/auth/auth.service';
 import { LedgerService } from '../src/ledger/ledger.service';
+import { AgentEngineService } from '../src/agent-engine/agent-engine.service';
+import { signAccessToken } from '../src/auth/jwt.util';
 import { bootstrapSystem, getDatabaseUrl } from './bootstrap';
 import { checkLedgerInvariants } from './assert-ledger-invariants';
 import * as request from 'supertest';
 import * as fs from 'fs';
 import * as path from 'path';
+
+process.env.USE_MOCK_CHAIN = 'true';
 
 // Pre-load all environment variables from backend/.env
 const envPath = path.resolve(__dirname, '../.env');
@@ -124,50 +128,111 @@ async function runColdStartRehearsal() {
 
     const authService = app.get(AuthService);
     const ledgerService = app.get(LedgerService);
+    const agentEngineService = app.get(AgentEngineService);
 
-    // 1.3 (b) Perform one deposit end to end ($50.00 = 5000 cents)
-    console.log('[1.3] Performing real deposit end to end ($50.00)...');
-    const depositTxHash = `0x${'a1'.repeat(32)}`;
-    const depositAmountMinor = 5000; // $50.00
-    const depositUnits = 50_000_000n; // 50 USDC 6dp
-    const idempotencyKey = `deposit:${depositTxHash}:0`;
-
-    // Double-entry deposit: DEBIT platform treasury, CREDIT user cash
-    await ledgerService.deposit(
-      createdUser.id,
-      depositAmountMinor,
-      idempotencyKey,
-    );
-
-    // Record Deposit row
-    await prisma.deposit.create({
-      data: {
-        userId: createdUser.id,
-        amountUnits: depositUnits,
-        amountMinor: depositAmountMinor,
-        txHash: depositTxHash,
-        logIndex: 0,
-        status: 'CONFIRMED',
-        mode: 'LIVE',
-        idempotencyKey,
-      },
+    const jwtToken = signAccessToken({
+      sub: createdUser.id,
+      role: 'USER',
     });
+
+    // 1.3 (b) Perform one deposit end to end via real HTTP POST /users/:id/deposit ($50.00 = 5000 cents)
+    console.log('[1.3] Performing real deposit end to end via HTTP ($50.00)...');
+    const depositTxHash = `0x${'a1'.repeat(32)}`;
+    const depositIdempKey = `http-dep-${Date.now()}`;
+
+    const depRes = await request(app.getHttpServer())
+      .post(`/users/${createdUser.id}/deposit`)
+      .set('Authorization', `Bearer ${jwtToken}`)
+      .set('Idempotency-Key', depositIdempKey)
+      .send({
+        amount: 50,
+        mode: 'LIVE',
+        txHash: depositTxHash,
+      });
+
+    if (depRes.status !== 201 && depRes.status !== 200) {
+      throw new Error(`Real HTTP deposit failed (status ${depRes.status}): ${JSON.stringify(depRes.body)}`);
+    }
 
     const userCashAcc = await ledgerService.getOrCreateUserCashAccount(createdUser.id, 'USD');
     const postDepositBalance = await ledgerService.balanceOf(userCashAcc.id);
-    console.log(`[1.3] Deposit confirmed! User ledger balance: ${postDepositBalance} cents ($${(postDepositBalance / 100).toFixed(2)})`);
+    console.log(`[1.3] HTTP Deposit confirmed! User ledger balance: ${postDepositBalance} cents ($${(postDepositBalance / 100).toFixed(2)})`);
 
-    // 1.3 (c) Perform one withdrawal end to end ($20.00 gross, $1.00 fee, $19.00 net)
-    console.log('[1.3] Performing real withdrawal end to end ($20.00 gross)...');
-    const destAddr = '0x000000000000000000000000000000000000dEaD';
-    const withdrawalRes = await authService.createWithdrawal(createdUser.id, {
-      amount: 20,
-      destinationAddress: destAddr,
-      password: testPassword,
+    // 2.1 TRADING PATH: Place and fill one trade after deposit on cold data
+    console.log('[2.1] Placing and filling trade on cold data...');
+    const market = await prisma.market.create({
+      data: {
+        title: 'Will Polygon 2.0 launch on mainnet by end of quarter?',
+        category: 'Crypto',
+        status: 'ACTIVE',
+        yesPrice: 0.50,
+        yesPriceMillis: 500,
+        noPrice: 0.50,
+        noPriceMillis: 500,
+        volume: 100000,
+        volumeUsd: 1000,
+        liquidity: 50000,
+        liquidityUsd: 500,
+        source: 'Polymarket',
+      },
     });
 
-    const withdrawalId = withdrawalRes.withdrawal.id;
-    console.log(`[1.3] Withdrawal created! ID: ${withdrawalId}, status: ${withdrawalRes.withdrawal.status}, feeMinor: ${withdrawalRes.withdrawal.feeMinor}`);
+    const agent = await prisma.agent.create({
+      data: {
+        name: 'Cold-Start Genesis Trading Agent',
+        slug: `genesis-agent-${Date.now()}`,
+        description: 'Trading agent for cold start rehearsal',
+        ownerId: createdUser.id,
+        role: 'TRADING',
+        specialty: 'ARBITRAGE',
+        status: 'ACTIVE',
+        executionMode: 'PAPER',
+      },
+    });
+
+    const fillId = `genesis-fill-${Date.now()}`;
+    const fillResult = await agentEngineService.applyFill({
+      fillId,
+      agentId: agent.id,
+      marketId: market.id,
+      userId: createdUser.id,
+      action: 'BUY_YES',
+      sizeMinor: 1000, // $10.00
+      filledNotionalMinor: 1000, // $10.00
+      filledQtyMilli: 20000, // 20 units @ 500 mills
+      priceMillis: 500,
+      feeMinor: 0,
+    });
+    console.log(`[2.1] Trade placed and filled! Trade ID: ${fillResult.trade.id}, Position ID: ${fillResult.position.id}`);
+
+    // 1.3 (c) Perform one withdrawal end to end via real HTTP POST /users/:id/withdraw ($20.00 gross, $0.40 fee, $19.60 net)
+    console.log('[1.3] Performing real withdrawal end to end via HTTP ($20.00 gross)...');
+    const destAddr = '0x89205A3a3b2a66663F1200021b0C8E3db1a07B81';
+    const withdrawIdempKey = `http-withdraw-${Date.now()}`;
+
+    const withdrawRes = await request(app.getHttpServer())
+      .post(`/users/${createdUser.id}/withdraw`)
+      .set('Authorization', `Bearer ${jwtToken}`)
+      .set('Idempotency-Key', withdrawIdempKey)
+      .send({
+        amount: 20,
+        destinationAddress: destAddr,
+        password: testPassword,
+        mode: 'LIVE',
+      });
+
+    if (withdrawRes.status !== 201 && withdrawRes.status !== 200) {
+      throw new Error(`Real HTTP withdrawal failed (status ${withdrawRes.status}): ${JSON.stringify(withdrawRes.body)}`);
+    }
+
+    if (withdrawRes.body.feeMinor !== 40 || withdrawRes.body.netMinor !== 1960) {
+      throw new Error(
+        `Withdrawal fee calculation mismatch: feeMinor=${withdrawRes.body.feeMinor} (expected 40), netMinor=${withdrawRes.body.netMinor} (expected 1960)`,
+      );
+    }
+
+    const withdrawalId = withdrawRes.body.withdrawal.id;
+    console.log(`[1.3] HTTP Withdrawal created! ID: ${withdrawalId}, feeMinor: ${withdrawRes.body.feeMinor}, netMinor: ${withdrawRes.body.netMinor}`);
 
     // Settle withdrawal
     const settleTxHash = `0x${'b2'.repeat(32)}`;
@@ -177,6 +242,14 @@ async function runColdStartRehearsal() {
     });
     await ledgerService.settleWithdrawal(withdrawalId);
     console.log(`[1.3] Withdrawal settled! txHash: ${settleTxHash}`);
+
+    // Assert FEE account is non-zero after settle
+    const { fee: feeAcc } = await ledgerService.ensurePlatformAccounts('USD');
+    const feeBal = await ledgerService.balanceOf(feeAcc.id);
+    if (feeBal <= 0) {
+      throw new Error(`Expected non-zero FEE account balance post-settle, got ${feeBal}`);
+    }
+    console.log(`[1.3] FEE account non-zero post-settle verified: ${feeBal} cents ($${(feeBal / 100).toFixed(2)})`);
 
     const finalBalance = await ledgerService.balanceOf(userCashAcc.id);
     console.log(`[1.3] Final user ledger balance: ${finalBalance} cents ($${(finalBalance / 100).toFixed(2)}).\n`);
@@ -200,12 +273,14 @@ async function runColdStartRehearsal() {
       report.checks.h_depositStatusConsistency;
 
     console.log('\n=== COLD-START INVARIANT VERIFICATION REPORT ===');
-    console.log(`Transactions: ${report.counts.transactions}`);
-    console.log(`Entries:      ${report.counts.entries}`);
-    console.log(`Accounts:     ${report.counts.accounts}`);
-    console.log(`Deposits:     ${report.counts.deposits}`);
-    console.log(`Withdrawals:  ${report.counts.withdrawals}`);
-    console.log(`Violations:   ${report.violations.length}`);
+    console.log(`Transactions:  ${report.counts.transactions}`);
+    console.log(`Entries:       ${report.counts.entries}`);
+    console.log(`Accounts:      ${report.counts.accounts}`);
+    console.log(`Deposits:      ${report.counts.deposits}`);
+    console.log(`Withdrawals:   ${report.counts.withdrawals}`);
+    console.log(`Fills:         ${report.counts.fills}`);
+    console.log(`OpenPositions: ${report.counts.openPositions}`);
+    console.log(`Violations:    ${report.violations.length}`);
     console.log(`  [a] Every transaction postings sum to zero:           ${report.checks.a_txSumZero ? 'PASS' : 'FAIL'}`);
     console.log(`  [b] Every account balance equals sum of postings:     ${report.checks.b_accountBalancesMatchPostings ? 'PASS' : 'FAIL'}`);
     console.log(`  [c] No forbidden negative balances:                   ${report.checks.c_noForbiddenNegativeBalances ? 'PASS' : 'FAIL'}`);
@@ -214,6 +289,15 @@ async function runColdStartRehearsal() {
     console.log(`  [f] Portfolio conservation:                           ${report.checks.f_portfolioConservation ? 'PASS' : 'FAIL'}`);
     console.log(`  [g] Withdrawal state consistency:                     ${report.checks.g_withdrawalStateConsistency ? 'PASS' : 'FAIL'}`);
     console.log(`  [h] Deposit status consistency:                       ${report.checks.h_depositStatusConsistency ? 'PASS' : 'FAIL'}`);
+
+    if (report.counts.fills < 1) {
+      console.error(`[2.2] FAIL: Expected fills >= 1 on cold data, got ${report.counts.fills}`);
+      process.exit(1);
+    }
+    if (report.counts.openPositions < 1) {
+      console.error(`[2.2] FAIL: Expected openPositions >= 1 on cold data, got ${report.counts.openPositions}`);
+      process.exit(1);
+    }
 
     if (!allPassed || report.violations.length > 0) {
       console.error('[1.4] FAIL: Invariant violations detected on cold start:');
