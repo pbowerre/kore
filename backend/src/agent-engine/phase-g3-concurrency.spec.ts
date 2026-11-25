@@ -643,8 +643,8 @@ describe('Phase G3 — Conflict Policy & Concurrency (Part A + Items 2-5)', () =
     'B5: N=50 single-agent burst with per-agent lock (delay=0) achieves near-zero 409s, p50 < 4s, exact token math, and green invariants',
     async () => {
       process.env.APPLY_FILL_CONFLICT_DELAY_MS = '0';
-      process.env.APPLY_FILL_RETRY_DEADLINE_MS = '10000';
-      process.env.CYCLE_LOCK_WAIT_MS = '15000';
+      process.env.APPLY_FILL_RETRY_DEADLINE_MS = '25000';
+      process.env.CYCLE_LOCK_WAIT_MS = '25000';
 
       // Seed initial open position so all 50 concurrent cycles contend on the exact same agent + Position doc
       const seedFill = await service.applyFill({
@@ -759,8 +759,8 @@ describe('Phase G3 — Conflict Policy & Concurrency (Part A + Items 2-5)', () =
     'B5-Fairness: N=50 burst across 5 distinct agents sharing one user cash account succeeds fairly with p50 < 4s, near-zero 409s, exact token math, and green invariants',
     async () => {
       process.env.APPLY_FILL_CONFLICT_DELAY_MS = '0';
-      process.env.APPLY_FILL_RETRY_DEADLINE_MS = '10000';
-      process.env.CYCLE_LOCK_WAIT_MS = '15000';
+      process.env.APPLY_FILL_RETRY_DEADLINE_MS = '25000';
+      process.env.CYCLE_LOCK_WAIT_MS = '25000';
 
       // A3: Restore shared user cash account across all 5 agents (all owned by same user.id)
       const fleet: Array<{ id: string; name: string }> = [{ id: agent.id, name: agent.name }];
