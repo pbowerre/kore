@@ -1775,14 +1775,14 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private async attachMarkets<T extends { marketId: string }>(rows: T[]): Promise<Array<T & { market: { id: string; title: string; slug: string } | null }>> {
+  private async attachMarkets<T extends { marketId: string }>(rows: T[]): Promise<Array<T & { market: { id: string; title: string } | null }>> {
     const marketIds = Array.from(new Set(rows.map((r) => r.marketId).filter(Boolean)));
     if (marketIds.length === 0) {
       return rows.map((r) => ({ ...r, market: null }));
     }
     const markets = await this.prisma.market.findMany({
       where: { id: { in: marketIds } },
-      select: { id: true, title: true, slug: true },
+      select: { id: true, title: true },
     });
     const marketMap = new Map(markets.map((m) => [m.id, m]));
     return rows.map((r) => ({ ...r, market: marketMap.get(r.marketId) ?? null }));
