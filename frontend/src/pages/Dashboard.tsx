@@ -55,7 +55,7 @@ export function Dashboard() {
     user, planConfig, setPlan, setMode, 
     showSimulationModal, setShowSimulationModal,
     calculateWithdrawalFee, executeWithdrawal, recordTrade, resetTestBalance,
-    setFundModalOpen, setDeployModalOpen, setSelectedAgentForDeployment
+    setFundModalOpen, setDeployModalOpen, setSelectedAgentForDeployment, refreshUser
   } = useAuth();
 
   // Withdrawal modal state
@@ -106,7 +106,12 @@ export function Dashboard() {
     mutationFn: triggerSimulate,
     onSuccess: () => { 
       recordTrade();
-      qc.invalidateQueries({ queryKey: ['global-feed'] }); 
+      qc.invalidateQueries({ queryKey: ['agents'] });
+      qc.invalidateQueries({ queryKey: ['portfolio-positions'] });
+      qc.invalidateQueries({ queryKey: ['portfolio-trades'] });
+      qc.invalidateQueries({ queryKey: ['global-feed'] });
+      qc.invalidateQueries({ queryKey: ['system-summary'] });
+      refreshUser();
     },
   });
 

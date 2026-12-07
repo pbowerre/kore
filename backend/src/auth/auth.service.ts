@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { randomBytes } from 'crypto';
-import { toMinor } from '../common/money';
+import { toMinor, fromMinor } from '../common/money';
 import { calculateWithdrawalFee, MIN_WITHDRAW_MINOR } from '../common/withdrawal-fee';
 import { isValidChecksumAddress } from '../common/address.util';
 import { LedgerService } from '../ledger/ledger.service';
@@ -157,6 +157,15 @@ export class AuthService implements OnModuleInit {
   sanitizeUser(user: any) {
     if (!user) return null;
     const { password, passwordAlgo, ...safe } = user;
+    if (typeof safe.testBalanceMinor === 'number') {
+      safe.testBalance = fromMinor(safe.testBalanceMinor);
+    }
+    if (typeof safe.liveBalanceMinor === 'number') {
+      safe.liveBalance = fromMinor(safe.liveBalanceMinor);
+    }
+    if (typeof safe.creatorEarningsMinor === 'number') {
+      safe.creatorEarnings = fromMinor(safe.creatorEarningsMinor);
+    }
     if (typeof safe.dustUnits === 'bigint') {
       safe.dustUnits = safe.dustUnits.toString();
     }
@@ -205,6 +214,19 @@ export class AuthService implements OnModuleInit {
 
     // Generate dedicated custodial EVM wallet derived from platform HD seed
     const wallet = await this.walletDerivation.createDerivedWallet(user.id);
+
+    // Seed opening $10,000 paper sandbox balance in the ledger so paper trades succeed immediately
+    try {
+      const { treasury } = await this.ledger.ensurePlatformAccounts('USD');
+      const userCash = await this.ledger.getOrCreateUserCashAccount(user.id, 'USD');
+      await this.ledger.postTransfer(treasury.id, userCash.id, user.testBalanceMinor, {
+        idempotencyKey: `opening-paper:${user.id}`,
+        refType: 'OPENING_TEST_BALANCE',
+        refId: user.id,
+      });
+    } catch (err: any) {
+      this.logger.warn(`Could not seed opening paper ledger balance for ${user.id}: ${err?.message}`);
+    }
 
     // Mirror to waitlistEntry for queue stats
     try {
@@ -268,6 +290,17 @@ export class AuthService implements OnModuleInit {
         include: { wallets: true },
       });
       const wallet = await this.walletDerivation.createDerivedWallet(createdUser.id);
+      try {
+        const { treasury } = await this.ledger.ensurePlatformAccounts('USD');
+        const userCash = await this.ledger.getOrCreateUserCashAccount(createdUser.id, 'USD');
+        await this.ledger.postTransfer(treasury.id, userCash.id, createdUser.testBalanceMinor, {
+          idempotencyKey: `opening-paper:${createdUser.id}`,
+          refType: 'OPENING_TEST_BALANCE',
+          refId: createdUser.id,
+        });
+      } catch (err: any) {
+        this.logger.warn(`Could not seed opening paper ledger balance for ${createdUser.id}: ${err?.message}`);
+      }
       user = { ...createdUser, wallets: [wallet] };
     } else {
       if (!password) {

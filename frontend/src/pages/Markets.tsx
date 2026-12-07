@@ -108,7 +108,7 @@ export function Markets() {
           <div style={{ padding: '14px 20px', borderBottom: '1px solid var(--border)', fontSize: 11, color: 'var(--muted-foreground)' }}>
             Real-time market probabilities and orderbook liquidity ingested from decentralized prediction protocol feeds.
           </div>
-          <div className="table-scroll">
+          <div className="table-scroll desktop-only-table">
             <table className="data-table">
               <thead>
                 <tr>
@@ -150,6 +150,42 @@ export function Markets() {
                 ))}
               </tbody>
             </table>
+          </div>
+
+          <div className="mobile-only-cards">
+            {filtered.map((market: any) => (
+              <div key={market.id} className="mobile-market-card">
+                <div className="mobile-market-card-top">
+                  <span className={`badge ${market.category === 'Crypto' ? 'badge-blue' : market.category === 'Finance' ? 'badge-green' : 'badge-quiet'}`}>
+                    {market.category}
+                  </span>
+                  <span className={`badge ${market.status === 'ACTIVE' ? 'badge-green' : 'badge-quiet'}`}>
+                    {market.status}
+                  </span>
+                </div>
+                <strong className="mobile-market-title">{market.title}</strong>
+                {market.description && (
+                  <p className="mobile-market-desc">{market.description}</p>
+                )}
+                <div className="mobile-market-stats">
+                  <div>
+                    <span className="mobile-market-stat-label">YES PROB</span>
+                    <span className="prob-value mono">{toPercentString(market.yesPrice)}</span>
+                    <span className="prob-track">
+                      <i style={{ width: `${Math.max(0, Math.min(100, market.yesPrice * 1e2))}%` }} />
+                    </span>
+                  </div>
+                  <div>
+                    <span className="mobile-market-stat-label">VOLUME</span>
+                    <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>{money(market.volume)}</span>
+                  </div>
+                  <div>
+                    <span className="mobile-market-stat-label">LIQUIDITY</span>
+                    <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>{money(market.liquidity)}</span>
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

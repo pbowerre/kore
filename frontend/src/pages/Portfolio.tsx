@@ -11,7 +11,7 @@ import { formatMoney, toMinor } from '../utils/money';
 const money = (n: number) => formatMoney(toMinor(n));
 
 export function Portfolio() {
-  const { user, setFundModalOpen } = useAuth();
+  const { user, setFundModalOpen, refreshUser } = useAuth();
   const qc = useQueryClient();
   const isLive = user.mode === 'LIVE';
 
@@ -34,6 +34,7 @@ export function Portfolio() {
       qc.invalidateQueries({ queryKey: ['portfolio-trades'] });
       qc.invalidateQueries({ queryKey: ['global-feed'] });
       qc.invalidateQueries({ queryKey: ['system-summary'] });
+      refreshUser();
     },
   });
 
@@ -43,8 +44,8 @@ export function Portfolio() {
   const totalRealizedPnl = trades.reduce((sum: number, t: any) => sum + (t.pnl || 0), 0);
 
   const baseCapital = isLive ? user.liveBalance : user.testBalance;
-  const totalCapitalUsd = baseCapital + totalUnrealizedPnl;
-  const availableCapitalUsd = Math.max(0, baseCapital - investedCapitalUsd);
+  const availableCapitalUsd = Math.max(0, baseCapital);
+  const totalCapitalUsd = availableCapitalUsd + investedCapitalUsd + totalUnrealizedPnl;
 
   return (
     <>
@@ -129,7 +130,7 @@ export function Portfolio() {
       </div>
 
       {positions.length === 0 && trades.length === 0 && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '14px 18px', background: 'rgba(230,170,87,0.07)', border: '1px solid rgba(230,170,87,0.2)', borderRadius: 'var(--radius)', marginBottom: 20, fontSize: 13 }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 14, padding: '14px 18px', background: 'rgba(230,170,87,0.07)', border: '1px solid rgba(230,170,87,0.2)', borderRadius: 'var(--radius)', marginBottom: 20, fontSize: 13 }}>
           <CircleAlert size={17} style={{ color: 'var(--accent)', flexShrink: 0 }} />
           <div>
             <strong style={{ color: 'var(--accent)', fontSize: 13, display: 'block' }}>No trade history recorded yet</strong>

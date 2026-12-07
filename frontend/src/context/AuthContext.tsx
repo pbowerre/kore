@@ -128,6 +128,7 @@ export interface AuthContextType {
   depositFunds: (amount: number, txHash?: string) => Promise<{ success: boolean; message: string; newBalance: number }>;
   connectWallet: (address: string) => Promise<{ success: boolean; error?: string }>;
   rotateWallet: () => Promise<{ success: boolean; walletAddress?: string; error?: string }>;
+  refreshUser: () => Promise<void>;
 }
 
 const DEFAULT_USER: UserProfile = {
@@ -194,6 +195,7 @@ export const AuthContext = createContext<AuthContextType>({
   depositFunds: async () => ({ success: true, message: '', newBalance: 10000 }),
   connectWallet: async () => ({ success: false }),
   rotateWallet: async () => ({ success: false }),
+  refreshUser: async () => {},
 });
 
 const SIMULATION_MODAL_SHOWN_KEY = 'kore_simulation_onboarded_v1';
@@ -291,8 +293,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const me = meRes?.user || meRes;
           if (isMounted && me) {
             const mode = (me.mode as OperatingMode) || 'TEST';
-            const testBal = typeof me.testBalance === 'number' ? me.testBalance : 10000.0;
-            const liveBal = typeof me.liveBalance === 'number' ? me.liveBalance : 0.0;
+            const testBal = typeof me.testBalanceMinor === 'number'
+              ? me.testBalanceMinor / 100
+              : (typeof me.testBalance === 'number' ? me.testBalance : 10000.0);
+            const liveBal = typeof me.liveBalanceMinor === 'number'
+              ? me.liveBalanceMinor / 100
+              : (typeof me.liveBalance === 'number' ? me.liveBalance : 0.0);
             const syncedUser: UserProfile = {
               id: me.id,
               name: me.name,
@@ -649,6 +655,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const refreshUser = async () => {
+    try {
+      const meRes = await fetchMe();
+      const me = meRes?.user || meRes;
+      if (me && me.id) {
+        const mode = (me.mode as OperatingMode) || 'TEST';
+        const testBal = typeof me.testBalanceMinor === 'number'
+          ? me.testBalanceMinor / 100
+          : (typeof me.testBalance === 'number' ? me.testBalance : 10000.0);
+        const liveBal = typeof me.liveBalanceMinor === 'number'
+          ? me.liveBalanceMinor / 100
+          : (typeof me.liveBalance === 'number' ? me.liveBalance : 0.0);
+        const syncedUser: UserProfile = {
+          id: me.id,
+          name: me.name,
+          email: me.email,
+          plan: (me.plan as PlanType) || 'FREE',
+          mode,
+          testBalance: testBal,
+          liveBalance: liveBal,
+          walletBalance: mode === 'LIVE' ? liveBal : testBal,
+          tradesToday: me.tradesToday ?? 0,
+          creatorEarnings: me.creatorEarnings ?? 0.0,
+          monetizedAgentsCount: me.monetizedAgentsCount ?? 0,
+          createdAt: me.createdAt,
+          walletAddress: me.walletAddress,
+        };
+        setUser(syncedUser);
+        persistUserState(syncedUser);
+      }
+    } catch {}
+  };
+
   const planConfig = PLAN_CONFIGS[user.plan] || PLAN_CONFIGS.FREE;
 
   return (
@@ -680,6 +719,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         depositFunds,
         connectWallet,
         rotateWallet,
+        refreshUser,
       }}
     >
       {children}

@@ -12,7 +12,7 @@ import { formatMoney, toMinor } from '../utils/money';
 export function DeployAgentModal() {
   const { 
     user, deployModalOpen, setDeployModalOpen, 
-    selectedAgentForDeployment, setFundModalOpen 
+    selectedAgentForDeployment, setFundModalOpen, refreshUser 
   } = useAuth();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -28,8 +28,12 @@ export function DeployAgentModal() {
   const agent = selectedAgentForDeployment;
   const currentBalance = user.mode === 'LIVE' ? user.liveBalance : user.testBalance;
   const hasSufficientFunds = currentBalance >= allocatedCapital;
-  // Free plan includes 1 platform agent (kore-arbitrage-sentinel). Secondary agents require Premium.
-  const isPlanRestricted = user.plan === 'FREE' && agent.slug !== 'kore-arbitrage-sentinel' && agent.status !== 'ACTIVE';
+  // Free plan allows trialing system agents in PAPER mode (subject to daily trade cap). Secondary LIVE/custom agents require Premium.
+  const isPlanRestricted =
+    user.plan === 'FREE' &&
+    executionMode === 'LIVE' &&
+    agent.slug !== 'kore-arbitrage-sentinel' &&
+    agent.status !== 'ACTIVE';
 
   const handleDeploy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,12 +64,13 @@ export function DeployAgentModal() {
         executionMode,
       });
 
-      // Invalidate queries so Portfolio, Dashboard, and Agents update immediately
+      // Invalidate queries and refresh user profile so balance & tradesToday sync immediately
       qc.invalidateQueries({ queryKey: ['agents'] });
       qc.invalidateQueries({ queryKey: ['portfolio-positions'] });
       qc.invalidateQueries({ queryKey: ['portfolio-trades'] });
       qc.invalidateQueries({ queryKey: ['global-feed'] });
       qc.invalidateQueries({ queryKey: ['system-summary'] });
+      await refreshUser();
 
       setDeployResult({
         success: true,

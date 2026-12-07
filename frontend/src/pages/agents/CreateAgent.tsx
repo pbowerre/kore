@@ -263,7 +263,7 @@ export function CreateAgent() {
                   Sample results based on the last 30 days of mock market data. Not a guarantee of future performance.
                 </p>
               </div>
-              <div className="metric-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+              <div className="metric-grid">
                 {[
                   { label: 'RETURN', value: '+14.2%', cls: 'positive' },
                   { label: 'MAX DRAWDOWN', value: '8.7%', cls: 'negative' },

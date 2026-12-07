@@ -50,7 +50,7 @@ export function AgentsList() {
   const [roleFilter, setRoleFilter] = useState<'ALL' | 'TRADING' | 'ANALYST'>('ALL');
   const [cycleToast, setCycleToast] = useState<string | null>(null);
   const qc = useQueryClient();
-  const { user, setDeployModalOpen, setSelectedAgentForDeployment } = useAuth();
+  const { user, setDeployModalOpen, setSelectedAgentForDeployment, refreshUser } = useAuth();
 
   const { data: agents = [], isLoading, isError } = useQuery({
     queryKey: ['agents'], 
@@ -72,6 +72,7 @@ export function AgentsList() {
       qc.invalidateQueries({ queryKey: ['portfolio-trades'] });
       qc.invalidateQueries({ queryKey: ['global-feed'] });
       qc.invalidateQueries({ queryKey: ['system-summary'] });
+      refreshUser();
       setCycleToast('Autonomous Multi-Agent scan completed: orderbooks audited and trades executed!');
       setTimeout(() => setCycleToast(null), 4000);
     },
@@ -84,6 +85,7 @@ export function AgentsList() {
       qc.invalidateQueries({ queryKey: ['global-feed'] });
       qc.invalidateQueries({ queryKey: ['portfolio-positions'] });
       qc.invalidateQueries({ queryKey: ['portfolio-trades'] });
+      refreshUser();
       setCycleToast('Agent cycle executed successfully.');
       setTimeout(() => setCycleToast(null), 3000);
     },
@@ -206,7 +208,7 @@ export function AgentsList() {
 
       {/* Filter Tabs & Search */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button 
             className={`button button-sm ${roleFilter === 'ALL' ? 'button-solid' : 'button-outline'}`}
             onClick={() => setRoleFilter('ALL')}
@@ -227,7 +229,7 @@ export function AgentsList() {
           </button>
         </div>
 
-        <label className="search-field" style={{ minWidth: 240, margin: 0 }}>
+        <label className="search-field" style={{ flex: '1 1 240px', margin: 0 }}>
           <Cpu size={14} />
           <input
             value={search}

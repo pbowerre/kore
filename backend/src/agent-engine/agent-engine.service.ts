@@ -497,10 +497,50 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    const markets = options?.proposalOverride?.marketId
-      ? await this.prisma.market.findMany({ where: { id: options.proposalOverride.marketId } })
-      : await this.prisma.market.findMany({ where: { status: 'ACTIVE' }, take: 3 });
+    let markets: any[];
+    if (options?.proposalOverride?.marketId) {
+      markets = await this.prisma.market.findMany({ where: { id: options.proposalOverride.marketId } });
+    } else {
+      const pool = await this.prisma.market.findMany({
+        where: { status: 'ACTIVE' },
+        orderBy: { volume: 'desc' },
+        take: 25,
+      });
 
+      if (pool.length <= 1) {
+        markets = pool;
+      } else {
+        const openPositions = await this.prisma.position.findMany({
+          where: {
+            status: 'OPEN',
+            ...(userId ? { OR: [{ agentId }, { userId }] } : { agentId }),
+          },
+          select: { agentId: true, userId: true, marketId: true },
+        });
+        const agentOpenSet = new Set(
+          openPositions.filter((p) => p.agentId === agentId).map((p) => p.marketId),
+        );
+        const userOpenSet = new Set(
+          userId ? openPositions.filter((p) => p.userId === userId).map((p) => p.marketId) : [],
+        );
+
+        // Deterministic per-agent rotation so different AIs evaluate distinct markets first
+        const seedStr = agent.slug || agentId;
+        let hash = 0;
+        for (let i = 0; i < seedStr.length; i++) {
+          hash = (hash * 31 + seedStr.charCodeAt(i)) >>> 0;
+        }
+        const offset = hash % pool.length;
+        const rotated = [...pool.slice(offset), ...pool.slice(0, offset)];
+
+        const neitherOpen = rotated.filter((m) => !agentOpenSet.has(m.id) && !userOpenSet.has(m.id));
+        const agentFree = rotated.filter((m) => !agentOpenSet.has(m.id) && userOpenSet.has(m.id));
+        const rest = rotated.filter((m) => agentOpenSet.has(m.id));
+        markets = [...neitherOpen, ...agentFree, ...rest];
+      }
+    }
+
+    let executedTrade: Trade | null = null;
     for (const market of markets) {
       const marketYesPrice = fromMillis(market.yesPriceMillis);
       const action = options?.proposalOverride?.action ?? 'BUY_YES';
@@ -867,11 +907,40 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       let cachedUserCashAccount: any = undefined;
       if (userId && orderSide === 'BUY') {
         cachedUserCashAccount = await this.ledgerService!.getOrCreateUserCashAccount(userId);
-        const userBal = await this.ledgerService!.balanceOf(
+        let userBal = await this.ledgerService!.balanceOf(
           cachedUserCashAccount.id,
           undefined,
           cachedUserCashAccount.kind,
         );
+        if (userBal === 0 && agent.executionMode === 'PAPER') {
+          const existingEntries = await this.prisma.ledgerEntry.count({
+            where: { accountId: cachedUserCashAccount.id },
+          });
+          if (existingEntries === 0) {
+            const dbUser = await this.prisma.user.findUnique({
+              where: { id: userId },
+              select: { testBalanceMinor: true },
+            });
+            if (dbUser && dbUser.testBalanceMinor > 0) {
+              const { treasury } = await this.ledgerService!.ensurePlatformAccounts('USD');
+              await this.ledgerService!.postTransfer(
+                treasury.id,
+                cachedUserCashAccount.id,
+                dbUser.testBalanceMinor,
+                {
+                  idempotencyKey: `opening-paper:${userId}`,
+                  refType: 'OPENING_TEST_BALANCE',
+                  refId: userId,
+                },
+              );
+              userBal = await this.ledgerService!.balanceOf(
+                cachedUserCashAccount.id,
+                undefined,
+                cachedUserCashAccount.kind,
+              );
+            }
+          }
+        }
         if (userBal < allocatedSizeMinor) {
           await this.prisma.tradeProposal.update({
             where: { id: proposal.id },
@@ -1108,10 +1177,17 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
+      executedTrade = trade;
       break;
     }
 
-    return { success: true, cycleSuccess: true };
+    return {
+      success: true,
+      cycleSuccess: Boolean(executedTrade),
+      tradeExecuted: Boolean(executedTrade),
+      tradeId: executedTrade?.id,
+      marketId: executedTrade?.marketId,
+    };
   }
 
   /**
@@ -1754,13 +1830,20 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       throw new Error('Agent not found');
     }
 
+    const executionMode = data.executionMode || 'PAPER';
+
     // Enforce active trading agent limit from tiers.ts
+    // Allow Free-tier users to trial up to 2 system trading AIs in PAPER mode (daily trade cap still applies).
     if (data.userId && agent.role === 'TRADING') {
       const user = await this.prisma.user.findUnique({
         where: { id: data.userId },
         select: { plan: true },
       });
       const tier = getTierLimits(user?.plan);
+      const effectiveAgentLimit =
+        executionMode === 'PAPER' && agent.isSystemAgent
+          ? Math.max(tier.agents, 2)
+          : tier.agents;
       const activeCount = await this.prisma.agent.count({
         where: {
           status: 'ACTIVE',
@@ -1771,7 +1854,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           ],
         },
       });
-      if (activeCount >= tier.agents && agent.status !== 'ACTIVE') {
+      if (activeCount >= effectiveAgentLimit && agent.status !== 'ACTIVE') {
         throw new HttpException(
           { statusCode: 402, message: 'ACTIVE_AGENT_LIMIT', error: 'Payment Required' },
           HttpStatus.PAYMENT_REQUIRED,
@@ -1779,7 +1862,6 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const executionMode = data.executionMode || 'PAPER';
     const userForDeploy = data.userId
       ? await this.prisma.user.findUnique({ where: { id: data.userId }, select: { plan: true } })
       : null;
