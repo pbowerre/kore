@@ -28,8 +28,9 @@ export class RiskService {
   }
 
   async evaluateProposal(
-    proposal: TradeProposal, 
-    agent: Agent & { riskConfig: AgentRiskConfig | null; currentDrawdownPct?: number; owner?: { plan?: string } | null }
+    proposal: TradeProposal,
+    agent: Agent & { riskConfig: AgentRiskConfig | null; currentDrawdownPct?: number; owner?: { plan?: string } | null },
+    userId?: string,
   ): Promise<RiskEvaluationResult> {
     const checks: RiskCheck[] = [];
     const reasons: string[] = [];
@@ -73,11 +74,12 @@ export class RiskService {
       };
     }
 
-    // 3. Maximum Position Size — hard cap from owner's tier
+    // 3. Maximum Position Size — hard cap from owner's (or executing user's) tier
     let ownerPlan = agent.owner?.plan;
-    if (!ownerPlan && agent.ownerId) {
+    const planUserId = userId || agent.ownerId;
+    if (!ownerPlan && planUserId) {
       const owner = await this.prisma.user.findUnique({
-        where: { id: agent.ownerId },
+        where: { id: planUserId },
         select: { plan: true },
       });
       ownerPlan = owner?.plan;
@@ -103,9 +105,13 @@ export class RiskService {
       };
     }
 
-    // 4. Maximum Open Positions
+    // 4. Maximum Open Positions (scoped to userId when provided so shared system agents don't block across users)
     const openPositionsCount = await this.prisma.position.count({
-      where: { agentId: agent.id, status: 'OPEN' }
+      where: {
+        agentId: agent.id,
+        status: 'OPEN',
+        ...(userId ? { userId } : {}),
+      },
     });
     
     if (openPositionsCount >= agent.riskConfig.maxOpenPositions) {

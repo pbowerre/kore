@@ -21,6 +21,7 @@ export function DeployAgentModal() {
   const [maxPositionSize, setMaxPositionSize] = useState<number>(100);
   const executionMode: 'PAPER' | 'LIVE' = user.mode === 'LIVE' ? 'LIVE' : 'PAPER';
   const [isLoading, setIsLoading] = useState(false);
+  const [deployProgress, setDeployProgress] = useState(0);
   const [deployResult, setDeployResult] = useState<{ success: boolean; message: string } | null>(null);
 
   if (!deployModalOpen || !selectedAgentForDeployment) return null;
@@ -54,7 +55,12 @@ export function DeployAgentModal() {
     }
 
     setIsLoading(true);
+    setDeployProgress(10);
     setDeployResult(null);
+
+    const progressTimer = setInterval(() => {
+      setDeployProgress((prev) => (prev < 90 ? prev + 10 : prev));
+    }, 450);
 
     try {
       const res = await deployAgentApi(agent.id, {
@@ -63,6 +69,9 @@ export function DeployAgentModal() {
         maxPositionSize,
         executionMode,
       });
+
+      clearInterval(progressTimer);
+      setDeployProgress(100);
 
       // Invalidate queries and refresh user profile so balance & tradesToday sync immediately
       qc.invalidateQueries({ queryKey: ['agents'] });
@@ -77,11 +86,13 @@ export function DeployAgentModal() {
         message: res.message || `Agent ${agent.name} deployed successfully! Trade order executed.`,
       });
     } catch (err: any) {
+      clearInterval(progressTimer);
       setDeployResult({
         success: false,
         message: err.message || 'Failed to deploy agent. Please check parameters.',
       });
     } finally {
+      clearInterval(progressTimer);
       setIsLoading(false);
     }
   };
@@ -357,6 +368,26 @@ export function DeployAgentModal() {
                 </div>
               )}
 
+              {/* Progress Bar during deployment */}
+              {isLoading && (
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 6, color: 'var(--muted-foreground)' }} className="mono">
+                    <span>SCANNING ORDERBOOKS & EXECUTING...</span>
+                    <span style={{ color: 'var(--accent)', fontWeight: 700 }}>{deployProgress}%</span>
+                  </div>
+                  <div style={{ width: '100%', height: 6, borderRadius: 999, background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${deployProgress}%`,
+                        height: '100%',
+                        background: 'var(--accent)',
+                        transition: 'width 0.35s ease',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Bottom Actions */}
               <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                 {isPlanRestricted ? (
@@ -394,7 +425,7 @@ export function DeployAgentModal() {
                     {isLoading ? (
                       <>
                         <Loader2 size={15} className="animate-spin" style={{ marginRight: 6 }} />
-                        Deploying & Executing...
+                        Deploying & Executing... {deployProgress}%
                       </>
                     ) : (
                       <>

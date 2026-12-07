@@ -501,11 +501,21 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     if (options?.proposalOverride?.marketId) {
       markets = await this.prisma.market.findMany({ where: { id: options.proposalOverride.marketId } });
     } else {
-      const pool = await this.prisma.market.findMany({
-        where: { status: 'ACTIVE' },
+      let pool = await this.prisma.market.findMany({
+        where: {
+          status: 'ACTIVE',
+          yesPriceMillis: { gte: 80, lte: 820 },
+        },
         orderBy: { volume: 'desc' },
         take: 25,
       });
+      if (pool.length === 0) {
+        pool = await this.prisma.market.findMany({
+          where: { status: 'ACTIVE' },
+          orderBy: { volume: 'desc' },
+          take: 25,
+        });
+      }
 
       if (pool.length <= 1) {
         markets = pool;
@@ -574,6 +584,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
             failureCode = 'CLOB_CIRCUIT_BREAKER_OPEN';
             failureRule = 'circuitBreaker';
           }
+          lastRejection = { code: failureCode, message: `Orderbook feed error (${failureCode})` };
 
           await this.prisma.tradeProposal.create({
             data: {
@@ -610,6 +621,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
         : undefined;
       const validation = validateOrderbook(snapshot, agentEdgeMills);
       if (!validation.valid) {
+        lastRejection = { code: validation.code || 'INVALID_BOOK', message: validation.message || 'Orderbook validation failed.' };
         await this.prisma.tradeProposal.create({
           data: {
             agentId,
@@ -780,6 +792,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
       // 2. Invariant 2 Rejection Code: EDGE_BELOW_MIN
       if (edge < minEdgeRequired) {
+        lastRejection = {
+          code: 'EDGE_BELOW_MIN',
+          message: `Edge (${edge}%) below agent minimum (${minEdgeRequired}%).`,
+        };
         await this.prisma.tradeProposal.update({
           where: { id: proposal.id },
           data: {
@@ -884,7 +900,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       }
 
       // 4. Invariant 2 Rejection Codes: RISK_POSITION_LIMIT, RISK_DRAWDOWN, RISK_OPEN_LIMIT
-      const riskResult = await this.riskService.evaluateProposal(proposal, agent);
+      const riskResult = await this.riskService.evaluateProposal(proposal, agent, userId);
       await this.prisma.reasoningEvent.create({
         data: {
           agentId,
@@ -896,6 +912,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       });
 
       if (!riskResult.approved) {
+        lastRejection = {
+          code: riskResult.failureCode || 'RISK_REJECTED',
+          message: riskResult.reasons?.[0] || 'Risk check rejected proposal.',
+        };
         await this.prisma.tradeProposal.update({
           where: { id: proposal.id },
           data: {
