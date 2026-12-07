@@ -541,6 +541,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     }
 
     let executedTrade: Trade | null = null;
+    let lastRejection: { code: string; message: string } | null = null;
     for (const market of markets) {
       const marketYesPrice = fromMillis(market.yesPriceMillis);
       const action = options?.proposalOverride?.action ?? 'BUY_YES';
@@ -851,6 +852,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           });
 
           if (todayTradesCount >= tier.tradesPerDay) {
+            lastRejection = {
+              code: 'TRADE_LIMIT',
+              message: `Daily trade limit reached (${todayTradesCount}/${tier.tradesPerDay} trades today).`,
+            };
             await this.prisma.tradeProposal.update({
               where: { id: proposal.id },
               data: {
@@ -942,6 +947,10 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           }
         }
         if (userBal < allocatedSizeMinor) {
+          lastRejection = {
+            code: 'INSUFFICIENT_BALANCE',
+            message: `Insufficient balance: available $${(userBal / 100).toFixed(2)}, required $${(allocatedSizeMinor / 100).toFixed(2)}.`,
+          };
           await this.prisma.tradeProposal.update({
             where: { id: proposal.id },
             data: {
@@ -1187,6 +1196,8 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       tradeExecuted: Boolean(executedTrade),
       tradeId: executedTrade?.id,
       marketId: executedTrade?.marketId,
+      failureCode: executedTrade ? undefined : lastRejection?.code,
+      message: executedTrade ? undefined : lastRejection?.message,
     };
   }
 
@@ -1774,6 +1785,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       take: 20,
       include: {
         agent: { select: { name: true, slug: true, role: true, specialty: true } },
+        market: { select: { title: true, slug: true } },
       },
     });
     // Derive float mirrors from authoritative minor-unit integers at read time
@@ -1794,6 +1806,7 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       take: 30,
       include: {
         agent: { select: { name: true, slug: true, role: true, specialty: true } },
+        market: { select: { title: true, slug: true } },
       },
     });
   }
@@ -1901,10 +1914,15 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
 
     // Run first trade cycle immediately with user context and allocated size
     const cycleResult = await this.runAgentCycle(agentId, data.userId, positionSize);
+    const tradeExecuted = Boolean(cycleResult?.tradeExecuted);
 
     return {
       success: true,
-      message: `Agent ${agent.name} successfully deployed with $${data.allocatedCapital} capital!`,
+      tradeExecuted,
+      message: tradeExecuted
+        ? `Agent ${agent.name} successfully deployed with $${data.allocatedCapital} capital!`
+        : cycleResult?.message ||
+          `Agent ${agent.name} activated, but no qualifying trade executed on this cycle (check Activity feed for details).`,
       cycleResult,
     };
   }

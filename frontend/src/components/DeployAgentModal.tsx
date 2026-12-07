@@ -73,7 +73,7 @@ export function DeployAgentModal() {
       await refreshUser();
 
       setDeployResult({
-        success: true,
+        success: res.tradeExecuted !== false && res.cycleResult?.tradeExecuted !== false,
         message: res.message || `Agent ${agent.name} deployed successfully! Trade order executed.`,
       });
     } catch (err: any) {
