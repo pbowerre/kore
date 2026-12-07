@@ -1775,6 +1775,19 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  private async attachMarkets<T extends { marketId: string }>(rows: T[]): Promise<Array<T & { market: { id: string; title: string; slug: string } | null }>> {
+    const marketIds = Array.from(new Set(rows.map((r) => r.marketId).filter(Boolean)));
+    if (marketIds.length === 0) {
+      return rows.map((r) => ({ ...r, market: null }));
+    }
+    const markets = await this.prisma.market.findMany({
+      where: { id: { in: marketIds } },
+      select: { id: true, title: true, slug: true },
+    });
+    const marketMap = new Map(markets.map((m) => [m.id, m]));
+    return rows.map((r) => ({ ...r, market: marketMap.get(r.marketId) ?? null }));
+  }
+
   async getPositions(userId?: string) {
     if (!userId) {
       return [];
@@ -1785,11 +1798,11 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
       take: 20,
       include: {
         agent: { select: { name: true, slug: true, role: true, specialty: true } },
-        market: { select: { title: true, slug: true } },
       },
     });
+    const withMarkets = await this.attachMarkets(positions);
     // Derive float mirrors from authoritative minor-unit integers at read time
-    return positions.map((p) => ({
+    return withMarkets.map((p) => ({
       ...p,
       realizedPnL: fromMinor(p.realizedPnLMinor),
       unrealizedPnL: fromMinor(p.unrealizedPnLMinor),
@@ -1800,15 +1813,15 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
     if (!userId) {
       return [];
     }
-    return this.prisma.trade.findMany({
+    const trades = await this.prisma.trade.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
       take: 30,
       include: {
         agent: { select: { name: true, slug: true, role: true, specialty: true } },
-        market: { select: { title: true, slug: true } },
       },
     });
+    return this.attachMarkets(trades);
   }
 
   async getPlatformSummary() {
