@@ -91,10 +91,10 @@ export class PolygonChainService implements OnModuleInit {
     const primary = primaryRpc || 'https://polygon-rpc.com';
     const transports = fallbackRpc
       ? [
-          http(primary, { retryCount: 0, timeout: 2_000 }),
-          http(fallbackRpc, { retryCount: 0, timeout: 2_000 }),
+          http(primary, { retryCount: 0, timeout: 8_000 }),
+          http(fallbackRpc, { retryCount: 0, timeout: 8_000 }),
         ]
-      : [http(primary, { retryCount: 0, timeout: 2_000 })];
+      : [http(primary, { retryCount: 0, timeout: 8_000 })];
 
     this.publicClient = createPublicClient({
       chain: polygon,
@@ -617,8 +617,8 @@ export class PolygonChainService implements OnModuleInit {
         return 0;
       }
 
-      // Cap chunk size to avoid RPC provider limits (e.g. 2000 blocks)
-      const toBlock = safeHeadBlock - fromBlock > 2000n ? fromBlock + 2000n : safeHeadBlock;
+      // Cap chunk size to avoid public RPC provider timeouts on eth_getLogs
+      const toBlock = safeHeadBlock - fromBlock > 200n ? fromBlock + 200n : safeHeadBlock;
 
       const usdcAddress = this.getUsdcAddress();
       const logs = await this.publicClient.getLogs({

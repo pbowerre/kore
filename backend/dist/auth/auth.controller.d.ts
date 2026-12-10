@@ -59,7 +59,7 @@ export declare class AuthController {
     }>;
     deposit(id: string, body: DepositDto, idempotencyKeyHeader?: string, req?: any): Promise<{
         success: boolean;
-        mode: "LIVE" | "TEST";
+        mode: "TEST" | "LIVE";
         amount: number;
         amountMinor: number;
         testBalance: number;
@@ -70,26 +70,26 @@ export declare class AuthController {
     }>;
     withdraw(id: string, body: WithdrawDto, idempotencyKeyHeader?: string, req?: any): Promise<{
         success: boolean;
-        mode: "LIVE" | "TEST";
+        mode: "TEST" | "LIVE";
         withdrawal: {
+            nonce: number | null;
             id: string;
+            blockNumber: number | null;
             status: import(".prisma/client").$Enums.WithdrawalStatus;
-            createdAt: Date;
             userId: string;
-            amountMinor: number;
             idempotencyKey: string;
+            amountMinor: number;
             feeMinor: number;
             netMinor: number;
             destinationAddress: string;
             failureReason: string | null;
             txHash: string | null;
             rawSignedTx: string | null;
-            nonce: number | null;
-            blockNumber: number | null;
             attempts: number;
             reorgedAt: Date | null;
             initialMaxFeePerGas: string | null;
             initialMaxPriorityFeePerGas: string | null;
+            createdAt: Date;
             settledAt: Date | null;
         };
         amount: number;
@@ -117,39 +117,39 @@ export declare class AuthController {
     }>;
     getUserWithdrawals(req: any): Promise<{
         withdrawals: {
+            nonce: number | null;
             id: string;
+            blockNumber: number | null;
             status: import(".prisma/client").$Enums.WithdrawalStatus;
-            createdAt: Date;
             userId: string;
-            amountMinor: number;
             idempotencyKey: string;
+            amountMinor: number;
             feeMinor: number;
             netMinor: number;
             destinationAddress: string;
             failureReason: string | null;
             txHash: string | null;
             rawSignedTx: string | null;
-            nonce: number | null;
-            blockNumber: number | null;
             attempts: number;
             reorgedAt: Date | null;
             initialMaxFeePerGas: string | null;
             initialMaxPriorityFeePerGas: string | null;
+            createdAt: Date;
             settledAt: Date | null;
         }[];
     }>;
     getUserDeposits(req: any): Promise<{
         deposits: {
             id: string;
-            status: string;
-            createdAt: Date;
-            mode: string;
-            userId: string;
-            amountMinor: number;
-            idempotencyKey: string;
-            txHash: string | null;
             blockNumber: number | null;
+            mode: string;
+            status: string;
             logIndex: number | null;
+            userId: string;
+            idempotencyKey: string;
+            amountMinor: number;
+            txHash: string | null;
+            createdAt: Date;
             amountUnits: bigint | null;
             creditedMinor: number;
         }[];

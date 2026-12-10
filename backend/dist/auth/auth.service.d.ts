@@ -79,7 +79,7 @@ export declare class AuthService implements OnModuleInit {
     }>;
     deposit(userId: string, amount: number, mode?: 'TEST' | 'LIVE', txHash?: string, idempotencyKey?: string): Promise<{
         success: boolean;
-        mode: "LIVE" | "TEST";
+        mode: "TEST" | "LIVE";
         amount: number;
         amountMinor: number;
         testBalance: number;
@@ -91,7 +91,7 @@ export declare class AuthService implements OnModuleInit {
     private atomicDepositInternal;
     withdraw(userId: string, amount: number, mode?: 'TEST' | 'LIVE'): Promise<{
         success: boolean;
-        mode: "LIVE" | "TEST";
+        mode: "TEST" | "LIVE";
         amount: number;
         amountMinor: number;
         testBalance: number;
@@ -112,26 +112,26 @@ export declare class AuthService implements OnModuleInit {
         netMinor?: any;
     }): Promise<{
         success: boolean;
-        mode: "LIVE" | "TEST";
+        mode: "TEST" | "LIVE";
         withdrawal: {
+            nonce: number | null;
             id: string;
+            blockNumber: number | null;
             status: import(".prisma/client").$Enums.WithdrawalStatus;
-            createdAt: Date;
             userId: string;
-            amountMinor: number;
             idempotencyKey: string;
+            amountMinor: number;
             feeMinor: number;
             netMinor: number;
             destinationAddress: string;
             failureReason: string | null;
             txHash: string | null;
             rawSignedTx: string | null;
-            nonce: number | null;
-            blockNumber: number | null;
             attempts: number;
             reorgedAt: Date | null;
             initialMaxFeePerGas: string | null;
             initialMaxPriorityFeePerGas: string | null;
+            createdAt: Date;
             settledAt: Date | null;
         };
         amount: number;
