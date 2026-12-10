@@ -181,7 +181,7 @@ export class AgentEngineController {
   @UseGuards(JwtAuthGuard)
   @Post('portfolio/positions/:id/close')
   async closePosition(@Param('id', ParseObjectIdPipe) id: string, @Req() req: any) {
-    return this.agentEngineService.closePosition(id, req.user.sub, 'Closed manually by operator');
+    return this.agentEngineService.closeUserPosition(id, req.user.sub, 'Closed manually by operator');
   }
 
   @UseGuards(JwtAuthGuard)

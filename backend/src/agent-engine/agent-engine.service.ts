@@ -1904,16 +1904,16 @@ export class AgentEngineService implements OnModuleInit, OnModuleDestroy {
           const takeProfitMinor = Math.max(50, Math.round(pos.costMinor * 0.08));
           const stopLossMinor = -Math.max(50, Math.round(pos.costMinor * 0.12));
           if (mtm.unrealizedPnLMinor >= takeProfitMinor) {
-            await this.closePosition(pos.id, undefined, 'Take-profit target (+8%) reached').catch(() => {});
+            await this.closeUserPosition(pos.id, undefined, 'Take-profit target (+8%) reached').catch(() => {});
           } else if (mtm.unrealizedPnLMinor <= stopLossMinor) {
-            await this.closePosition(pos.id, undefined, 'Stop-loss threshold (-12%) triggered').catch(() => {});
+            await this.closeUserPosition(pos.id, undefined, 'Stop-loss threshold (-12%) triggered').catch(() => {});
           }
         }
       }
     }
   }
 
-  async closePosition(positionId: string, userId?: string, reason?: string) {
+  async closeUserPosition(positionId: string, userId?: string, reason?: string) {
     const position = await this.prisma.position.findUnique({
       where: { id: positionId },
       include: { agent: { select: { executionMode: true, name: true } } },

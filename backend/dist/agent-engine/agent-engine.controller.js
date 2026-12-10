@@ -128,7 +128,7 @@ let AgentEngineController = class AgentEngineController {
         return this.agentEngineService.getPositions(req.user.sub);
     }
     async closePosition(id, req) {
-        return this.agentEngineService.closePosition(id, req.user.sub, 'Closed manually by operator');
+        return this.agentEngineService.closeUserPosition(id, req.user.sub, 'Closed manually by operator');
     }
     async getTrades(req, queryUserId) {
         if (queryUserId && queryUserId !== req.user.sub) {

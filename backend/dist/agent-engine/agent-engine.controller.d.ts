@@ -90,11 +90,11 @@ export declare class AgentEngineController {
             specialty: string;
         };
         id: string;
+        marketId: string;
+        sizeMinor: number;
         status: string;
         createdAt: Date;
         updatedAt: Date;
-        marketId: string;
-        sizeMinor: number;
         agentId: string;
         userId: string | null;
         size: number;
@@ -116,11 +116,11 @@ export declare class AgentEngineController {
         success: boolean;
         position: {
             id: string;
+            marketId: string;
+            sizeMinor: number;
             status: string;
             createdAt: Date;
             updatedAt: Date;
-            marketId: string;
-            sizeMinor: number;
             agentId: string;
             userId: string | null;
             size: number;
@@ -138,12 +138,12 @@ export declare class AgentEngineController {
         };
         trade: {
             id: string;
-            status: string;
-            createdAt: Date;
             marketId: string;
             priceMillis: number;
             sizeMinor: number;
+            status: string;
             executionMode: import(".prisma/client").$Enums.ExecutionMode;
+            createdAt: Date;
             agentId: string;
             userId: string | null;
             positionId: string | null;
@@ -173,12 +173,12 @@ export declare class AgentEngineController {
         };
     } & {
         id: string;
-        status: string;
-        createdAt: Date;
         marketId: string;
         priceMillis: number;
         sizeMinor: number;
+        status: string;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
+        createdAt: Date;
         agentId: string;
         userId: string | null;
         positionId: string | null;

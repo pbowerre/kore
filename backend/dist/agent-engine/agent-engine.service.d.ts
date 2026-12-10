@@ -6,7 +6,7 @@ import { AgentsService } from '../agents/agents.service';
 import { MarketsService } from '../markets/markets.service';
 import { QuantService } from '../trading/quant.service';
 import { LedgerService } from '../ledger/ledger.service';
-import { BookSnapshotInput } from '../trading/fill-simulator';
+import { BookSnapshotInput, FillResult } from '../trading/fill-simulator';
 import { BookFeedService } from '../trading/book-feed.service';
 import { ExecutionMode, Position, Trade } from '@prisma/client';
 import { CircuitBreaker } from '../common/circuit-breaker';
@@ -183,14 +183,48 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         proceedsMinor: number;
         feeMinor: number;
     }>;
-    markToMarket(positionId: string, currentBestBidMillis: number): Promise<{
-        position: {
+    closePosition(positionId: string, options?: {
+        now?: Date | number;
+        snapshot?: BookSnapshotInput;
+        feeBps?: number;
+    }): Promise<{
+        success: boolean;
+        closedPosition: {
             id: string;
+            marketId: string;
+            sizeMinor: number;
             status: string;
             createdAt: Date;
             updatedAt: Date;
+            agentId: string;
+            userId: string | null;
+            size: number;
+            outcome: string;
+            qtyMilli: number;
+            costMinor: number;
+            averageEntryPrice: number;
+            averageEntryPriceMillis: number;
+            currentPrice: number;
+            currentPriceMillis: number;
+            unrealizedPnL: number;
+            unrealizedPnLMinor: number;
+            realizedPnL: number;
+            realizedPnLMinor: number;
+        };
+        fillResult: FillResult;
+        proceedsMinor: number;
+        feeMinor: number;
+        costBasisMinor: number;
+        realizedPnLMinor: number;
+    }>;
+    markToMarket(positionId: string, currentBestBidMillis: number): Promise<{
+        position: {
+            id: string;
             marketId: string;
             sizeMinor: number;
+            status: string;
+            createdAt: Date;
+            updatedAt: Date;
             agentId: string;
             userId: string | null;
             size: number;
@@ -211,6 +245,58 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
     }>;
     private attachMarkets;
     markOpenPositionsToMarket(userId?: string): Promise<void>;
+    closeUserPosition(positionId: string, userId?: string, reason?: string): Promise<{
+        success: boolean;
+        position: {
+            id: string;
+            marketId: string;
+            sizeMinor: number;
+            status: string;
+            createdAt: Date;
+            updatedAt: Date;
+            agentId: string;
+            userId: string | null;
+            size: number;
+            outcome: string;
+            qtyMilli: number;
+            costMinor: number;
+            averageEntryPrice: number;
+            averageEntryPriceMillis: number;
+            currentPrice: number;
+            currentPriceMillis: number;
+            unrealizedPnL: number;
+            unrealizedPnLMinor: number;
+            realizedPnL: number;
+            realizedPnLMinor: number;
+        };
+        trade: {
+            id: string;
+            marketId: string;
+            priceMillis: number;
+            sizeMinor: number;
+            status: string;
+            executionMode: import(".prisma/client").$Enums.ExecutionMode;
+            createdAt: Date;
+            agentId: string;
+            userId: string | null;
+            positionId: string | null;
+            fillId: string | null;
+            action: string;
+            size: number;
+            filledNotionalMinor: number;
+            unfilledNotionalMinor: number | null;
+            price: number;
+            pnl: number | null;
+            pnlMinor: number | null;
+            filledQtyMilli: number | null;
+            unfilledQtyMilli: number | null;
+            fillVwapMillis: number | null;
+            feeMinor: number | null;
+            slippageMinor: number | null;
+            partial: boolean;
+        };
+        realizedPnLMinor: number;
+    }>;
     getPositions(userId?: string): Promise<{
         realizedPnL: number;
         unrealizedPnL: number;
@@ -221,11 +307,11 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
             specialty: string;
         };
         id: string;
+        marketId: string;
+        sizeMinor: number;
         status: string;
         createdAt: Date;
         updatedAt: Date;
-        marketId: string;
-        sizeMinor: number;
         agentId: string;
         userId: string | null;
         size: number;
@@ -252,12 +338,12 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         };
     } & {
         id: string;
-        status: string;
-        createdAt: Date;
         marketId: string;
         priceMillis: number;
         sizeMinor: number;
+        status: string;
         executionMode: import(".prisma/client").$Enums.ExecutionMode;
+        createdAt: Date;
         agentId: string;
         userId: string | null;
         positionId: string | null;
