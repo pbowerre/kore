@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Link, Navigate, useLocation } from 'react-router-dom';
 import { 
   Activity, LayoutDashboard, Cpu, Compass, BarChart3, 
-  Plus, Menu, X, LogOut, User as UserIcon, Wallet
+  Plus, Menu, X, LogOut, User as UserIcon, Wallet, ShieldCheck
 } from 'lucide-react';
 import { AgentsList } from './pages/agents/AgentsList';
 import { CreateAgent } from './pages/agents/CreateAgent';
@@ -103,6 +103,16 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
               </Link>
             );
           })}
+          {user.role === 'ADMIN' && (
+            <Link
+              to="/admin"
+              className={`nav-item${location.pathname === '/admin' ? ' active' : ''}`}
+              onClick={onClose}
+            >
+              <ShieldCheck size={16} />
+              Admin
+            </Link>
+          )}
         </nav>
 
         <div className="sidebar-footer">

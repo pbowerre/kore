@@ -7,11 +7,9 @@ import {
   Wallet, Activity, Check, Copy, ExternalLink
 } from 'lucide-react';
 import koreLogo from '../assets/kore-logo.jpg';
-import { API_URL, getAccessToken } from '../api';
+import { API_URL, authFetch } from '../api';
+import { useAuth } from '../context/AuthContext';
 import { formatMoney } from '../utils/money';
-
-const STORED_KEY = 'koreai_admin_token';
-const DEFAULT_ADMIN_TOKEN = 'koreai-admin-secret-2026';
 
 interface RealUser {
   id: string;
@@ -78,7 +76,9 @@ function ModeBadge({ mode }: { mode: 'TEST' | 'LIVE' }) {
 }
 
 export function AdminDashboard() {
-  const [secret, setSecret] = useState(sessionStorage.getItem(STORED_KEY) || DEFAULT_ADMIN_TOKEN);
+  const { user, isAuthenticated, isHydrating, loginApi, logout } = useAuth();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [authed, setAuthed] = useState(false);
   const [activeTab, setActiveTab] = useState<'users' | 'waitlist'>('users');
   
@@ -99,43 +99,34 @@ export function AdminDashboard() {
   const [lastFetched, setLastFetched] = useState<Date | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
 
-  const fetchRealUsers = async (token: string) => {
-    try {
-      const tokenHeader = token || getAccessToken() || '';
-      const res = await fetch(`${API_URL}/admin/users`, {
-        headers: tokenHeader ? { Authorization: `Bearer ${tokenHeader}` } : {},
-        credentials: 'include',
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setRealUsers(data.users || []);
-      }
-    } catch (e) {
-      console.error('Failed to fetch real users', e);
+  const fetchRealUsers = async () => {
+    const res = await authFetch(`${API_URL}/admin/users`);
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('Admin role required. Please sign in with an ADMIN account.');
     }
+    if (!res.ok) throw new Error('Server error. Check backend.');
+    const data = await res.json();
+    setRealUsers(data.users || []);
   };
 
-  const fetchWaitlistData = async (token: string) => {
-    const tokenHeader = token || getAccessToken() || '';
-    const res = await fetch(`${API_URL}/waitlist/admin`, {
-      headers: tokenHeader ? { Authorization: `Bearer ${tokenHeader}` } : {},
-      credentials: 'include',
-    });
-    if (res.status === 401 || res.status === 403) throw new Error('Invalid admin token.');
+  const fetchWaitlistData = async () => {
+    const res = await authFetch(`${API_URL}/waitlist/admin`);
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('Admin role required. Please sign in with an ADMIN account.');
+    }
     if (!res.ok) throw new Error('Server error. Check backend.');
     const data = await res.json();
     setEntries(data.entries || []);
     setTotalWaitlist(data.total || 0);
   };
 
-  const fetchData = async (token: string) => {
+  const fetchData = async () => {
     setLoading(true);
     setError('');
     try {
-      await Promise.all([fetchRealUsers(token), fetchWaitlistData(token)]);
+      await Promise.all([fetchRealUsers(), fetchWaitlistData()]);
       setAuthed(true);
       setLastFetched(new Date());
-      sessionStorage.setItem(STORED_KEY, token);
     } catch (err: any) {
       setError(err.message);
       setAuthed(false);
@@ -145,42 +136,54 @@ export function AdminDashboard() {
   };
 
   useEffect(() => {
-    if (secret) {
-      fetchData(secret);
+    if (isHydrating) return;
+    if (isAuthenticated && user.role === 'ADMIN') {
+      fetchData();
+    } else {
+      setAuthed(false);
     }
-  }, []);
+  }, [isHydrating, isAuthenticated, user.role]);
 
   useEffect(() => {
-    if (!authed || !autoRefresh || !secret) return;
+    if (!authed || !autoRefresh) return;
     const timer = setInterval(() => {
-      fetchData(secret);
+      fetchData();
     }, 10000);
     return () => clearInterval(timer);
-  }, [authed, autoRefresh, secret]);
+  }, [authed, autoRefresh]);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    fetchData(secret);
+    setLoading(true);
+    setError('');
+    try {
+      const res = await loginApi({ email, password });
+      if (!res.success) {
+        setError(res.error || 'Login failed');
+        setLoading(false);
+        return;
+      }
+      // Verify admin access immediately against backend
+      await fetchData();
+    } catch (err: any) {
+      setError(err.message || 'Authentication failed');
+      setLoading(false);
+    }
   };
 
-  const handleLogout = () => {
-    sessionStorage.removeItem(STORED_KEY);
+  const handleLogout = async () => {
+    await logout();
     setAuthed(false);
-    setSecret('');
     setRealUsers([]);
     setEntries([]);
   };
 
-  const openUserDossier = async (user: RealUser) => {
-    setSelectedUser(user);
+  const openUserDossier = async (targetUser: RealUser) => {
+    setSelectedUser(targetUser);
     setUserModalOpen(true);
     // Fetch full expanded details
     try {
-      const tokenHeader = secret || getAccessToken() || '';
-      const res = await fetch(`${API_URL}/admin/users/${user.id}`, {
-        headers: tokenHeader ? { Authorization: `Bearer ${tokenHeader}` } : {},
-        credentials: 'include',
-      });
+      const res = await authFetch(`${API_URL}/admin/users/${targetUser.id}`);
       if (res.ok) {
         const fullDetails = await res.json();
         setSelectedUser(fullDetails);
@@ -192,14 +195,11 @@ export function AdminDashboard() {
     if (!selectedUser) return;
     setUpdatingUser(true);
     try {
-      const tokenHeader = secret || getAccessToken() || '';
-      const res = await fetch(`${API_URL}/admin/users/${selectedUser.id}`, {
+      const res = await authFetch(`${API_URL}/admin/users/${selectedUser.id}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          ...(tokenHeader ? { Authorization: `Bearer ${tokenHeader}` } : {}),
         },
-        credentials: 'include',
         body: JSON.stringify(updates),
       });
       if (res.ok) {
@@ -255,7 +255,16 @@ export function AdminDashboard() {
     (e.referredBy && e.referredBy.toLowerCase().includes(search.toLowerCase()))
   );
 
+  if (isHydrating) {
+    return (
+      <div style={{ minHeight: '100dvh', background: 'var(--background)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div className="mono" style={{ fontSize: 13, color: 'var(--muted-foreground)' }}>Verifying operator session…</div>
+      </div>
+    );
+  }
+
   if (!authed) {
+    const isNonAdminLoggedIn = isAuthenticated && user.role !== 'ADMIN';
     return (
       <div style={{ minHeight: '100dvh', background: 'var(--background)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
         <div style={{ width: '100%', maxWidth: 400 }}>
@@ -268,26 +277,42 @@ export function AdminDashboard() {
               <Lock size={20} />
             </div>
             <h1 style={{ fontSize: 22, fontWeight: 800, marginBottom: 8 }}>Admin Operator Portal</h1>
-            <p style={{ fontSize: 13, color: 'var(--muted-foreground)' }}>Inspect registered MongoDB users, manage permissions, and review dossiers.</p>
+            <p style={{ fontSize: 13, color: 'var(--muted-foreground)' }}>Sign in with an account that has the ADMIN role to manage users and dossiers.</p>
           </div>
           <div className="panel" style={{ padding: 24 }}>
+            {isNonAdminLoggedIn && (
+              <div style={{ padding: '10px 14px', background: 'rgba(230,170,87,0.08)', border: '1px solid rgba(230,170,87,0.25)', borderRadius: 'var(--radius)', fontSize: 12, color: 'var(--accent)', marginBottom: 14 }}>
+                Signed in as <strong>{user.email}</strong> (role: <code>{user.role || 'USER'}</code>). Sign in below with an <strong>ADMIN</strong> account.
+              </div>
+            )}
             <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div>
-                <label className="field-label">Admin Token</label>
-                <input 
-                  type="password" 
-                  required 
-                  className="field-input mono" 
-                  placeholder="••••••••••••••••" 
-                  value={secret} 
-                  onChange={e => setSecret(e.target.value)} 
+                <label className="field-label">Admin Email</label>
+                <input
+                  type="email"
+                  required
+                  className="field-input"
+                  placeholder="admin@kore.markets"
+                  value={email}
+                  onChange={e => setEmail(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="field-label">Password</label>
+                <input
+                  type="password"
+                  required
+                  className="field-input"
+                  placeholder="••••••••••••"
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
                 />
               </div>
               {error && (
                 <div style={{ padding: '10px 14px', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)', borderRadius: 'var(--radius)', fontSize: 13, color: '#f87171' }}>{error}</div>
               )}
               <button type="submit" disabled={loading} className="button button-solid" style={{ width: '100%', justifyContent: 'center', padding: '10px', fontSize: 14 }}>
-                {loading ? 'Verifying…' : <>Authenticate as Admin <ArrowRight size={14} /></>}
+                {loading ? 'Authenticating…' : <>Sign In to Admin <ArrowRight size={14} /></>}
               </button>
             </form>
           </div>
@@ -318,7 +343,7 @@ export function AdminDashboard() {
           <span style={{ fontSize: 11, fontFamily: 'var(--app-font-mono)', color: 'var(--muted-foreground)' }}>
             {lastFetched ? `Updated ${lastFetched.toLocaleTimeString()}` : ''}
           </span>
-          <button className="button button-ghost button-sm" onClick={() => fetchData(secret)} disabled={loading}>
+          <button className="button button-ghost button-sm" onClick={() => fetchData()} disabled={loading}>
             <RefreshCw size={13} style={{ animation: loading ? 'spin 1s linear infinite' : undefined }} /> Refresh
           </button>
           <button className="button button-outline button-sm" onClick={downloadCSV}>
@@ -621,15 +646,15 @@ export function AdminDashboard() {
             </div>
 
             {/* Modal Body */}
-            <div style={{ flex: 1, overflowY: 'auto', padding: '24px' }}>
+            <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: 'clamp(14px, 3vw, 24px)' }}>
               
               {/* Identity & Technical Info Banner */}
-              <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '14px 18px', marginBottom: 20 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
-                  <div>
+              <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '14px 16px', marginBottom: 16 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: 12 }}>
+                  <div style={{ minWidth: 0 }}>
                     <div className="mono" style={{ fontSize: 10, color: 'var(--muted-foreground)' }}>MONGODB OBJECTID</div>
-                    <div className="mono" style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                      <span>{selectedUser.id}</span>
+                    <div className="mono" style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                      <span style={{ wordBreak: 'break-all' }}>{selectedUser.id}</span>
                       <button 
                         onClick={() => copyUserId(selectedUser.id)}
                         className="button button-ghost button-sm" 
@@ -640,9 +665,9 @@ export function AdminDashboard() {
                       </button>
                     </div>
                   </div>
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <div className="mono" style={{ fontSize: 10, color: 'var(--muted-foreground)' }}>EMAIL ADDRESS</div>
-                    <div style={{ fontSize: 13, fontWeight: 600, marginTop: 4 }}>{selectedUser.email}</div>
+                    <div style={{ fontSize: 13, fontWeight: 600, marginTop: 4, overflowWrap: 'anywhere' }}>{selectedUser.email}</div>
                   </div>
                   <div>
                     <div className="mono" style={{ fontSize: 10, color: 'var(--muted-foreground)' }}>REGISTRATION TIME</div>
@@ -656,7 +681,7 @@ export function AdminDashboard() {
               </div>
 
               {/* Financial & Balances Overview */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, marginBottom: 20 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(150px, 100%), 1fr))', gap: 12, marginBottom: 20 }}>
                 <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: 14 }}>
                   <div className="mono" style={{ fontSize: 10, color: 'var(--muted-foreground)', display: 'flex', alignItems: 'center', gap: 4 }}>
                     <Zap size={11} style={{ color: 'var(--accent)' }} /> TEST BALANCE
@@ -694,10 +719,10 @@ export function AdminDashboard() {
                   <Crown size={14} style={{ color: 'var(--accent)' }} /> ADMIN CONTROLS: MEMBERSHIP & MODE OVERRIDE
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 16 }}>
                   <div>
                     <label className="field-label" style={{ fontSize: 11 }}>Active Membership Plan</label>
-                    <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                       {(['FREE', 'PREMIUM', 'PREMIUM_PLUS'] as const).map(p => (
                         <button
                           key={p}
@@ -705,7 +730,7 @@ export function AdminDashboard() {
                           disabled={updatingUser}
                           onClick={() => handleAdminUpdateUser({ plan: p })}
                           className={`button button-sm ${selectedUser.plan === p ? 'button-solid' : 'button-ghost'}`}
-                          style={{ fontSize: 10, flex: 1, padding: '6px 4px', justifyContent: 'center' }}
+                          style={{ fontSize: 10, flex: '1 1 70px', padding: '6px 8px', justifyContent: 'center' }}
                         >
                           {p === 'FREE' ? 'Free' : p === 'PREMIUM' ? 'Premium' : 'Plus'}
                         </button>
@@ -715,13 +740,13 @@ export function AdminDashboard() {
 
                   <div>
                     <label className="field-label" style={{ fontSize: 11 }}>Operating Mode Toggle</label>
-                    <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                       <button
                         type="button"
                         disabled={updatingUser}
                         onClick={() => handleAdminUpdateUser({ mode: 'TEST' })}
                         className={`button button-sm ${selectedUser.mode === 'TEST' ? 'button-outline' : 'button-ghost'}`}
-                        style={{ fontSize: 10, flex: 1, justifyContent: 'center', borderColor: selectedUser.mode === 'TEST' ? 'var(--accent)' : undefined, color: selectedUser.mode === 'TEST' ? 'var(--accent)' : undefined }}
+                        style={{ fontSize: 10, flex: '1 1 100px', justifyContent: 'center', borderColor: selectedUser.mode === 'TEST' ? 'var(--accent)' : undefined, color: selectedUser.mode === 'TEST' ? 'var(--accent)' : undefined }}
                       >
                         ⚡ Test Mode
                       </button>
@@ -730,7 +755,7 @@ export function AdminDashboard() {
                         disabled={updatingUser}
                         onClick={() => handleAdminUpdateUser({ mode: 'LIVE' })}
                         className={`button button-sm ${selectedUser.mode === 'LIVE' ? 'button-solid' : 'button-ghost'}`}
-                        style={{ fontSize: 10, flex: 1, justifyContent: 'center' }}
+                        style={{ fontSize: 10, flex: '1 1 100px', justifyContent: 'center' }}
                       >
                         🟢 Live Mode
                       </button>
@@ -743,7 +768,7 @@ export function AdminDashboard() {
                   <span style={{ fontSize: 11, color: 'var(--muted-foreground)' }}>
                     Reset or inject test figures for this user:
                   </span>
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                     <button
                       type="button"
                       disabled={updatingUser}
@@ -778,7 +803,7 @@ export function AdminDashboard() {
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {selectedUser.agents.map((ag: any) => (
-                      <div key={ag.id} style={{ padding: '10px 14px', background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <div key={ag.id} style={{ padding: '10px 14px', background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
                         <div>
                           <strong style={{ fontSize: 13 }}>{ag.name}</strong>
                           <div style={{ fontSize: 11, color: 'var(--muted-foreground)' }}>Market: {ag.market} · Strategy: {ag.strategy?.type || 'BAYESIAN_EDGE'}</div>
@@ -796,9 +821,12 @@ export function AdminDashboard() {
 
             {/* Modal Footer */}
             <div style={{
-              padding: '16px 24px',
+              flexShrink: 0,
+              padding: '14px 18px',
               borderTop: '1px solid var(--border)',
               display: 'flex',
+              flexWrap: 'wrap',
+              gap: 10,
               alignItems: 'center',
               justifyContent: 'space-between',
               background: 'rgba(255,255,255,0.01)'

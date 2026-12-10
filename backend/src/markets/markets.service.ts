@@ -62,22 +62,46 @@ export class MarketsService {
   // Live Prediction Market Ingestion from Polymarket Gamma API (100% Free Public API)
   async syncLivePolymarketMarkets() {
     try {
-      this.logger.log('Fetching live prediction markets from Polymarket Gamma API...');
-      const response = await hardenedFetch(
-        'https://gamma-api.polymarket.com/markets?limit=15&active=true&closed=false',
-        undefined,
-        { host: 'gamma-api.polymarket.com' },
-      );
-      if (!response.ok) {
-        throw new Error(`Polymarket API returned status ${response.status}`);
-      }
-      const data = await response.json();
-      if (!Array.isArray(data) || data.length === 0) {
+      this.logger.log('Fetching live crypto & active prediction markets from Polymarket Gamma API...');
+      const [cryptoRes, generalRes] = await Promise.allSettled([
+        hardenedFetch(
+          'https://gamma-api.polymarket.com/markets?limit=25&active=true&closed=false&tag_slug=crypto&order=volume24hr&ascending=false',
+          undefined,
+          { host: 'gamma-api.polymarket.com' },
+        ),
+        hardenedFetch(
+          'https://gamma-api.polymarket.com/markets?limit=25&active=true&closed=false&order=volume24hr&ascending=false',
+          undefined,
+          { host: 'gamma-api.polymarket.com' },
+        ),
+      ]);
+
+      const merged: Array<{ item: any; isCryptoTag: boolean }> = [];
+      const seenQuestions = new Set<string>();
+
+      const appendFromResponse = async (
+        settled: PromiseSettledResult<Response>,
+        isCryptoTag: boolean,
+      ) => {
+        if (settled.status !== 'fulfilled' || !settled.value.ok) return;
+        const json = await settled.value.json().catch(() => []);
+        if (!Array.isArray(json)) return;
+        for (const item of json) {
+          if (!item?.question || seenQuestions.has(item.question)) continue;
+          seenQuestions.add(item.question);
+          merged.push({ item, isCryptoTag });
+        }
+      };
+
+      await appendFromResponse(cryptoRes, true);
+      await appendFromResponse(generalRes, false);
+
+      if (merged.length === 0) {
         return { count: 0, message: 'No active markets returned by Polymarket' };
       }
 
       let count = 0;
-      for (const item of data) {
+      for (const { item, isCryptoTag } of merged) {
         if (!item.question) continue;
 
         let yesPrice = 0.5;
@@ -116,7 +140,14 @@ export class MarketsService {
           continue;
         }
 
-        const category = item.events?.[0]?.category || item.groupItemTitle || 'Macro';
+        const looksCrypto =
+          isCryptoTag ||
+          /\b(bitcoin|btc|ethereum|eth|solana|sol|crypto|xrp|doge|bnb|ada|avax|sui|ton|token|defi)\b/i.test(
+            item.question,
+          );
+        const category = looksCrypto
+          ? 'Crypto'
+          : item.events?.[0]?.category || item.groupItemTitle || 'Macro';
         const volume = parseFloat(item.volume) || parseFloat(item.volumeNum) || 0;
         const liquidity = parseFloat(item.liquidity) || parseFloat(item.liquidityNum) || 0;
         const title = item.question;
@@ -131,6 +162,8 @@ export class MarketsService {
           await this.prisma.market.update({
             where: { id: existing.id },
             data: {
+              category,
+              endDate,
               yesPriceMillis: toMillis(yesPrice),
               noPriceMillis: toMillis(noPrice),
               volumeUsd: toUsd(volume),

@@ -5,7 +5,7 @@ import {
   Loader2, ArrowUpRight, ArrowDownRight, CheckCircle2, Wallet 
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { fetchPositions, fetchTrades, triggerAllCycles } from '../api';
+import { fetchPositions, fetchTrades, triggerAllCycles, closePositionApi } from '../api';
 import { formatMoney, toMinor } from '../utils/money';
 
 const money = (n: number) => formatMoney(toMinor(n));
@@ -29,6 +29,17 @@ export function Portfolio() {
 
   const runCycle = useMutation({
     mutationFn: triggerAllCycles,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['portfolio-positions'] });
+      qc.invalidateQueries({ queryKey: ['portfolio-trades'] });
+      qc.invalidateQueries({ queryKey: ['global-feed'] });
+      qc.invalidateQueries({ queryKey: ['system-summary'] });
+      refreshUser();
+    },
+  });
+
+  const closePos = useMutation({
+    mutationFn: (positionId: string) => closePositionApi(positionId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['portfolio-positions'] });
       qc.invalidateQueries({ queryKey: ['portfolio-trades'] });
@@ -213,7 +224,19 @@ export function Portfolio() {
                       </div>
                     </td>
                     <td>
-                      <span className="badge badge-quiet">OPEN</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span className="badge badge-quiet">OPEN</span>
+                        <button
+                          type="button"
+                          className="button button-outline button-sm"
+                          disabled={closePos.isPending}
+                          onClick={() => closePos.mutate(pos.id)}
+                          style={{ fontSize: 10, padding: '2px 8px', height: 24 }}
+                          title="Sell at live bid and realize P&L"
+                        >
+                          Close
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

@@ -76,6 +76,7 @@ export interface UserProfile {
   id?: string;
   name: string;
   email: string;
+  role?: 'USER' | 'ADMIN';
   plan: PlanType;
   mode: OperatingMode;
   testBalance: number;
@@ -135,6 +136,7 @@ const DEFAULT_USER: UserProfile = {
   id: '',
   name: 'Trading Operator',
   email: 'operator@kore.markets',
+  role: 'USER',
   plan: 'FREE',
   mode: 'TEST',
   testBalance: 10000.00,
@@ -226,6 +228,7 @@ function persistUserState(user: UserProfile | null) {
         id: user.id,
         name: user.name,
         email: user.email,
+        role: user.role || 'USER',
         plan: user.plan,
         mode: user.mode,
         testBalance: user.testBalance,
@@ -245,6 +248,7 @@ function persistUserState(user: UserProfile | null) {
         id: user.id,
         name: user.name,
         email: user.email,
+        role: user.role || 'USER',
         plan: user.plan,
         mode: user.mode,
         walletBalance: user.walletBalance,
@@ -303,6 +307,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               id: me.id,
               name: me.name,
               email: me.email,
+              role: (me.role as 'USER' | 'ADMIN') || 'USER',
               plan: (me.plan as PlanType) || 'FREE',
               mode,
               testBalance: testBal,
@@ -459,6 +464,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         id: u.id,
         name: u.name,
         email: u.email,
+        role: (u.role as 'USER' | 'ADMIN') || 'USER',
         plan: (u.plan as PlanType) || 'FREE',
         mode: (u.mode as OperatingMode) || 'TEST',
         testBalance: u.testBalance ?? 10000.0,
@@ -500,6 +506,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         id: u.id,
         name: u.name,
         email: u.email,
+        role: (u.role as 'USER' | 'ADMIN') || 'USER',
         plan: (u.plan as PlanType) || 'FREE',
         mode: (u.mode as OperatingMode) || 'TEST',
         testBalance: u.testBalance ?? 10000.0,
@@ -671,6 +678,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           id: me.id,
           name: me.name,
           email: me.email,
+          role: (me.role as 'USER' | 'ADMIN') || 'USER',
           plan: (me.plan as PlanType) || 'FREE',
           mode,
           testBalance: testBal,

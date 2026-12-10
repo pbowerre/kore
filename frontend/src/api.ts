@@ -177,6 +177,17 @@ export async function fetchPositions() {
   return response.json();
 }
 
+export async function closePositionApi(positionId: string) {
+  const response = await authFetch(`${API_URL}/portfolio/positions/${positionId}/close`, {
+    method: 'POST',
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => null);
+    throw new Error(errorData?.message || 'Failed to close position');
+  }
+  return response.json();
+}
+
 export async function fetchTrades() {
   const response = await authFetch(`${API_URL}/portfolio/trades`);
   if (!response.ok) throw new Error('Failed to fetch trades');

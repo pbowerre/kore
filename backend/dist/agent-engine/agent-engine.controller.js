@@ -127,6 +127,9 @@ let AgentEngineController = class AgentEngineController {
         }
         return this.agentEngineService.getPositions(req.user.sub);
     }
+    async closePosition(id, req) {
+        return this.agentEngineService.closePosition(id, req.user.sub, 'Closed manually by operator');
+    }
     async getTrades(req, queryUserId) {
         if (queryUserId && queryUserId !== req.user.sub) {
             throw new common_1.NotFoundException(`User portfolio not found.`);
@@ -181,6 +184,15 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", Promise)
 ], AgentEngineController.prototype, "getPositions", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    (0, common_1.Post)('portfolio/positions/:id/close'),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __param(1, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:returntype", Promise)
+], AgentEngineController.prototype, "closePosition", null);
 __decorate([
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
     (0, common_1.Get)('portfolio/trades'),

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  X, Wallet, Sparkles, Copy, 
-  Check, ShieldCheck, RefreshCw, AlertCircle, Zap
+  X, Wallet, Sparkles,
+  ShieldCheck, RefreshCw, AlertCircle, Zap
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getUserDepositsApi } from '../api';
@@ -10,7 +10,6 @@ export function FundWalletModal() {
   const { user, fundModalOpen, setFundModalOpen, depositFunds, resetTestBalance, setMode, rotateWallet } = useAuth();
   const [activeTab, setActiveTab] = useState<'TEST' | 'LIVE'>(user.mode);
   const [customAmount, setCustomAmount] = useState<string>('1000');
-  const [copied, setCopied] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [rotating, setRotating] = useState(false);
@@ -29,12 +28,6 @@ export function FundWalletModal() {
   if (!fundModalOpen) return null;
 
   const depositAddress = user.walletAddress || import.meta.env.VITE_TREASURY_WALLET_ADDRESS || '0x89205A3A3b2A66663F1200021b0C8E3dB1A07b81';
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(depositAddress);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
-  };
 
   const handleQuickDeposit = async (amount: number) => {
     setIsSubmitting(true);
@@ -385,50 +378,59 @@ export function FundWalletModal() {
                 <strong style={{ color: 'var(--accent)' }}>🏛️ Custody Model Notice:</strong> KoreMarkets holds deposit wallet private keys in an AES-256-GCM encrypted institutional vault to execute autonomous agent orders on your behalf. Only deposit capital you intend to allocate to autonomous agents.
               </div>
 
-              {/* Deposit Address Box */}
+              {/* Deposit Address Box (Blurred — Paper Trading First / Upgrade Notice) */}
               <div style={{ marginBottom: 16 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                   <label style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted-foreground)' }}>
                     YOUR DEDICATED POLYGON DEPOSIT ADDRESS (USDC)
                   </label>
-                  <button
-                    type="button"
-                    disabled={rotating}
-                    onClick={async () => {
-                      setRotating(true);
-                      const res = await rotateWallet();
-                      setRotating(false);
-                      if (res.success) {
-                        setStatusMessage({ type: 'success', text: `Rotated to new address: ${res.walletAddress}` });
-                      }
-                    }}
-                    className="button button-ghost button-sm"
-                    style={{ fontSize: 10, padding: '2px 6px', height: 'auto', color: 'var(--muted-foreground)' }}
-                  >
-                    Rotate Address
-                  </button>
+                  <span className="badge badge-amber" style={{ fontSize: 9 }}>UPGRADE REQUIRED</span>
                 </div>
                 <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
+                  position: 'relative',
                   background: 'rgba(255,255,255,0.03)',
-                  border: '1px solid var(--border)',
+                  border: '1px solid rgba(230,170,87,0.35)',
                   borderRadius: 'var(--radius)',
-                  padding: '8px 12px',
-                  gap: 8,
+                  padding: '14px 14px',
+                  overflow: 'hidden',
                 }}>
-                  <span className="mono" style={{ fontSize: 12, wordBreak: 'break-all', flex: 1, color: 'var(--foreground)' }}>
-                    {depositAddress}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCopy}
-                    className="button button-ghost button-sm"
-                    style={{ flexShrink: 0, padding: '4px 10px', fontSize: 11 }}
+                  <div
+                    className="mono"
+                    aria-hidden="true"
+                    style={{
+                      fontSize: 12,
+                      wordBreak: 'break-all',
+                      color: 'var(--foreground)',
+                      filter: 'blur(5px)',
+                      userSelect: 'none',
+                      pointerEvents: 'none',
+                      opacity: 0.55,
+                    }}
                   >
-                    {copied ? <Check size={13} style={{ color: '#4ade80', marginRight: 4 }} /> : <Copy size={13} style={{ marginRight: 4 }} />}
-                    {copied ? 'Copied' : 'Copy'}
-                  </button>
+                    {depositAddress}
+                  </div>
+                  <div style={{
+                    marginTop: 10,
+                    paddingTop: 10,
+                    borderTop: '1px solid rgba(255,255,255,0.08)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}>
+                    <div style={{ fontSize: 12, color: 'var(--foreground)', lineHeight: 1.5 }}>
+                      <strong style={{ color: 'var(--accent)' }}>Test Paper Trading First:</strong> Live Polygon USDC deposits are locked while you evaluate strategies. Please test your AI agents in <strong>Paper Trading (Fake Trading)</strong> mode using your $10,000 virtual sandbox first, or upgrade to unlock live settlement.
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('TEST'); setMode('TEST'); }}
+                        className="button button-solid button-sm"
+                        style={{ fontSize: 11 }}
+                      >
+                        ⚡ Switch to Paper Trading (Test Mode)
+                      </button>
+                    </div>
+                  </div>
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--muted-foreground)', marginTop: 6 }}>
                   Token Contract: <span className="mono">0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359</span> (Native USDC on Polygon)

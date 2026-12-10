@@ -7,6 +7,9 @@ const cookieParser = require("cookie-parser");
 const middleware_config_1 = require("./common/middleware.config");
 const app_module_1 = require("./app.module");
 const env_schema_1 = require("./config/env.schema");
+BigInt.prototype.toJSON = function () {
+    return this.toString();
+};
 async function bootstrap() {
     const env = (0, env_schema_1.validateEnv)();
     const app = await core_1.NestFactory.create(app_module_1.AppModule, {

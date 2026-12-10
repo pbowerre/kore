@@ -27,31 +27,37 @@ export declare class AuthController {
         success: boolean;
         message: string;
     }>;
+    private assertOwnership;
     me(req: any): Promise<{
         success: boolean;
         user: any;
     }>;
-    updateMode(id: string, body: UpdateModeDto): Promise<{
+    updateMode(id: string, body: UpdateModeDto, req?: any): Promise<{
         success: boolean;
         mode: string;
         user: any;
     }>;
-    updateWallet(id: string, body: ConnectWalletDto): Promise<{
+    patchAuthWallet(req: any, body: ConnectWalletDto): Promise<{
         success: boolean;
         walletAddress: string;
         user: any;
     }>;
-    connectWallet(id: string, body: ConnectWalletDto): Promise<{
+    updateWallet(id: string, body: ConnectWalletDto, req?: any): Promise<{
         success: boolean;
         walletAddress: string;
         user: any;
     }>;
-    upgradePlan(id: string, body: UpdatePlanDto): Promise<{
+    connectWallet(id: string, body: ConnectWalletDto, req?: any): Promise<{
+        success: boolean;
+        walletAddress: string;
+        user: any;
+    }>;
+    upgradePlan(id: string, body: UpdatePlanDto, req?: any): Promise<{
         success: boolean;
         message: string;
         user: any;
     }>;
-    deposit(id: string, body: DepositDto): Promise<{
+    deposit(id: string, body: DepositDto, idempotencyKeyHeader?: string, req?: any): Promise<{
         success: boolean;
         mode: "LIVE" | "TEST";
         amount: number;
@@ -62,11 +68,34 @@ export declare class AuthController {
         testBalanceMinor: number;
         liveBalanceMinor: number;
     }>;
-    withdraw(id: string, body: WithdrawDto): Promise<{
+    withdraw(id: string, body: WithdrawDto, idempotencyKeyHeader?: string, req?: any): Promise<{
         success: boolean;
         mode: "LIVE" | "TEST";
+        withdrawal: {
+            id: string;
+            status: import(".prisma/client").$Enums.WithdrawalStatus;
+            createdAt: Date;
+            userId: string;
+            amountMinor: number;
+            idempotencyKey: string;
+            feeMinor: number;
+            netMinor: number;
+            destinationAddress: string;
+            failureReason: string | null;
+            txHash: string | null;
+            rawSignedTx: string | null;
+            nonce: number | null;
+            blockNumber: number | null;
+            attempts: number;
+            reorgedAt: Date | null;
+            initialMaxFeePerGas: string | null;
+            initialMaxPriorityFeePerGas: string | null;
+            settledAt: Date | null;
+        };
         amount: number;
         amountMinor: number;
+        feeMinor: number;
+        netMinor: number;
         testBalance: number;
         liveBalance: number;
         walletBalance: number;
@@ -99,14 +128,20 @@ export declare class AuthController {
             destinationAddress: string;
             failureReason: string | null;
             txHash: string | null;
+            rawSignedTx: string | null;
+            nonce: number | null;
             blockNumber: number | null;
             attempts: number;
+            reorgedAt: Date | null;
+            initialMaxFeePerGas: string | null;
+            initialMaxPriorityFeePerGas: string | null;
             settledAt: Date | null;
         }[];
     }>;
     getUserDeposits(req: any): Promise<{
         deposits: {
             id: string;
+            status: string;
             createdAt: Date;
             mode: string;
             userId: string;
@@ -115,6 +150,8 @@ export declare class AuthController {
             txHash: string | null;
             blockNumber: number | null;
             logIndex: number | null;
+            amountUnits: bigint | null;
+            creditedMinor: number;
         }[];
     }>;
     getTreasuryGas(): Promise<{
@@ -123,6 +160,10 @@ export declare class AuthController {
         sufficient: boolean;
     }>;
     broadcastPayout(id: string): Promise<{
+        txHash: string;
+        withdrawal: import(".prisma/client").Withdrawal;
+    }>;
+    resubmitWithdrawal(id: string): Promise<{
         txHash: string;
         withdrawal: import(".prisma/client").Withdrawal;
     }>;

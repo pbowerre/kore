@@ -22,5 +22,5 @@ export declare class RiskService {
         owner?: {
             plan?: string;
         } | null;
-    }): Promise<RiskEvaluationResult>;
+    }, userId?: string): Promise<RiskEvaluationResult>;
 }

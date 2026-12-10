@@ -6,7 +6,7 @@ import { AgentsService } from '../agents/agents.service';
 import { MarketsService } from '../markets/markets.service';
 import { QuantService } from '../trading/quant.service';
 import { LedgerService } from '../ledger/ledger.service';
-import { BookSnapshotInput, FillResult } from '../trading/fill-simulator';
+import { BookSnapshotInput } from '../trading/fill-simulator';
 import { BookFeedService } from '../trading/book-feed.service';
 import { ExecutionMode, Position, Trade } from '@prisma/client';
 import { CircuitBreaker } from '../common/circuit-breaker';
@@ -31,6 +31,8 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
     readonly circuitBreaker: CircuitBreaker;
     private backgroundTimeout;
     private reasoningCache;
+    private lastMarketSyncAt;
+    private lastMtmByUser;
     constructor(prisma: PrismaService, riskService: RiskService, agentsService: AgentsService, marketsService: MarketsService, quantService?: QuantService | undefined, ledgerService?: LedgerService | undefined, bookFeedService?: BookFeedService | undefined, reasoningContextService?: ReasoningContextService | undefined, structuredOutputService?: StructuredOutputService | undefined, intentGateService?: IntentGateService | undefined, costControlService?: CostControlService | undefined, redisService?: RedisService | undefined);
     onModuleInit(): Promise<void>;
     onModuleDestroy(): void;
@@ -60,21 +62,21 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
     }): Promise<{
         bids: {
             id: string;
+            side: string;
+            priceMillis: number;
             sizeMinor: number;
             qty: number;
-            side: string;
-            snapshotBidId: string | null;
             snapshotAskId: string | null;
-            priceMillis: number;
+            snapshotBidId: string | null;
         }[];
         asks: {
             id: string;
+            side: string;
+            priceMillis: number;
             sizeMinor: number;
             qty: number;
-            side: string;
-            snapshotBidId: string | null;
             snapshotAskId: string | null;
-            priceMillis: number;
+            snapshotBidId: string | null;
         }[];
     } & {
         id: string;
@@ -114,9 +116,12 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         failureCode?: undefined;
         failureRule?: undefined;
         cycleSuccess?: undefined;
+        tradeExecuted?: undefined;
+        tradeId?: undefined;
+        message?: undefined;
     } | {
         agentId: string;
-        marketId: string;
+        marketId: any;
         action: "BUY_YES" | "BUY_NO" | "SELL_YES" | "SELL_NO";
         edge: number;
         confidence: number;
@@ -127,18 +132,24 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         cycleSuccess: boolean;
         success?: undefined;
         role?: undefined;
+        tradeExecuted?: undefined;
+        tradeId?: undefined;
+        message?: undefined;
     } | {
         success: boolean;
         cycleSuccess: boolean;
+        tradeExecuted: boolean;
+        tradeId: string | undefined;
+        marketId: string | undefined;
+        failureCode: string | undefined;
+        message: string | undefined;
         role?: undefined;
         agentId?: undefined;
-        marketId?: undefined;
         action?: undefined;
         edge?: undefined;
         confidence?: undefined;
         suggestedSizeMinor?: undefined;
         status?: undefined;
-        failureCode?: undefined;
         failureRule?: undefined;
     } | undefined>;
     applyFill(params: {
@@ -172,55 +183,20 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         proceedsMinor: number;
         feeMinor: number;
     }>;
-    closePosition(positionId: string, options?: {
-        now?: Date | number;
-        snapshot?: BookSnapshotInput;
-        feeBps?: number;
-    }): Promise<{
-        success: boolean;
-        closedPosition: {
-            id: string;
-            marketId: string;
-            agentId: string;
-            status: string;
-            createdAt: Date;
-            updatedAt: Date;
-            userId: string | null;
-            realizedPnLMinor: number;
-            outcome: string;
-            qtyMilli: number;
-            costMinor: number;
-            size: number;
-            sizeMinor: number;
-            averageEntryPrice: number;
-            averageEntryPriceMillis: number;
-            currentPrice: number;
-            currentPriceMillis: number;
-            unrealizedPnL: number;
-            unrealizedPnLMinor: number;
-            realizedPnL: number;
-        };
-        fillResult: FillResult;
-        proceedsMinor: number;
-        feeMinor: number;
-        costBasisMinor: number;
-        realizedPnLMinor: number;
-    }>;
     markToMarket(positionId: string, currentBestBidMillis: number): Promise<{
         position: {
             id: string;
-            marketId: string;
-            agentId: string;
             status: string;
             createdAt: Date;
             updatedAt: Date;
+            marketId: string;
+            sizeMinor: number;
+            agentId: string;
             userId: string | null;
-            realizedPnLMinor: number;
+            size: number;
             outcome: string;
             qtyMilli: number;
             costMinor: number;
-            size: number;
-            sizeMinor: number;
             averageEntryPrice: number;
             averageEntryPriceMillis: number;
             currentPrice: number;
@@ -228,10 +204,13 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
             unrealizedPnL: number;
             unrealizedPnLMinor: number;
             realizedPnL: number;
+            realizedPnLMinor: number;
         };
         unrealizedPnLMinor: number;
         currentBestBidMillis: number;
     }>;
+    private attachMarkets;
+    markOpenPositionsToMarket(userId?: string): Promise<void>;
     getPositions(userId?: string): Promise<{
         realizedPnL: number;
         unrealizedPnL: number;
@@ -242,23 +221,27 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
             specialty: string;
         };
         id: string;
-        marketId: string;
-        agentId: string;
         status: string;
         createdAt: Date;
         updatedAt: Date;
+        marketId: string;
+        sizeMinor: number;
+        agentId: string;
         userId: string | null;
-        realizedPnLMinor: number;
+        size: number;
         outcome: string;
         qtyMilli: number;
         costMinor: number;
-        size: number;
-        sizeMinor: number;
         averageEntryPrice: number;
         averageEntryPriceMillis: number;
         currentPrice: number;
         currentPriceMillis: number;
         unrealizedPnLMinor: number;
+        realizedPnLMinor: number;
+        market: {
+            id: string;
+            title: string;
+        } | null;
     }[]>;
     getTrades(userId?: string): Promise<({
         agent: {
@@ -269,29 +252,34 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         };
     } & {
         id: string;
-        marketId: string;
-        agentId: string;
-        action: string;
         status: string;
         createdAt: Date;
-        executionMode: import(".prisma/client").$Enums.ExecutionMode;
-        userId: string | null;
-        pnl: number | null;
-        feeMinor: number | null;
-        size: number;
-        sizeMinor: number;
+        marketId: string;
         priceMillis: number;
-        price: number;
+        sizeMinor: number;
+        executionMode: import(".prisma/client").$Enums.ExecutionMode;
+        agentId: string;
+        userId: string | null;
         positionId: string | null;
         fillId: string | null;
+        action: string;
+        size: number;
         filledNotionalMinor: number;
         unfilledNotionalMinor: number | null;
+        price: number;
+        pnl: number | null;
         pnlMinor: number | null;
         filledQtyMilli: number | null;
         unfilledQtyMilli: number | null;
         fillVwapMillis: number | null;
+        feeMinor: number | null;
         slippageMinor: number | null;
         partial: boolean;
+    } & {
+        market: {
+            id: string;
+            title: string;
+        } | null;
     })[]>;
     getPlatformSummary(): Promise<{
         totalAgents: number;
@@ -311,6 +299,7 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         executionMode?: 'PAPER' | 'LIVE';
     }): Promise<{
         success: boolean;
+        tradeExecuted: boolean;
         message: string;
         cycleResult: {
             success: boolean;
@@ -325,9 +314,12 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
             failureCode?: undefined;
             failureRule?: undefined;
             cycleSuccess?: undefined;
+            tradeExecuted?: undefined;
+            tradeId?: undefined;
+            message?: undefined;
         } | {
             agentId: string;
-            marketId: string;
+            marketId: any;
             action: "BUY_YES" | "BUY_NO" | "SELL_YES" | "SELL_NO";
             edge: number;
             confidence: number;
@@ -338,18 +330,24 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
             cycleSuccess: boolean;
             success?: undefined;
             role?: undefined;
+            tradeExecuted?: undefined;
+            tradeId?: undefined;
+            message?: undefined;
         } | {
             success: boolean;
             cycleSuccess: boolean;
+            tradeExecuted: boolean;
+            tradeId: string | undefined;
+            marketId: string | undefined;
+            failureCode: string | undefined;
+            message: string | undefined;
             role?: undefined;
             agentId?: undefined;
-            marketId?: undefined;
             action?: undefined;
             edge?: undefined;
             confidence?: undefined;
             suggestedSizeMinor?: undefined;
             status?: undefined;
-            failureCode?: undefined;
             failureRule?: undefined;
         } | undefined;
     }>;
@@ -378,9 +376,12 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         failureCode?: undefined;
         failureRule?: undefined;
         cycleSuccess?: undefined;
+        tradeExecuted?: undefined;
+        tradeId?: undefined;
+        message?: undefined;
     } | {
         agentId: string;
-        marketId: string;
+        marketId: any;
         action: "BUY_YES" | "BUY_NO" | "SELL_YES" | "SELL_NO";
         edge: number;
         confidence: number;
@@ -391,18 +392,24 @@ export declare class AgentEngineService implements OnModuleInit, OnModuleDestroy
         cycleSuccess: boolean;
         success?: undefined;
         role?: undefined;
+        tradeExecuted?: undefined;
+        tradeId?: undefined;
+        message?: undefined;
     } | {
         success: boolean;
         cycleSuccess: boolean;
+        tradeExecuted: boolean;
+        tradeId: string | undefined;
+        marketId: string | undefined;
+        failureCode: string | undefined;
+        message: string | undefined;
         role?: undefined;
         agentId?: undefined;
-        marketId?: undefined;
         action?: undefined;
         edge?: undefined;
         confidence?: undefined;
         suggestedSizeMinor?: undefined;
         status?: undefined;
-        failureCode?: undefined;
         failureRule?: undefined;
     } | undefined)[]>;
 }

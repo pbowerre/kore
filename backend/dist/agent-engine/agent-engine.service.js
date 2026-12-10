@@ -51,6 +51,8 @@ let AgentEngineService = class AgentEngineService {
     circuitBreaker = new circuit_breaker_1.CircuitBreaker();
     backgroundTimeout = null;
     reasoningCache = new Map();
+    lastMarketSyncAt = 0;
+    lastMtmByUser = new Map();
     constructor(prisma, riskService, agentsService, marketsService, quantService, ledgerService, bookFeedService, reasoningContextService, structuredOutputService, intentGateService, costControlService, redisService) {
         this.prisma = prisma;
         this.riskService = riskService;
@@ -323,6 +325,15 @@ let AgentEngineService = class AgentEngineService {
         });
     }
     async runAllActiveCycles() {
+        if (Date.now() - this.lastMarketSyncAt >= 5 * 60 * 1000) {
+            this.lastMarketSyncAt = Date.now();
+            await this.marketsService.syncLivePolymarketMarkets().catch((err) => {
+                this.logger.warn(`Periodic market sync skipped: ${err?.message}`);
+            });
+        }
+        await this.markOpenPositionsToMarket().catch((err) => {
+            this.logger.warn(`Periodic mark-to-market skipped: ${err?.message}`);
+        });
         const agents = await this.prisma.agent.findMany({
             where: { status: 'ACTIVE' },
         });
@@ -428,9 +439,69 @@ let AgentEngineService = class AgentEngineService {
                 message: `${agent.name} (${agent.specialty}): Scanning orderbooks for probability edge opportunities...`,
             },
         });
-        const markets = options?.proposalOverride?.marketId
-            ? await this.prisma.market.findMany({ where: { id: options.proposalOverride.marketId } })
-            : await this.prisma.market.findMany({ where: { status: 'ACTIVE' }, take: 3 });
+        let markets;
+        if (options?.proposalOverride?.marketId) {
+            markets = await this.prisma.market.findMany({ where: { id: options.proposalOverride.marketId } });
+        }
+        else {
+            const preferredCategories = agent.strategy?.marketCategories || [];
+            const ninetyDaysOut = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+            let pool = await this.prisma.market.findMany({
+                where: {
+                    status: 'ACTIVE',
+                    yesPriceMillis: { gte: 80, lte: 820 },
+                },
+                orderBy: { volumeUsd: 'desc' },
+                take: 40,
+            });
+            if (pool.length === 0) {
+                pool = await this.prisma.market.findMany({
+                    where: { status: 'ACTIVE' },
+                    orderBy: { volumeUsd: 'desc' },
+                    take: 40,
+                });
+            }
+            pool.sort((a, b) => {
+                const score = (m) => {
+                    let s = 0;
+                    if (m.category === 'Crypto' || preferredCategories.includes(m.category))
+                        s += 4;
+                    if (m.endDate && new Date(m.endDate) <= ninetyDaysOut)
+                        s += 3;
+                    else if (!m.endDate || new Date(m.endDate).getFullYear() <= new Date().getFullYear() + 1)
+                        s += 1;
+                    return s;
+                };
+                return score(b) - score(a);
+            });
+            if (pool.length <= 1) {
+                markets = pool;
+            }
+            else {
+                const openPositions = await this.prisma.position.findMany({
+                    where: {
+                        status: 'OPEN',
+                        ...(userId ? { OR: [{ agentId }, { userId }] } : { agentId }),
+                    },
+                    select: { agentId: true, userId: true, marketId: true },
+                });
+                const agentOpenSet = new Set(openPositions.filter((p) => p.agentId === agentId).map((p) => p.marketId));
+                const userOpenSet = new Set(userId ? openPositions.filter((p) => p.userId === userId).map((p) => p.marketId) : []);
+                const seedStr = agent.slug || agentId;
+                let hash = 0;
+                for (let i = 0; i < seedStr.length; i++) {
+                    hash = (hash * 31 + seedStr.charCodeAt(i)) >>> 0;
+                }
+                const offset = hash % pool.length;
+                const rotated = [...pool.slice(offset), ...pool.slice(0, offset)];
+                const neitherOpen = rotated.filter((m) => !agentOpenSet.has(m.id) && !userOpenSet.has(m.id));
+                const agentFree = rotated.filter((m) => !agentOpenSet.has(m.id) && userOpenSet.has(m.id));
+                const rest = rotated.filter((m) => agentOpenSet.has(m.id));
+                markets = [...neitherOpen, ...agentFree, ...rest];
+            }
+        }
+        let executedTrade = null;
+        let lastRejection = null;
         for (const market of markets) {
             const marketYesPrice = (0, money_1.fromMillis)(market.yesPriceMillis);
             const action = options?.proposalOverride?.action ?? 'BUY_YES';
@@ -465,6 +536,7 @@ let AgentEngineService = class AgentEngineService {
                         failureCode = 'CLOB_CIRCUIT_BREAKER_OPEN';
                         failureRule = 'circuitBreaker';
                     }
+                    lastRejection = { code: failureCode, message: `Orderbook feed error (${failureCode})` };
                     await this.prisma.tradeProposal.create({
                         data: {
                             agentId,
@@ -498,6 +570,7 @@ let AgentEngineService = class AgentEngineService {
                 : undefined;
             const validation = (0, book_feed_service_1.validateOrderbook)(snapshot, agentEdgeMills);
             if (!validation.valid) {
+                lastRejection = { code: validation.code || 'INVALID_BOOK', message: validation.message || 'Orderbook validation failed.' };
                 await this.prisma.tradeProposal.create({
                     data: {
                         agentId,
@@ -629,10 +702,21 @@ let AgentEngineService = class AgentEngineService {
                     marketId: market.id,
                     type: 'TRADE_PROPOSED',
                     message: `PROPOSAL (${action}) on "${market.title}": ${proposal.reasoning}`,
-                    metadata: { proposalId: proposal.id, edge, action, allocatedSizeMinor },
+                    metadata: {
+                        proposalId: proposal.id,
+                        edge,
+                        action,
+                        allocatedSizeMinor,
+                        marketProbability: marketYesPrice,
+                        estimatedProbability: modelProbability,
+                    },
                 },
             });
             if (edge < minEdgeRequired) {
+                lastRejection = {
+                    code: 'EDGE_BELOW_MIN',
+                    message: `Edge (${edge}%) below agent minimum (${minEdgeRequired}%).`,
+                };
                 await this.prisma.tradeProposal.update({
                     where: { id: proposal.id },
                     data: {
@@ -698,6 +782,10 @@ let AgentEngineService = class AgentEngineService {
                         },
                     });
                     if (todayTradesCount >= tier.tradesPerDay) {
+                        lastRejection = {
+                            code: 'TRADE_LIMIT',
+                            message: `Daily trade limit reached (${todayTradesCount}/${tier.tradesPerDay} trades today).`,
+                        };
                         await this.prisma.tradeProposal.update({
                             where: { id: proposal.id },
                             data: {
@@ -724,7 +812,7 @@ let AgentEngineService = class AgentEngineService {
                     }
                 }
             }
-            const riskResult = await this.riskService.evaluateProposal(proposal, agent);
+            const riskResult = await this.riskService.evaluateProposal(proposal, agent, userId);
             await this.prisma.reasoningEvent.create({
                 data: {
                     agentId,
@@ -735,6 +823,10 @@ let AgentEngineService = class AgentEngineService {
                 },
             });
             if (!riskResult.approved) {
+                lastRejection = {
+                    code: riskResult.failureCode || 'RISK_REJECTED',
+                    message: riskResult.reasons?.[0] || 'Risk check rejected proposal.',
+                };
                 await this.prisma.tradeProposal.update({
                     where: { id: proposal.id },
                     data: {
@@ -749,8 +841,32 @@ let AgentEngineService = class AgentEngineService {
             let cachedUserCashAccount = undefined;
             if (userId && orderSide === 'BUY') {
                 cachedUserCashAccount = await this.ledgerService.getOrCreateUserCashAccount(userId);
-                const userBal = await this.ledgerService.balanceOf(cachedUserCashAccount.id, undefined, cachedUserCashAccount.kind);
+                let userBal = await this.ledgerService.balanceOf(cachedUserCashAccount.id, undefined, cachedUserCashAccount.kind);
+                if (userBal === 0 && agent.executionMode === 'PAPER') {
+                    const existingEntries = await this.prisma.ledgerEntry.count({
+                        where: { accountId: cachedUserCashAccount.id },
+                    });
+                    if (existingEntries === 0) {
+                        const dbUser = await this.prisma.user.findUnique({
+                            where: { id: userId },
+                            select: { testBalanceMinor: true },
+                        });
+                        if (dbUser && dbUser.testBalanceMinor > 0) {
+                            const { treasury } = await this.ledgerService.ensurePlatformAccounts('USD');
+                            await this.ledgerService.postTransfer(treasury.id, cachedUserCashAccount.id, dbUser.testBalanceMinor, {
+                                idempotencyKey: `opening-paper:${userId}`,
+                                refType: 'OPENING_TEST_BALANCE',
+                                refId: userId,
+                            });
+                            userBal = await this.ledgerService.balanceOf(cachedUserCashAccount.id, undefined, cachedUserCashAccount.kind);
+                        }
+                    }
+                }
                 if (userBal < allocatedSizeMinor) {
+                    lastRejection = {
+                        code: 'INSUFFICIENT_BALANCE',
+                        message: `Insufficient balance: available $${(userBal / 100).toFixed(2)}, required $${(allocatedSizeMinor / 100).toFixed(2)}.`,
+                    };
                     await this.prisma.tradeProposal.update({
                         where: { id: proposal.id },
                         data: {
@@ -965,9 +1081,18 @@ let AgentEngineService = class AgentEngineService {
                     },
                 },
             });
+            executedTrade = trade;
             break;
         }
-        return { success: true, cycleSuccess: true };
+        return {
+            success: true,
+            cycleSuccess: Boolean(executedTrade),
+            tradeExecuted: Boolean(executedTrade),
+            tradeId: executedTrade?.id,
+            marketId: executedTrade?.marketId,
+            failureCode: executedTrade ? undefined : lastRejection?.code,
+            message: executedTrade ? undefined : lastRejection?.message,
+        };
     }
     async applyFill(params) {
         const feeMinor = params.feeMinor ?? 0;
@@ -1415,9 +1540,167 @@ let AgentEngineService = class AgentEngineService {
             currentBestBidMillis,
         };
     }
+    async attachMarkets(rows) {
+        const marketIds = Array.from(new Set(rows.map((r) => r.marketId).filter(Boolean)));
+        if (marketIds.length === 0) {
+            return rows.map((r) => ({ ...r, market: null }));
+        }
+        const markets = await this.prisma.market.findMany({
+            where: { id: { in: marketIds } },
+            select: { id: true, title: true },
+        });
+        const marketMap = new Map(markets.map((m) => [m.id, m]));
+        return rows.map((r) => ({ ...r, market: marketMap.get(r.marketId) ?? null }));
+    }
+    async markOpenPositionsToMarket(userId) {
+        if (!this.bookFeedService)
+            return;
+        const openPositions = await this.prisma.position.findMany({
+            where: {
+                status: 'OPEN',
+                ...(userId ? { userId } : {}),
+            },
+            take: 50,
+        });
+        if (openPositions.length === 0)
+            return;
+        const marketIds = Array.from(new Set(openPositions.map((p) => p.marketId).filter(Boolean)));
+        const markets = await this.prisma.market.findMany({
+            where: { id: { in: marketIds } },
+            select: { id: true, yesTokenId: true, noTokenId: true, yesPriceMillis: true },
+        });
+        const marketMap = new Map(markets.map((m) => [m.id, m]));
+        for (const pos of openPositions) {
+            const market = marketMap.get(pos.marketId);
+            if (!market)
+                continue;
+            let bestBidMillis = null;
+            const tokenId = pos.outcome === 'NO' ? (market.noTokenId || market.yesTokenId) : market.yesTokenId;
+            if (tokenId) {
+                try {
+                    const book = await this.bookFeedService.fetchBook(tokenId);
+                    if (pos.outcome === 'NO' && !market.noTokenId) {
+                        const asks = book.asks || [];
+                        if (asks.length > 0) {
+                            const bestYesAsk = Math.min(...asks.map((a) => a.priceMillis));
+                            bestBidMillis = Math.max(1, 1000 - bestYesAsk);
+                        }
+                    }
+                    else {
+                        const bids = book.bids || [];
+                        if (bids.length > 0) {
+                            bestBidMillis = Math.max(...bids.map((b) => b.priceMillis));
+                        }
+                    }
+                }
+                catch {
+                }
+            }
+            if (bestBidMillis === null && typeof market.yesPriceMillis === 'number') {
+                bestBidMillis = pos.outcome === 'NO'
+                    ? Math.max(1, 1000 - market.yesPriceMillis)
+                    : market.yesPriceMillis;
+            }
+            if (bestBidMillis !== null && bestBidMillis !== pos.currentPriceMillis) {
+                const mtm = await this.markToMarket(pos.id, bestBidMillis).catch(() => null);
+                if (!userId && mtm && pos.costMinor > 0) {
+                    const takeProfitMinor = Math.max(50, Math.round(pos.costMinor * 0.08));
+                    const stopLossMinor = -Math.max(50, Math.round(pos.costMinor * 0.12));
+                    if (mtm.unrealizedPnLMinor >= takeProfitMinor) {
+                        await this.closePosition(pos.id, undefined, 'Take-profit target (+8%) reached').catch(() => { });
+                    }
+                    else if (mtm.unrealizedPnLMinor <= stopLossMinor) {
+                        await this.closePosition(pos.id, undefined, 'Stop-loss threshold (-12%) triggered').catch(() => { });
+                    }
+                }
+            }
+        }
+    }
+    async closePosition(positionId, userId, reason) {
+        const position = await this.prisma.position.findUnique({
+            where: { id: positionId },
+            include: { agent: { select: { executionMode: true, name: true } } },
+        });
+        if (!position) {
+            throw new common_1.NotFoundException(`Position not found: ${positionId}`);
+        }
+        if (userId && position.userId !== userId) {
+            throw new common_1.NotFoundException(`Position not found: ${positionId}`);
+        }
+        if (position.status !== 'OPEN' || position.qtyMilli <= 0) {
+            throw new common_1.BadRequestException('Position is already closed.');
+        }
+        const market = await this.prisma.market.findUnique({
+            where: { id: position.marketId },
+            select: { id: true, title: true, yesTokenId: true, noTokenId: true, yesPriceMillis: true },
+        });
+        let exitPriceMillis = position.currentPriceMillis || position.averageEntryPriceMillis || 500;
+        if (this.bookFeedService && market) {
+            const tokenId = position.outcome === 'NO' ? (market.noTokenId || market.yesTokenId) : market.yesTokenId;
+            if (tokenId) {
+                try {
+                    const book = await this.bookFeedService.fetchBook(tokenId);
+                    if (position.outcome === 'NO' && !market.noTokenId) {
+                        const asks = book.asks || [];
+                        if (asks.length > 0) {
+                            exitPriceMillis = Math.max(1, 1000 - Math.min(...asks.map((a) => a.priceMillis)));
+                        }
+                    }
+                    else {
+                        const bids = book.bids || [];
+                        if (bids.length > 0) {
+                            exitPriceMillis = Math.max(...bids.map((b) => b.priceMillis));
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        const proceedsMinor = Math.max(1, Math.round((position.qtyMilli * exitPriceMillis) / 10000));
+        const action = position.outcome === 'NO' ? 'SELL_NO' : 'SELL_YES';
+        const applied = await this.applyFill({
+            fillId: `close:${position.id}:${Date.now()}`,
+            agentId: position.agentId,
+            marketId: position.marketId,
+            userId: position.userId ?? undefined,
+            positionId: position.id,
+            action,
+            sizeMinor: proceedsMinor,
+            filledNotionalMinor: proceedsMinor,
+            filledQtyMilli: position.qtyMilli,
+            priceMillis: exitPriceMillis,
+            feeMinor: 0,
+            executionMode: position.agent?.executionMode || 'PAPER',
+        });
+        await this.prisma.reasoningEvent.create({
+            data: {
+                agentId: position.agentId,
+                marketId: position.marketId,
+                type: 'TRADE_EXECUTED',
+                message: `POSITION CLOSED (${action}) on "${market?.title || position.marketId}"${reason ? ` — ${reason}` : ''}. Realized P&L: ${applied.realizedPnLMinor >= 0 ? '+' : ''}$${(applied.realizedPnLMinor / 100).toFixed(2)}.`,
+                metadata: {
+                    tradeId: applied.trade.id,
+                    positionId: position.id,
+                    realizedPnLMinor: applied.realizedPnLMinor,
+                    exitPriceMillis,
+                },
+            },
+        });
+        return {
+            success: true,
+            position: applied.position,
+            trade: applied.trade,
+            realizedPnLMinor: applied.realizedPnLMinor,
+        };
+    }
     async getPositions(userId) {
         if (!userId) {
             return [];
+        }
+        const lastMtm = this.lastMtmByUser.get(userId) || 0;
+        if (Date.now() - lastMtm >= 15_000) {
+            this.lastMtmByUser.set(userId, Date.now());
+            await this.markOpenPositionsToMarket(userId).catch(() => { });
         }
         const positions = await this.prisma.position.findMany({
             where: { status: 'OPEN', userId },
@@ -1427,7 +1710,8 @@ let AgentEngineService = class AgentEngineService {
                 agent: { select: { name: true, slug: true, role: true, specialty: true } },
             },
         });
-        return positions.map((p) => ({
+        const withMarkets = await this.attachMarkets(positions);
+        return withMarkets.map((p) => ({
             ...p,
             realizedPnL: (0, money_1.fromMinor)(p.realizedPnLMinor),
             unrealizedPnL: (0, money_1.fromMinor)(p.unrealizedPnLMinor),
@@ -1437,7 +1721,7 @@ let AgentEngineService = class AgentEngineService {
         if (!userId) {
             return [];
         }
-        return this.prisma.trade.findMany({
+        const trades = await this.prisma.trade.findMany({
             where: { userId },
             orderBy: { createdAt: 'desc' },
             take: 30,
@@ -1445,6 +1729,7 @@ let AgentEngineService = class AgentEngineService {
                 agent: { select: { name: true, slug: true, role: true, specialty: true } },
             },
         });
+        return this.attachMarkets(trades);
     }
     async getPlatformSummary() {
         const totalAgents = await this.prisma.agent.count();
@@ -1472,12 +1757,16 @@ let AgentEngineService = class AgentEngineService {
         if (!agent) {
             throw new Error('Agent not found');
         }
+        const executionMode = data.executionMode || 'PAPER';
         if (data.userId && agent.role === 'TRADING') {
             const user = await this.prisma.user.findUnique({
                 where: { id: data.userId },
                 select: { plan: true },
             });
             const tier = (0, tiers_1.getTierLimits)(user?.plan);
+            const effectiveAgentLimit = executionMode === 'PAPER' && agent.isSystemAgent
+                ? Math.max(tier.agents, 2)
+                : tier.agents;
             const activeCount = await this.prisma.agent.count({
                 where: {
                     status: 'ACTIVE',
@@ -1488,11 +1777,10 @@ let AgentEngineService = class AgentEngineService {
                     ],
                 },
             });
-            if (activeCount >= tier.agents && agent.status !== 'ACTIVE') {
+            if (activeCount >= effectiveAgentLimit && agent.status !== 'ACTIVE') {
                 throw new common_1.HttpException({ statusCode: 402, message: 'ACTIVE_AGENT_LIMIT', error: 'Payment Required' }, common_1.HttpStatus.PAYMENT_REQUIRED);
             }
         }
-        const executionMode = data.executionMode || 'PAPER';
         const userForDeploy = data.userId
             ? await this.prisma.user.findUnique({ where: { id: data.userId }, select: { plan: true } })
             : null;
@@ -1521,9 +1809,14 @@ let AgentEngineService = class AgentEngineService {
             },
         });
         const cycleResult = await this.runAgentCycle(agentId, data.userId, positionSize);
+        const tradeExecuted = Boolean(cycleResult?.tradeExecuted);
         return {
             success: true,
-            message: `Agent ${agent.name} successfully deployed with $${data.allocatedCapital} capital!`,
+            tradeExecuted,
+            message: tradeExecuted
+                ? `Agent ${agent.name} successfully deployed with $${data.allocatedCapital} capital!`
+                : cycleResult?.message ||
+                    `Agent ${agent.name} activated, but no qualifying trade executed on this cycle (check Activity feed for details).`,
             cycleResult,
         };
     }

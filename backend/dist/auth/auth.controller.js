@@ -108,26 +108,64 @@ let AuthController = class AuthController {
         res.clearCookie(token_service_1.REFRESH_COOKIE_NAME, (0, token_service_1.getRefreshCookieClearOptions)());
         return { success: true, message: 'Logged out successfully.' };
     }
+    assertOwnership(id, req) {
+        if (!req || typeof req !== 'object' || !req.user) {
+            return;
+        }
+        const callerId = req.user.id || req.user.sub;
+        const isAdmin = req.user.role === 'ADMIN';
+        if (!isAdmin && id !== callerId) {
+            throw new common_1.ForbiddenException(`Forbidden: caller ${callerId} cannot access resources of user ${id}.`);
+        }
+    }
     async me(req) {
         return this.authService.me(req.user.sub);
     }
-    async updateMode(id, body) {
+    async updateMode(id, body, req) {
+        this.assertOwnership(id, req);
         return this.authService.updateMode(id, body.mode);
     }
-    async updateWallet(id, body) {
+    async patchAuthWallet(req, body) {
+        const callerId = req.user.id || req.user.sub;
+        return this.authService.updateWallet(callerId, body.address);
+    }
+    async updateWallet(id, body, req) {
+        this.assertOwnership(id, req);
         return this.authService.updateWallet(id, body.address);
     }
-    async connectWallet(id, body) {
+    async connectWallet(id, body, req) {
+        this.assertOwnership(id, req);
         return this.authService.updateWallet(id, body.address);
     }
-    async upgradePlan(id, body) {
+    async upgradePlan(id, body, req) {
+        this.assertOwnership(id, req);
         return this.authService.upgradePlan(id, body.plan, body.txHash);
     }
-    async deposit(id, body) {
-        return this.authService.deposit(id, body.amount, body.mode, body.txHash);
+    async deposit(id, body, idempotencyKeyHeader, req) {
+        const actualReq = typeof idempotencyKeyHeader === 'object' && idempotencyKeyHeader !== null ? idempotencyKeyHeader : req;
+        const actualKey = typeof idempotencyKeyHeader === 'string' ? idempotencyKeyHeader : (typeof req === 'string' ? req : undefined);
+        this.assertOwnership(id, actualReq);
+        if (!actualKey || !actualKey.trim()) {
+            throw new common_1.BadRequestException('Idempotency-Key header is required.');
+        }
+        const scopedKey = `user:${id}:idemp:${actualKey.trim()}`;
+        return this.authService.deposit(id, body.amount, body.mode, body.txHash, scopedKey);
     }
-    async withdraw(id, body) {
-        return this.authService.withdraw(id, body.amount, body.mode);
+    async withdraw(id, body, idempotencyKeyHeader, req) {
+        const actualReq = typeof idempotencyKeyHeader === 'object' && idempotencyKeyHeader !== null ? idempotencyKeyHeader : req;
+        const actualKey = typeof idempotencyKeyHeader === 'string' ? idempotencyKeyHeader : (typeof req === 'string' ? req : undefined);
+        this.assertOwnership(id, actualReq);
+        if (!actualKey || !actualKey.trim()) {
+            throw new common_1.BadRequestException('Idempotency-Key header is required.');
+        }
+        const scopedKey = `user:${id}:idemp:${actualKey.trim()}`;
+        return this.authService.createWithdrawal(id, {
+            amount: body.amount,
+            destinationAddress: body.destinationAddress,
+            mode: body.mode,
+            idempotencyKey: scopedKey,
+            password: body.password,
+        });
     }
     async getAllUsers() {
         return this.authService.getAllUsers();
@@ -139,19 +177,22 @@ let AuthController = class AuthController {
         return this.authService.updateUser(id, body);
     }
     async rotateWallet(req) {
-        return this.authService.rotateWallet(req.user.id);
+        const callerId = req.user.id || req.user.sub;
+        return this.authService.rotateWallet(callerId);
     }
     async getUserWithdrawals(req) {
+        const callerId = req.user.id || req.user.sub;
         const withdrawals = await this.prisma.withdrawal.findMany({
-            where: { userId: req.user.id },
+            where: { userId: callerId },
             orderBy: { createdAt: 'desc' },
             take: 50,
         });
         return { withdrawals };
     }
     async getUserDeposits(req) {
+        const callerId = req.user.id || req.user.sub;
         const deposits = await this.prisma.deposit.findMany({
-            where: { userId: req.user.id },
+            where: { userId: callerId },
             orderBy: { createdAt: 'desc' },
             take: 50,
         });
@@ -162,6 +203,9 @@ let AuthController = class AuthController {
     }
     async broadcastPayout(id) {
         return this.polygonChainService.broadcastPayout(id);
+    }
+    async resubmitWithdrawal(id) {
+        return this.polygonChainService.resubmitWithdrawal(id);
     }
     async reconcileWithdrawals() {
         return this.polygonChainService.reconcileSettledWithdrawals();
@@ -222,17 +266,28 @@ __decorate([
     (0, common_1.Patch)('users/:id/mode'),
     __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
     __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.UpdateModeSchema))),
+    __param(2, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "updateMode", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    (0, common_1.Patch)('auth/wallet'),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.ConnectWalletSchema))),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "patchAuthWallet", null);
 __decorate([
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
     (0, common_1.Patch)(['users/:id/wallet', 'users/:id/connect-wallet']),
     __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
     __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.ConnectWalletSchema))),
+    __param(2, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "updateWallet", null);
 __decorate([
@@ -240,8 +295,9 @@ __decorate([
     (0, common_1.Post)(['users/:id/wallet', 'users/:id/connect-wallet']),
     __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
     __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.ConnectWalletSchema))),
+    __param(2, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "connectWallet", null);
 __decorate([
@@ -249,26 +305,33 @@ __decorate([
     (0, common_1.Patch)('users/:id/plan'),
     __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
     __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.UpdatePlanSchema))),
+    __param(2, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "upgradePlan", null);
 __decorate([
+    (0, throttler_1.Throttle)({ default: { limit: 10, ttl: 60000 } }),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
     (0, common_1.Post)('users/:id/deposit'),
     __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
     __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.DepositSchema))),
+    __param(2, (0, common_1.Headers)('idempotency-key')),
+    __param(3, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, String, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "deposit", null);
 __decorate([
+    (0, throttler_1.Throttle)({ default: { limit: 5, ttl: 60000 } }),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, ownership_guard_1.OwnershipGuard),
     (0, common_1.Post)('users/:id/withdraw'),
     __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
     __param(1, (0, common_1.Body)(new zod_validation_pipe_1.ZodValidationPipe(auth_dto_1.WithdrawSchema))),
+    __param(2, (0, common_1.Headers)('idempotency-key')),
+    __param(3, (0, common_1.Req)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, Object, String, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "withdraw", null);
 __decorate([
@@ -299,6 +362,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "updateUser", null);
 __decorate([
+    (0, throttler_1.Throttle)({ default: { limit: 3, ttl: 3600000 } }),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
     (0, common_1.Post)('auth/wallet/rotate'),
     __param(0, (0, common_1.Req)()),
@@ -337,6 +401,15 @@ __decorate([
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "broadcastPayout", null);
+__decorate([
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
+    (0, roles_decorator_1.Roles)('ADMIN'),
+    (0, common_1.Post)('admin/withdrawals/:id/resubmit'),
+    __param(0, (0, common_1.Param)('id', parse_object_id_pipe_1.ParseObjectIdPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "resubmitWithdrawal", null);
 __decorate([
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
     (0, roles_decorator_1.Roles)('ADMIN'),

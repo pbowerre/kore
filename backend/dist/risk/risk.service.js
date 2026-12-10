@@ -23,7 +23,7 @@ let RiskService = class RiskService {
         const tier = (0, tiers_1.getTierLimits)(plan);
         return Math.min(configuredMinor, tier.maxPositionMinor);
     }
-    async evaluateProposal(proposal, agent) {
+    async evaluateProposal(proposal, agent, userId) {
         const checks = [];
         const reasons = [];
         if (agent.status !== 'ACTIVE' && agent.status !== 'PAPER_TRADING') {
@@ -61,9 +61,10 @@ let RiskService = class RiskService {
             };
         }
         let ownerPlan = agent.owner?.plan;
-        if (!ownerPlan && agent.ownerId) {
+        const planUserId = userId || agent.ownerId;
+        if (!ownerPlan && planUserId) {
             const owner = await this.prisma.user.findUnique({
-                where: { id: agent.ownerId },
+                where: { id: planUserId },
                 select: { plan: true },
             });
             ownerPlan = owner?.plan;
@@ -85,7 +86,11 @@ let RiskService = class RiskService {
             };
         }
         const openPositionsCount = await this.prisma.position.count({
-            where: { agentId: agent.id, status: 'OPEN' }
+            where: {
+                agentId: agent.id,
+                status: 'OPEN',
+                ...(userId ? { userId } : {}),
+            },
         });
         if (openPositionsCount >= agent.riskConfig.maxOpenPositions) {
             checks.push({

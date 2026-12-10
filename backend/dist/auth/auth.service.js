@@ -11,33 +11,158 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
+var AuthService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AuthService = void 0;
+exports.AuthService = exports.TEST_MODE_LIFETIME_CAP_MINOR = exports.DEPOSIT_DAILY_CAP_MINOR = void 0;
 const common_1 = require("@nestjs/common");
 const prisma_service_1 = require("../prisma/prisma.service");
 const crypto_1 = require("crypto");
 const money_1 = require("../common/money");
+const withdrawal_fee_1 = require("../common/withdrawal-fee");
 const address_util_1 = require("../common/address.util");
 const ledger_service_1 = require("../ledger/ledger.service");
 const token_service_1 = require("./token.service");
 const wallet_derivation_service_1 = require("../wallet/wallet-derivation.service");
+const polygon_chain_service_1 = require("../chain/polygon-chain.service");
+const redis_service_1 = require("../redis/redis.service");
 const password_util_1 = require("./password.util");
 const client_1 = require("@prisma/client");
+exports.DEPOSIT_DAILY_CAP_MINOR = 10_000 * 100;
+exports.TEST_MODE_LIFETIME_CAP_MINOR = 50_000 * 100;
 let AuthService = class AuthService {
+    static { AuthService_1 = this; }
     prisma;
+    redisService;
+    logger = new common_1.Logger(AuthService_1.name);
+    static depositMutexMap = new Map();
+    redisClient = null;
+    fallbackLockouts = new Map();
     ledger;
     tokenService;
     walletDerivation;
-    constructor(prisma, tokenService, ledgerService, walletDerivation) {
+    polygonChainService;
+    constructor(prisma, tokenService, ledgerService, walletDerivation, polygonChainService, redisService) {
         this.prisma = prisma;
+        this.redisService = redisService;
         this.tokenService = tokenService || new token_service_1.TokenService(this.prisma);
         this.ledger = ledgerService || new ledger_service_1.LedgerService(this.prisma);
         this.walletDerivation = walletDerivation || new wallet_derivation_service_1.WalletDerivationService(this.prisma);
+        this.polygonChainService = polygonChainService;
+    }
+    onModuleInit() {
+        this.checkWithdrawalPasswordBypassConfig();
+    }
+    checkWithdrawalPasswordBypassConfig() {
+        const isProd = process.env.NODE_ENV === 'production';
+        const rawVal = process.env.WITHDRAWAL_PASSWORD_BYPASS ?? process.env.BYPASS_WITHDRAWAL_PASSWORD;
+        if (isProd && (rawVal === undefined || rawVal.trim() === '')) {
+            throw new Error('FATAL: WITHDRAWAL_PASSWORD_BYPASS must be explicitly configured in production (e.g. false).');
+        }
+        const isBypassed = rawVal === 'true';
+        this.logger.log(`WITHDRAWAL_PASSWORD_BYPASS=${isBypassed}`);
+        return isBypassed;
+    }
+    isWithdrawalPasswordBypassed() {
+        return this.checkWithdrawalPasswordBypassConfig();
+    }
+    setRedisClient(client) {
+        this.redisClient = client;
+    }
+    async getRedis() {
+        if (this.redisClient)
+            return this.redisClient;
+        if (this.redisService) {
+            try {
+                const client = this.redisService.getClient();
+                if (client)
+                    return client;
+            }
+            catch { }
+        }
+        return null;
+    }
+    async getFailedWithdrawalAttempts(userId) {
+        const lockKey = `withdrawal:failed_attempts:${userId}`;
+        const redis = await this.getRedis();
+        if (redis) {
+            try {
+                const val = await redis.get(lockKey);
+                return Number(val || 0);
+            }
+            catch { }
+        }
+        const mem = this.fallbackLockouts.get(userId);
+        if (mem && mem.expiresAt > Date.now()) {
+            return mem.count;
+        }
+        return 0;
+    }
+    async getLockoutRemainingTtlSec(userId) {
+        const lockKey = `withdrawal:failed_attempts:${userId}`;
+        const redis = await this.getRedis();
+        if (redis) {
+            try {
+                const ttl = await redis.ttl(lockKey);
+                if (ttl > 0)
+                    return ttl;
+            }
+            catch { }
+        }
+        const mem = this.fallbackLockouts.get(userId);
+        if (mem && mem.expiresAt > Date.now()) {
+            return Math.max(1, Math.ceil((mem.expiresAt - Date.now()) / 1000));
+        }
+        return 900;
+    }
+    async recordFailedWithdrawalAttempt(userId) {
+        const lockKey = `withdrawal:failed_attempts:${userId}`;
+        const redis = await this.getRedis();
+        if (redis) {
+            try {
+                const count = await redis.incr(lockKey);
+                if (count === 1) {
+                    await redis.expire(lockKey, 900);
+                }
+                return count;
+            }
+            catch { }
+        }
+        const now = Date.now();
+        const mem = this.fallbackLockouts.get(userId);
+        const count = (mem && mem.expiresAt > now ? mem.count : 0) + 1;
+        this.fallbackLockouts.set(userId, {
+            count,
+            expiresAt: now + 900 * 1000,
+        });
+        return count;
+    }
+    async resetFailedWithdrawalAttempts(userId) {
+        const lockKey = `withdrawal:failed_attempts:${userId}`;
+        const redis = await this.getRedis();
+        if (redis) {
+            try {
+                await redis.del(lockKey);
+            }
+            catch { }
+        }
+        this.fallbackLockouts.delete(userId);
     }
     sanitizeUser(user) {
         if (!user)
             return null;
         const { password, passwordAlgo, ...safe } = user;
+        if (typeof safe.testBalanceMinor === 'number') {
+            safe.testBalance = (0, money_1.fromMinor)(safe.testBalanceMinor);
+        }
+        if (typeof safe.liveBalanceMinor === 'number') {
+            safe.liveBalance = (0, money_1.fromMinor)(safe.liveBalanceMinor);
+        }
+        if (typeof safe.creatorEarningsMinor === 'number') {
+            safe.creatorEarnings = (0, money_1.fromMinor)(safe.creatorEarningsMinor);
+        }
+        if (typeof safe.dustUnits === 'bigint') {
+            safe.dustUnits = safe.dustUnits.toString();
+        }
         const wallet = user.wallets?.[0];
         if (wallet) {
             safe.walletAddress = wallet.address;
@@ -77,6 +202,18 @@ let AuthService = class AuthService {
             },
         });
         const wallet = await this.walletDerivation.createDerivedWallet(user.id);
+        try {
+            const { treasury } = await this.ledger.ensurePlatformAccounts('USD');
+            const userCash = await this.ledger.getOrCreateUserCashAccount(user.id, 'USD');
+            await this.ledger.postTransfer(treasury.id, userCash.id, user.testBalanceMinor, {
+                idempotencyKey: `opening-paper:${user.id}`,
+                refType: 'OPENING_TEST_BALANCE',
+                refId: user.id,
+            });
+        }
+        catch (err) {
+            this.logger.warn(`Could not seed opening paper ledger balance for ${user.id}: ${err?.message}`);
+        }
         try {
             const waitlistExisting = await this.prisma.waitlistEntry.findUnique({ where: { email: cleanEmail } });
             if (!waitlistExisting) {
@@ -134,6 +271,18 @@ let AuthService = class AuthService {
                 include: { wallets: true },
             });
             const wallet = await this.walletDerivation.createDerivedWallet(createdUser.id);
+            try {
+                const { treasury } = await this.ledger.ensurePlatformAccounts('USD');
+                const userCash = await this.ledger.getOrCreateUserCashAccount(createdUser.id, 'USD');
+                await this.ledger.postTransfer(treasury.id, userCash.id, createdUser.testBalanceMinor, {
+                    idempotencyKey: `opening-paper:${createdUser.id}`,
+                    refType: 'OPENING_TEST_BALANCE',
+                    refId: createdUser.id,
+                });
+            }
+            catch (err) {
+                this.logger.warn(`Could not seed opening paper ledger balance for ${createdUser.id}: ${err?.message}`);
+            }
             user = { ...createdUser, wallets: [wallet] };
         }
         else {
@@ -247,6 +396,15 @@ let AuthService = class AuthService {
         if (!(0, address_util_1.isValidChecksumAddress)(address)) {
             throw new common_1.BadRequestException('INVALID_CHECKSUM_ADDRESS: Address is not a valid EIP-55 checksummed Ethereum address.');
         }
+        const addressInUse = await this.prisma.wallet.findFirst({
+            where: {
+                address,
+                userId: { not: userId },
+            },
+        });
+        if (addressInUse) {
+            throw new common_1.ConflictException('ADDRESS_ALREADY_BOUND: This wallet address is already associated with another account.');
+        }
         const user = await this.prisma.user.findUnique({
             where: { id: userId },
             include: { wallets: true },
@@ -256,20 +414,28 @@ let AuthService = class AuthService {
         }
         const existingWallet = user.wallets?.[0];
         let wallet;
-        if (existingWallet) {
-            wallet = await this.prisma.wallet.update({
-                where: { id: existingWallet.id },
-                data: { address },
-            });
+        try {
+            if (existingWallet) {
+                wallet = await this.prisma.wallet.update({
+                    where: { id: existingWallet.id },
+                    data: { address },
+                });
+            }
+            else {
+                wallet = await this.prisma.wallet.create({
+                    data: {
+                        userId,
+                        address,
+                        balanceMinor: 0,
+                    },
+                });
+            }
         }
-        else {
-            wallet = await this.prisma.wallet.create({
-                data: {
-                    userId,
-                    address,
-                    balanceMinor: 0,
-                },
-            });
+        catch (err) {
+            if (err?.code === 'P2002' || err?.message?.includes('P2002') || err?.message?.includes('Unique constraint')) {
+                throw new common_1.ConflictException('ADDRESS_ALREADY_BOUND: This wallet address is already associated with another account.');
+            }
+            throw err;
         }
         return {
             success: true,
@@ -278,6 +444,22 @@ let AuthService = class AuthService {
         };
     }
     async rotateWallet(userId) {
+        const activeWallets = await this.prisma.wallet.findMany({
+            where: { userId, status: 'ACTIVE' },
+        });
+        const currentAddresses = activeWallets.map((w) => w.address);
+        if (currentAddresses.length > 0) {
+            const pendingWithdrawal = await this.prisma.withdrawal.findFirst({
+                where: {
+                    userId,
+                    status: 'PENDING',
+                    destinationAddress: { in: currentAddresses },
+                },
+            });
+            if (pendingWithdrawal) {
+                throw new common_1.BadRequestException('Cannot rotate wallet while a PENDING withdrawal is targeting the current wallet address.');
+            }
+        }
         const wallet = await this.walletDerivation.rotateWallet(userId);
         const user = await this.prisma.user.findUnique({
             where: { id: userId },
@@ -291,29 +473,111 @@ let AuthService = class AuthService {
             user: this.sanitizeUser(user),
         };
     }
-    async deposit(userId, amount, mode = 'TEST', txHash) {
+    async deposit(userId, amount, mode = 'TEST', txHash, idempotencyKey) {
         if (amount <= 0) {
             throw new common_1.BadRequestException('Deposit amount must be positive.');
         }
-        const user = await this.prisma.user.findUnique({ where: { id: userId } });
-        if (!user) {
-            throw new common_1.NotFoundException('User not found');
+        const now = new Date();
+        const utcDate = now.toISOString().slice(0, 10);
+        const lockKey = `${userId}:${utcDate}`;
+        const currentQueue = AuthService_1.depositMutexMap.get(lockKey) || Promise.resolve();
+        let resolveLock;
+        const lockPromise = new Promise((resolve) => {
+            resolveLock = resolve;
+        });
+        AuthService_1.depositMutexMap.set(lockKey, currentQueue.catch(() => { }).then(() => lockPromise));
+        await currentQueue.catch(() => { });
+        try {
+            return await this.atomicDepositInternal(userId, amount, mode, txHash, idempotencyKey);
         }
+        finally {
+            resolveLock();
+        }
+    }
+    async atomicDepositInternal(userId, amount, mode = 'TEST', txHash, idempotencyKey) {
         const amountMinor = (0, money_1.toMinor)(amount);
-        const { newBalanceMinor } = await this.ledger.deposit(userId, amountMinor);
-        const reloaded = await this.prisma.user.findUnique({ where: { id: userId } });
-        const currentTestBalance = reloaded?.testBalanceMinor ?? newBalanceMinor;
-        return {
-            success: true,
-            mode,
-            amount: amountMinor,
-            amountMinor,
-            testBalance: currentTestBalance,
-            liveBalance: reloaded?.liveBalanceMinor || 0,
-            walletBalance: currentTestBalance,
-            testBalanceMinor: currentTestBalance,
-            liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
-        };
+        const key = idempotencyKey || `deposit:${userId}:${Date.now()}`;
+        return await this.prisma.$transaction(async (tx) => {
+            const user = await tx.user.findUnique({ where: { id: userId } });
+            if (!user) {
+                throw new common_1.NotFoundException('User not found');
+            }
+            const existing = await tx.deposit.findUnique({
+                where: { idempotencyKey: key },
+            });
+            if (existing) {
+                const reloaded = await tx.user.findUnique({ where: { id: userId } });
+                const curTest = reloaded?.testBalanceMinor ?? 0;
+                return {
+                    success: true,
+                    mode,
+                    amount: existing.amountMinor,
+                    amountMinor: existing.amountMinor,
+                    testBalance: curTest,
+                    liveBalance: reloaded?.liveBalanceMinor || 0,
+                    walletBalance: curTest,
+                    testBalanceMinor: curTest,
+                    liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
+                };
+            }
+            const now = new Date();
+            const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
+            const todayDeposits = await tx.deposit.aggregate({
+                where: {
+                    userId,
+                    createdAt: { gte: startOfToday },
+                    status: { not: 'REORGED' },
+                },
+                _sum: {
+                    amountMinor: true,
+                },
+            });
+            const todayTotal = todayDeposits._sum?.amountMinor || 0;
+            if (todayTotal + amountMinor > exports.DEPOSIT_DAILY_CAP_MINOR) {
+                throw new common_1.BadRequestException(`Daily deposit cap of $${(exports.DEPOSIT_DAILY_CAP_MINOR / 100).toLocaleString()} exceeded. Today's total: $${(todayTotal / 100).toFixed(2)}.`);
+            }
+            if (mode === 'TEST') {
+                const lifetimeTest = await tx.deposit.aggregate({
+                    where: {
+                        userId,
+                        mode: 'TEST',
+                        status: { not: 'REORGED' },
+                    },
+                    _sum: {
+                        amountMinor: true,
+                    },
+                });
+                const lifetimeTotal = lifetimeTest._sum?.amountMinor || 0;
+                if (lifetimeTotal + amountMinor > exports.TEST_MODE_LIFETIME_CAP_MINOR) {
+                    throw new common_1.BadRequestException(`Test mode lifetime deposit cap of $${(exports.TEST_MODE_LIFETIME_CAP_MINOR / 100).toLocaleString()} exceeded. Lifetime test deposits: $${(lifetimeTotal / 100).toFixed(2)}.`);
+                }
+            }
+            await tx.deposit.create({
+                data: {
+                    userId,
+                    idempotencyKey: key,
+                    amountMinor,
+                    creditedMinor: amountMinor,
+                    mode,
+                    status: 'CONFIRMED',
+                    txHash,
+                },
+            });
+            const { newBalanceMinor } = await this.ledger.deposit(userId, amountMinor, key, txHash, tx);
+            const reloaded = await tx.user.findUnique({ where: { id: userId } });
+            const currentTestBalance = reloaded?.testBalanceMinor ?? newBalanceMinor;
+            return {
+                success: true,
+                mode,
+                amount: amountMinor,
+                amountMinor,
+                testBalance: currentTestBalance,
+                liveBalance: reloaded?.liveBalanceMinor || 0,
+                walletBalance: currentTestBalance,
+                testBalanceMinor: currentTestBalance,
+                liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
+            };
+        });
     }
     async withdraw(userId, amount, mode = 'TEST') {
         if (amount <= 0) {
@@ -336,6 +600,112 @@ let AuthService = class AuthService {
             walletBalance: newBalanceMinor,
             testBalanceMinor: newBalanceMinor,
             liveBalanceMinor: reloaded?.liveBalanceMinor || 0,
+        };
+    }
+    async createWithdrawal(userId, params) {
+        const { amount, destinationAddress, idempotencyKey, mode = 'TEST' } = params;
+        if (params.fee !== undefined ||
+            params.feeMinor !== undefined ||
+            params.net !== undefined ||
+            params.netMinor !== undefined) {
+            throw new common_1.BadRequestException('Client cannot supply fee or net amounts.');
+        }
+        if (amount <= 0) {
+            throw new common_1.BadRequestException('Withdrawal amount must be positive.');
+        }
+        const amountMinor = (0, money_1.toMinor)(amount);
+        if (amountMinor < withdrawal_fee_1.MIN_WITHDRAW_MINOR) {
+            throw new common_1.BadRequestException(`Withdrawal amount must be at least $${(withdrawal_fee_1.MIN_WITHDRAW_MINOR / 100).toFixed(2)} (${withdrawal_fee_1.MIN_WITHDRAW_MINOR} cents).`);
+        }
+        const { feeMinor, netMinor } = (0, withdrawal_fee_1.calculateWithdrawalFee)(amountMinor);
+        if (netMinor + feeMinor !== amountMinor) {
+            throw new Error(`Fee invariant violated: netMinor (${netMinor}) + feeMinor (${feeMinor}) !== amountMinor (${amountMinor})`);
+        }
+        if (netMinor <= 0) {
+            throw new common_1.BadRequestException('Net withdrawal must be greater than zero.');
+        }
+        if (this.polygonChainService) {
+            await this.polygonChainService.assertTreasuryPreflight(netMinor, mode);
+        }
+        const user = await this.prisma.user.findUnique({
+            where: { id: userId },
+            include: { wallets: true },
+        });
+        if (!user) {
+            throw new common_1.NotFoundException('User not found');
+        }
+        const bypassPassword = this.isWithdrawalPasswordBypassed();
+        if (!bypassPassword) {
+            if (!params.password) {
+                throw new common_1.UnauthorizedException('Password re-authentication is required to submit a withdrawal.');
+            }
+            const failedAttempts = await this.getFailedWithdrawalAttempts(userId);
+            if (failedAttempts >= 5) {
+                const remainingSec = await this.getLockoutRemainingTtlSec(userId);
+                throw new common_1.HttpException(`Too many failed password attempts. Withdrawal locked for ${remainingSec}s.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
+            }
+            let valid = false;
+            if (user.passwordAlgo === 'argon2id') {
+                valid = await (0, password_util_1.verifyPassword)(user.password || '', params.password);
+            }
+            else {
+                valid = user.password === params.password;
+            }
+            if (!valid) {
+                const currentFails = await this.recordFailedWithdrawalAttempt(userId);
+                if (currentFails >= 5) {
+                    const remainingSec = await this.getLockoutRemainingTtlSec(userId);
+                    throw new common_1.HttpException(`Too many failed password attempts. Withdrawal locked for ${remainingSec}s.`, common_1.HttpStatus.TOO_MANY_REQUESTS);
+                }
+                throw new common_1.UnauthorizedException('Invalid password for withdrawal re-authentication.');
+            }
+            await this.resetFailedWithdrawalAttempts(userId);
+        }
+        const dest = destinationAddress ||
+            user.wallets.find((w) => w.status === 'ACTIVE')?.address ||
+            user.wallets[0]?.address;
+        if (!dest) {
+            throw new common_1.BadRequestException('A destination address is required for withdrawals.');
+        }
+        if (dest === '0x0000000000000000000000000000000000000000' ||
+            !(0, address_util_1.isValidChecksumAddress)(dest)) {
+            throw new common_1.BadRequestException('Invalid destination address: must be non-zero and EIP-55 checksummed.');
+        }
+        const key = idempotencyKey || `withdraw:${userId}:${Date.now()}`;
+        const { withdrawal } = await this.ledger.createWithdrawal({
+            userId,
+            grossAmountMinor: amountMinor,
+            feeMinor,
+            netMinor,
+            destinationAddress: dest,
+            idempotencyKey: key,
+        });
+        this.logger.log(JSON.stringify({
+            event: 'WITHDRAWAL_SUBMITTED',
+            withdrawalId: withdrawal.id,
+            userId,
+            grossAmountMinor: amountMinor,
+            feeMinor,
+            netMinor,
+            destinationAddress: dest,
+            mode,
+            timestamp: new Date().toISOString(),
+        }));
+        const userAccount = await this.ledger.getOrCreateUserCashAccount(userId);
+        const currentBalanceMinor = await this.ledger.balanceOf(userAccount.id);
+        return {
+            success: true,
+            mode,
+            withdrawal,
+            amount: amountMinor,
+            amountMinor,
+            feeMinor,
+            netMinor,
+            testBalance: currentBalanceMinor,
+            liveBalance: currentBalanceMinor,
+            walletBalance: currentBalanceMinor,
+            testBalanceMinor: currentBalanceMinor,
+            liveBalanceMinor: currentBalanceMinor,
         };
     }
     async getAllUsers() {
@@ -374,29 +744,29 @@ let AuthService = class AuthService {
         const user = await this.prisma.user.findUnique({ where: { id: userId } });
         if (!user)
             throw new common_1.NotFoundException('User not found.');
-        const targetTestBalanceMinor = typeof data.testBalanceMinor === 'number'
+        const targetBalanceMinor = typeof data.testBalanceMinor === 'number'
             ? data.testBalanceMinor
             : typeof data.testBalance === 'number'
                 ? (0, money_1.toMinor)(data.testBalance)
-                : undefined;
-        if (targetTestBalanceMinor !== undefined) {
+                : typeof data.liveBalanceMinor === 'number'
+                    ? data.liveBalanceMinor
+                    : typeof data.liveBalance === 'number'
+                        ? (0, money_1.toMinor)(data.liveBalance)
+                        : undefined;
+        if (targetBalanceMinor !== undefined) {
             if (!data.reason || !data.reason.trim()) {
                 throw new common_1.BadRequestException('A reason string is strictly required for admin balance adjustments.');
             }
-            const deltaMinor = targetTestBalanceMinor - user.testBalanceMinor;
-            await this.ledger.adminAdjustBalance(userId, deltaMinor, data.reason);
+            const deltaMinor = targetBalanceMinor - user.testBalanceMinor;
+            if (deltaMinor !== 0) {
+                await this.ledger.adminAdjustBalance(userId, deltaMinor, data.reason);
+            }
         }
         const otherUpdates = {};
         if (data.plan)
             otherUpdates.plan = data.plan;
         if (data.mode)
             otherUpdates.mode = data.mode;
-        if (typeof data.liveBalanceMinor === 'number') {
-            otherUpdates.liveBalanceMinor = data.liveBalanceMinor;
-        }
-        else if (typeof data.liveBalance === 'number') {
-            otherUpdates.liveBalanceMinor = (0, money_1.toMinor)(data.liveBalance);
-        }
         if (Object.keys(otherUpdates).length > 0) {
             await this.prisma.user.update({
                 where: { id: userId },
@@ -408,14 +778,18 @@ let AuthService = class AuthService {
     }
 };
 exports.AuthService = AuthService;
-exports.AuthService = AuthService = __decorate([
+exports.AuthService = AuthService = AuthService_1 = __decorate([
     (0, common_1.Injectable)(),
     __param(1, (0, common_1.Optional)()),
     __param(2, (0, common_1.Optional)()),
     __param(3, (0, common_1.Optional)()),
+    __param(4, (0, common_1.Optional)()),
+    __param(5, (0, common_1.Optional)()),
     __metadata("design:paramtypes", [prisma_service_1.PrismaService,
         token_service_1.TokenService,
         ledger_service_1.LedgerService,
-        wallet_derivation_service_1.WalletDerivationService])
+        wallet_derivation_service_1.WalletDerivationService,
+        polygon_chain_service_1.PolygonChainService,
+        redis_service_1.RedisService])
 ], AuthService);
 //# sourceMappingURL=auth.service.js.map

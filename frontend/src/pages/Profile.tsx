@@ -11,7 +11,6 @@ import { formatMoney } from '../utils/money';
 export function Profile() {
   const { user, planConfig, setMode, resetTestBalance, logout, setFundModalOpen, connectWallet } = useAuth();
   const [copiedId, setCopiedId] = useState(false);
-  const [copiedWallet, setCopiedWallet] = useState(false);
   const [resettingBalance, setResettingBalance] = useState(false);
   const [walletInput, setWalletInput] = useState('');
   const [connectingWallet, setConnectingWallet] = useState(false);
@@ -45,14 +44,6 @@ export function Profile() {
       navigator.clipboard.writeText(user.id);
       setCopiedId(true);
       setTimeout(() => setCopiedId(false), 2000);
-    }
-  };
-
-  const handleCopyWallet = () => {
-    if (user.walletAddress) {
-      navigator.clipboard.writeText(user.walletAddress);
-      setCopiedWallet(true);
-      setTimeout(() => setCopiedWallet(false), 2000);
     }
   };
 
@@ -258,36 +249,33 @@ export function Profile() {
           </div>
           <h3 style={{ fontSize: 16, fontWeight: 700, margin: '0 0 16px' }}>Connected Web3 Settlement</h3>
 
-          <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: 14, marginBottom: 14 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(230,170,87,0.3)', borderRadius: 'var(--radius)', padding: 14, marginBottom: 14 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
               <span className="mono" style={{ fontSize: 10, color: 'var(--muted-foreground)' }}>ACTIVE SETTLEMENT ADDRESS</span>
-              <button onClick={handleCopyWallet} className="button button-ghost button-sm" style={{ padding: '2px 6px', height: 20 }}>
-                {copiedWallet ? <Check size={11} style={{ color: '#4ade80' }} /> : <Copy size={11} />}
-              </button>
+              <span className="badge badge-amber" style={{ fontSize: 9 }}>PAPER FIRST · UPGRADE</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-              <div id="user-wallet-address" className="mono" style={{ fontSize: 12, color: (user as any).walletAddress ? '#4ade80' : 'var(--muted-foreground)', wordBreak: 'break-all', minWidth: 0, flex: '1 1 200px' }}>
+              <div
+                id="user-wallet-address"
+                className="mono"
+                aria-hidden="true"
+                style={{
+                  fontSize: 12,
+                  color: (user as any).walletAddress ? '#4ade80' : 'var(--muted-foreground)',
+                  wordBreak: 'break-all',
+                  minWidth: 0,
+                  flex: '1 1 200px',
+                  filter: 'blur(5px)',
+                  userSelect: 'none',
+                  pointerEvents: 'none',
+                  opacity: 0.6,
+                }}
+              >
                 {walletDisplay}
               </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', flexShrink: 0 }}>
-                <button
-                  id="btn-toggle-connect-wallet"
-                  onClick={() => setShowConnectForm(!showConnectForm)}
-                  className="button button-outline button-sm"
-                  style={{ fontSize: 10, padding: '2px 8px', height: 22 }}
-                >
-                  {showConnectForm ? 'Cancel' : (user as any).walletAddress ? 'Change Wallet' : 'Connect Wallet'}
-                </button>
-                {!(user as any).walletAddress && (
-                  <button 
-                    onClick={() => setFundModalOpen(true)}
-                    className="button button-outline button-sm" 
-                    style={{ fontSize: 10, padding: '2px 8px', height: 22 }}
-                  >
-                    + Link / Deposit
-                  </button>
-                )}
-              </div>
+            </div>
+            <div style={{ marginTop: 8, fontSize: 11, color: 'var(--muted-foreground)', lineHeight: 1.5 }}>
+              <strong style={{ color: 'var(--accent)' }}>Test Paper Trading First:</strong> Deposit addresses are blurred while you test AI strategies in Paper Trading (fake trading) mode. Upgrade your plan once you are ready for live settlement.
             </div>
 
             {showConnectForm && (
